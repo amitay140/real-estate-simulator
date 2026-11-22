@@ -1,0 +1,1442 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>סימולטור השקעות: נדל"ן ממונף מול שוק ההון (v2)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Heebo', sans-serif;
+      background-color: #0b1120;
+      color: #f8fafc;
+    }
+    input[type="range"] {
+      accent-color: #3b82f6;
+    }
+    .glass-card {
+      background: rgba(30, 41, 59, 0.85);
+      backdrop-filter: blur(12px);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+    }
+    .heatmap-cell {
+      transition: all 0.15s ease-in-out;
+      cursor: pointer;
+    }
+    .heatmap-cell:hover {
+      transform: scale(1.04);
+      box-shadow: 0 0 0 2px #60a5fa;
+      z-index: 10;
+    }
+    .heatmap-active {
+      box-shadow: 0 0 0 3px #facc15 !important;
+      font-weight: 800;
+    }
+    .collapse-transition {
+      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+    }
+    ::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    ::-webkit-scrollbar-track {
+      background: #0b1120;
+    }
+    ::-webkit-scrollbar-thumb {
+      background: #334155;
+      border-radius: 4px;
+    }
+  </style>
+</head>
+<body class="min-h-screen pb-16">
+
+  <!-- Sticky Header -->
+  <header class="border-b border-slate-800 bg-slate-900/95 sticky top-0 z-40 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-3">
+        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg">
+          ₪
+        </div>
+        <div>
+          <h1 class="text-lg md:text-xl font-bold text-white leading-tight">סימולטור נדל"ן ממונף מול שוק ההון</h1>
+          <p class="text-xs text-slate-400">בחר תרחיש ממפת החום או כוונן את הפרמטרים בזמן אמת</p>
+        </div>
+      </div>
+
+      <!-- Preset / Test Cases Bar -->
+      <div class="flex flex-wrap items-center gap-1.5">
+        <span class="text-xs text-slate-400 ml-1">תרחישים מובנים:</span>
+        <button onclick="loadPreset('sheet')" class="text-xs px-2.5 py-1.5 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/40 transition font-medium">
+          📊 נתוני הגיליון (2.4M)
+        </button>
+        <button onclick="loadPreset('test1')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
+          טסט 1: אפס חיכוך
+        </button>
+        <button onclick="loadPreset('test2')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
+          טסט 2: מינוף + אבא 0%
+        </button>
+        <button onclick="loadPreset('test3')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
+          טסט 3: קבלן 10/90
+        </button>
+        <button onclick="loadPreset('test4')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
+          טסט 4: מינוף שלילי (6%)
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="max-w-7xl mx-auto px-4 mt-5 space-y-5">
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 1: PARAMETERS (Full Width, Wide Grid)                          -->
+    <!-- ===================================================================== -->
+    <section class="glass-card rounded-2xl p-5 shadow-xl space-y-4">
+      <div class="flex flex-wrap items-center justify-between border-b border-slate-800 pb-3 gap-3">
+        <h2 class="text-base font-bold text-white flex items-center gap-2">
+          <span>🏠</span> פרמטרים מרכזיים לנכס ולתשואה
+        </h2>
+        <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-700">
+          <button id="btn-mode-yad2" onclick="setMode('yad2')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white shadow">
+            דירת יד 2
+          </button>
+          <button id="btn-mode-kablan" onclick="setMode('kablan')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
+            יד 1 מקבלן
+          </button>
+        </div>
+      </div>
+
+      <!-- Wide parameter grid: 4 cols on desktop, 2 on tablet, 1 on mobile -->
+      <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-x-5 gap-y-4">
+
+        <!-- 1. Property Price -->
+        <div>
+          <div class="flex justify-between items-center text-sm mb-1">
+            <label class="text-slate-200 font-medium">שווי הנכס</label>
+            <div class="flex items-center gap-1">
+              <input id="num-property-price" type="number" step="50000" value="2400000" oninput="syncFromNumber('propertyPrice', this.value)"
+                class="w-28 bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5 text-left font-bold text-blue-400 text-sm" />
+              <span class="text-xs text-slate-400">₪</span>
+            </div>
+          </div>
+          <input id="inp-property-price" type="range" min="1000000" max="6000000" step="50000" value="2400000" oninput="onInputChange()" class="w-full" />
+        </div>
+
+        <!-- 2. Monthly Rent -->
+        <div>
+          <div class="flex justify-between items-center text-sm mb-1">
+            <label class="text-slate-200 font-medium">שכירות חודשית</label>
+            <div class="flex items-center gap-1">
+              <input id="num-monthly-rent" type="number" step="100" value="6500" oninput="syncFromNumber('monthlyRent', this.value)"
+                class="w-20 bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5 text-left font-bold text-emerald-400 text-sm" />
+              <span class="text-xs text-slate-400">₪</span>
+            </div>
+          </div>
+          <input id="inp-monthly-rent" type="range" min="0" max="20000" step="100" value="6500" oninput="onInputChange()" class="w-full" />
+          <span id="lbl-rent-yield" class="text-[10px] px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
+            תשואת שכירות: 3.25%
+          </span>
+        </div>
+
+        <!-- 3. Mortgage Rate -->
+        <div>
+          <div class="flex justify-between items-center text-xs mb-1">
+            <label class="text-slate-200 font-medium text-sm">ריבית משכנתא</label>
+            <span id="lbl-mortgage-rate" class="font-bold text-amber-400 text-sm">3.75%</span>
+          </div>
+          <input id="inp-mortgage-rate" type="range" min="1.5" max="8.0" step="0.05" value="3.75" oninput="onInputChange()" class="w-full" />
+        </div>
+
+        <!-- 4. Equity % (NEW) -->
+        <div>
+          <div class="flex justify-between items-center text-xs mb-1">
+            <label class="text-slate-200 font-medium text-sm">% הון עצמי מהנכס</label>
+            <span id="lbl-equity-pct" class="font-bold text-purple-400 text-sm">25%</span>
+          </div>
+          <input id="inp-equity-pct" type="range" min="25" max="100" step="5" value="25" oninput="onInputChange()" class="w-full" />
+          <div class="text-[10px] text-slate-500 mt-0.5">הון נדרש: <span id="lbl-equity-auto" class="text-purple-300 font-bold">₪600,000</span> | משכנתא: <span id="lbl-mortgage-auto" class="text-amber-300 font-bold">₪1,800,000</span></div>
+        </div>
+
+        <!-- 5. Appreciation -->
+        <div>
+          <div class="flex justify-between items-center text-xs mb-1">
+            <label class="text-slate-300 font-semibold">עליית ערך (נדל"ן)</label>
+            <span id="lbl-appreciation" class="font-bold text-blue-400 text-sm">2.0%</span>
+          </div>
+          <input id="inp-appreciation" type="range" min="-2.0" max="10.0" step="0.25" value="2.0" oninput="onInputChange()" class="w-full" />
+        </div>
+
+        <!-- 6. Stock Return -->
+        <div>
+          <div class="flex justify-between items-center text-xs mb-1">
+            <label class="text-slate-300 font-semibold">תשואה (שוק ההון)</label>
+            <span id="lbl-stock-return" class="font-bold text-emerald-400 text-sm">10.0%</span>
+          </div>
+          <input id="inp-stock-return" type="range" min="2.0" max="15.0" step="0.25" value="10.0" oninput="onInputChange()" class="w-full" />
+        </div>
+
+        <!-- 7. PB Year (yad2) / Key Years (kablan) — toggle by mode -->
+        <div>
+          <div id="param-yad2-cell">
+            <div class="flex justify-between items-center text-xs mb-1">
+              <label class="text-slate-200 font-medium text-sm">שנת פינוי-בינוי</label>
+              <div class="flex items-center gap-1.5">
+                <label class="text-[10px] text-slate-400 flex items-center gap-1 cursor-pointer">
+                  <input id="chk-no-pb" type="checkbox" onchange="onInputChange()" class="rounded bg-slate-800 border-slate-600 text-blue-500" />
+                  ללא
+                </label>
+                <span id="lbl-pb-year" class="font-bold text-emerald-400 text-sm">שנה 5</span>
+              </div>
+            </div>
+            <input id="inp-pb-year" type="range" min="1" max="20" step="1" value="5" oninput="onInputChange()" class="w-full" />
+          </div>
+          <div id="param-kablan-cell" class="hidden">
+            <div class="flex justify-between items-center text-xs mb-1">
+              <label class="text-slate-200 font-medium text-sm">שנים עד מפתח</label>
+              <span id="lbl-key-years" class="font-bold text-purple-400 text-sm">2 שנים</span>
+            </div>
+            <input id="inp-key-years" type="range" min="1" max="6" step="1" value="2" oninput="onInputChange()" class="w-full" />
+          </div>
+        </div>
+
+        <!-- 8. Horizon -->
+        <div>
+          <div class="flex justify-between items-center text-xs mb-1">
+            <label class="text-slate-200 font-medium text-sm">אופק השוואה</label>
+            <span id="lbl-horizon" class="font-bold text-blue-400 text-sm">10 שנים</span>
+          </div>
+          <input id="inp-horizon" type="range" min="2" max="25" step="1" value="10" oninput="onInputChange()" class="w-full" />
+        </div>
+      </div>
+
+      <!-- Mode-specific detail rows (compact) -->
+      <div id="panel-yad2" class="flex flex-wrap items-center gap-3 text-xs pt-2 border-t border-slate-800">
+        <span class="text-slate-400">קפיצת שווי בפינוי-בינוי:</span>
+        <div class="flex items-center gap-1">
+          <input id="adv-pb-uplift" type="number" step="5" value="30" oninput="onInputChange()"
+            class="w-16 bg-slate-900 border border-slate-700 rounded-lg px-2 py-0.5 text-center font-bold text-emerald-300" />
+          <span class="text-slate-400">%</span>
+        </div>
+      </div>
+
+      <div id="panel-kablan" class="hidden space-y-3 pt-2 border-t border-slate-800">
+        <div>
+          <label class="block text-xs text-slate-300 font-medium mb-1.5">לוח תשלומים לקבלן (בחתימה / במסירת מפתח)</label>
+          <div class="grid grid-cols-4 sm:grid-cols-8 gap-2">
+            <button onclick="setPaymentPlan(0.10)" id="btn-plan-10" class="py-1.5 rounded-lg text-xs font-bold border border-purple-500 bg-purple-600/30 text-white">10 / 90</button>
+            <button onclick="setPaymentPlan(0.15)" id="btn-plan-15" class="py-1.5 rounded-lg text-xs font-bold border border-slate-700 bg-slate-800 text-slate-300">15 / 85</button>
+            <button onclick="setPaymentPlan(0.20)" id="btn-plan-20" class="py-1.5 rounded-lg text-xs font-bold border border-slate-700 bg-slate-800 text-slate-300">20 / 80</button>
+            <button onclick="setPaymentPlan(0.50)" id="btn-plan-50" class="py-1.5 rounded-lg text-xs font-bold border border-slate-700 bg-slate-800 text-slate-300">50 / 50</button>
+          </div>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-3 gap-3 p-3 rounded-xl bg-purple-950/40 border border-purple-500/30 text-xs text-purple-200">
+          <div class="flex justify-between sm:flex-col sm:text-center">
+            <span>תשלום בחתימה + הוצאות:</span>
+            <span id="lbl-kablan-upfront" class="font-bold">₪360,000</span>
+          </div>
+          <div class="flex justify-between sm:flex-col sm:text-center">
+            <span>הון פנוי בקרן כספית:</span>
+            <span id="lbl-kablan-idle" class="font-bold text-emerald-300">₪240,000</span>
+          </div>
+          <div class="flex justify-between sm:flex-col sm:text-center items-center">
+            <span>תשואה על הון פנוי:</span>
+            <div class="flex items-center gap-1">
+              <input id="adv-idle-yield" type="number" step="0.25" value="2.75" oninput="onInputChange()"
+                class="w-16 bg-slate-900 border border-purple-500/40 rounded px-1.5 py-0.5 text-center font-bold text-emerald-300" />
+              <span>%</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Advanced settings (collapsible) -->
+      <details class="pt-2 border-t border-slate-800 group">
+        <summary class="cursor-pointer list-none flex items-center justify-between text-xs font-bold text-slate-400 hover:text-white py-1">
+          <span class="flex items-center gap-2">⚙️ הגדרות מתקדמות (עלויות רכישה, פחת, מס ושיטת משכנתא)</span>
+          <span class="text-xs group-open:rotate-180 transition-transform">▼</span>
+        </summary>
+        <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3 pt-3 text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">צמיחת שכירות שנתית (%)</label>
+            <input id="adv-rent-growth" type="number" step="0.25" value="2.0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">פחת ותחזוקה (% משכירות)</label>
+            <input id="adv-maintenance" type="number" step="1" value="0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">הוצאות רכישה Day 1 (₪)</label>
+            <input id="adv-buy-costs" type="number" step="5000" value="120000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">קנס פירעון מוקדם (₪)</label>
+            <input id="adv-exit-fee" type="number" step="1000" value="18000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">תקופת משכנתא (שנים)</label>
+            <input id="adv-mortgage-years" type="number" step="1" min="5" max="30" value="25" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">שיטת משכנתא</label>
+            <select id="adv-mortgage-method" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+              <option value="spitzer">שפיצר (הפחתת קרן)</option>
+              <option value="interest_only">ריבית בלבד</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">פב מחליפה עליית ערך?</label>
+            <select id="adv-pb-replace" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+              <option value="replace">כן (×1.30 במקום ×1.02)</option>
+              <option value="compound">לא (מצטבר)</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">מס רווחי הון (שוק ההון)</label>
+            <select id="adv-stock-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+              <option value="0">0% (ברוטו)</option>
+              <option value="25" selected>25% (מס רווחי הון)</option>
+            </select>
+          </div>
+        </div>
+      </details>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 2: CAPITAL SOURCES (Collapsible — collapsed shows total)       -->
+    <!-- ===================================================================== -->
+    <details id="capital-sources-panel" class="glass-card rounded-2xl shadow-xl group">
+      <summary class="p-4 md:px-6 cursor-pointer list-none flex flex-wrap items-center justify-between gap-2 text-sm text-slate-200 hover:text-white">
+        <span class="flex flex-wrap items-center gap-2 font-bold">
+          <span>💰</span>
+          <span>הון עצמי נדרש:</span>
+          <span id="lbl-equity-required-summary" class="text-emerald-400">₪600,000</span>
+          <span class="text-slate-600">|</span>
+          <span class="text-xs font-normal text-slate-400">הוזן: <span id="lbl-equity-entered-summary" class="text-white font-bold">₪600,000</span></span>
+          <span id="lbl-equity-status-pill" class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">✓ מלא</span>
+        </span>
+        <span class="text-xs text-slate-400 group-open:rotate-180 transition-transform">▼</span>
+      </summary>
+      <div class="px-5 pb-5 pt-3 border-t border-slate-800 space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-xs text-slate-400">הגדר סכום, סוג מקור (הון/הלוואה) ועלות אלטרנטיבית או ריבית</p>
+          <button onclick="addCapitalSource()" class="text-xs px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
+            + הוסף מקור
+          </button>
+        </div>
+
+        <div id="capital-sources-list" class="space-y-2.5"></div>
+
+        <!-- Summary Banner -->
+        <div class="mt-3 pt-3 border-t border-slate-700/70 grid grid-cols-2 md:grid-cols-4 gap-2 text-center">
+          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-slate-800">
+            <div class="text-[11px] text-slate-400">סך הוזן</div>
+            <div id="sum-total-capital" class="text-sm font-bold text-emerald-400">₪600,000</div>
+          </div>
+          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-slate-800">
+            <div class="text-[11px] text-slate-400">הון עצמי נדרש</div>
+            <div id="lbl-equity-required" class="text-sm font-bold text-blue-400">₪600,000</div>
+          </div>
+          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-slate-800">
+            <div class="text-[11px] text-slate-400">חסר</div>
+            <div id="lbl-equity-missing" class="text-sm font-bold text-slate-400">₪0</div>
+          </div>
+          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-slate-800">
+            <div class="text-[11px] text-slate-400">משכנתא מהבנק</div>
+            <div id="sum-mortgage-needed" class="text-sm font-bold text-amber-400">₪1,800,000</div>
+          </div>
+        </div>
+
+        <!-- Gap Actions (shown only when equity is missing) -->
+        <div id="equity-gap-actions" class="hidden p-3 rounded-xl bg-amber-950/40 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3">
+          <span class="text-xs text-amber-200">⚠️ חסר הון עצמי — השלם את הסכום או:</span>
+          <button onclick="recalcPriceFromEquity()" class="text-xs px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition whitespace-nowrap">
+            התאם שווי נכס להון שהוזן
+          </button>
+        </div>
+
+        <!-- LTV / WACC -->
+        <div class="text-center pt-1">
+          <span class="text-[11px] text-slate-400">מימון / עלות הון: </span>
+          <span id="sum-ltv-wacc" class="text-sm font-bold text-blue-400">75% | 0.0%</span>
+        </div>
+      </div>
+    </details>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 3: KPI SUMMARY CARDS                                          -->
+    <!-- ===================================================================== -->
+    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-blue-500">
+        <div class="text-xs text-slate-400">תשואה שנתית בנדל"ן (CAGR)</div>
+        <div id="kpi-re-cagr" class="text-2xl font-black text-blue-400 mt-1">—</div>
+        <div id="kpi-re-networth" class="text-xs text-slate-300 mt-0.5">הון נטו: —</div>
+      </div>
+      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-emerald-500">
+        <div class="text-xs text-slate-400">תשואה שנתית בשוק ההון</div>
+        <div id="kpi-stock-cagr" class="text-2xl font-black text-emerald-400 mt-1">—</div>
+        <div id="kpi-stock-networth" class="text-xs text-slate-300 mt-0.5">הון נטו: —</div>
+      </div>
+      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-amber-500">
+        <div class="text-xs text-slate-400">פער רווח נקי (נדל"ן מול שוק)</div>
+        <div id="kpi-diff-shekel" class="text-2xl font-black text-amber-400 mt-1">—</div>
+        <div id="kpi-winner-badge" class="text-xs font-bold text-emerald-300 mt-0.5">—</div>
+      </div>
+      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-purple-500">
+        <div class="text-xs text-slate-400">תזרים חודשי התחלתי (שכירות-משכנתא)</div>
+        <div id="kpi-monthly-cf" class="text-2xl font-black text-purple-400 mt-1">—</div>
+        <div id="kpi-monthly-pmt" class="text-xs text-slate-300 mt-0.5">—</div>
+      </div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 4: HEATMAP (Collapsible)                                      -->
+    <!-- ===================================================================== -->
+    <section class="glass-card rounded-2xl shadow-2xl border border-blue-500/30 overflow-hidden">
+      <div class="p-4 md:px-6 bg-gradient-to-l from-slate-900 via-slate-900 to-blue-950/60 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="text-xl">🔥</span>
+          <div>
+            <div class="flex flex-wrap items-center gap-2">
+              <h2 class="text-base md:text-lg font-extrabold text-white">מפת תרחישים (Heatmap)</h2>
+              <span id="heatmap-active-pill" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 font-bold">
+                יד 2 | ריבית 3.75% | פינוי-בינוי שנה 5
+              </span>
+            </div>
+            <p class="text-xs text-slate-300 mt-0.5">
+              לחץ על תא כדי לטעון תרחיש. ירוק = נדל"ן מנצח, אדום = שוק ההון מנצח.
+            </p>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <label class="text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-700">
+            <input id="chk-auto-close-heatmap" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-blue-500" />
+            סגור אוטומטית
+          </label>
+          <button id="btn-toggle-heatmap" onclick="toggleHeatmap()" class="text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-blue-600 hover:bg-blue-500 text-white transition shadow-lg flex items-center gap-1.5">
+            <span id="lbl-toggle-heatmap">סגור מפת תרחישים</span>
+            <span id="icn-toggle-heatmap">▲</span>
+          </button>
+        </div>
+      </div>
+      <div id="heatmap-Collapsible-container" class="p-4 md:p-6 pt-3 border-t border-slate-800/80 space-y-4">
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
+          <div class="flex flex-wrap items-center gap-3">
+            <span class="text-xs text-slate-400 font-medium">מסלול:</span>
+            <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+              <button id="btn-top-yad2" onclick="setMode('yad2')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white">יד 2 (פב)</button>
+              <button id="btn-top-kablan" onclick="setMode('kablan')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">מקבלן</button>
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-xs">
+            <div class="flex items-center gap-1">
+              <span class="text-slate-400">אופק:</span>
+              <span id="heatmap-horizon-lbl" class="font-bold text-blue-400">10 שנים</span>
+            </div>
+            <div class="flex items-center gap-1">
+              <span class="text-slate-400">שוק ההון:</span>
+              <span id="heatmap-stock-lbl" class="font-bold text-emerald-400">10.0%</span>
+            </div>
+          </div>
+        </div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-center border-collapse text-xs">
+            <thead id="heatmap-head"></thead>
+            <tbody id="heatmap-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 5: CHART                                                      -->
+    <!-- ===================================================================== -->
+    <div class="glass-card rounded-2xl p-5 shadow-xl">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
+        <div>
+          <h2 class="text-base font-bold text-white">📈 גרף השוואת תשואה ושווי הון לאורך שנים</h2>
+          <p id="chart-subtitle" class="text-xs text-slate-400">תשואה שנתית ממוצעת על ההון (CAGR %) בכל שנת יציאה מול שוק ההון</p>
+        </div>
+        <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-700">
+          <button id="btn-chart-cagr" onclick="setChartMetric('cagr')" class="px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white">% CAGR</button>
+          <button id="btn-chart-networth" onclick="setChartMetric('networth')" class="px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white">₪ הון נטו</button>
+          <button id="btn-chart-profit" onclick="setChartMetric('profit')" class="px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white">₪ רווח נקי</button>
+        </div>
+      </div>
+      <div class="relative h-80 md:h-96 w-full">
+        <canvas id="mainChart"></canvas>
+      </div>
+    </div>
+
+    <!-- ===================================================================== -->
+    <!-- SECTION 6: TABLE                                                      -->
+    <!-- ===================================================================== -->
+    <details class="glass-card rounded-2xl shadow-xl group" open>
+      <summary class="p-5 cursor-pointer list-none flex items-center justify-between font-bold text-sm text-slate-200 hover:text-white">
+        <span class="flex items-center gap-2">📋 טבלת תזרים ורווח שנתית מפורטת</span>
+        <span class="text-xs text-slate-400 group-open:rotate-180 transition-transform">▼</span>
+      </summary>
+      <div class="px-5 pb-5 pt-2 border-t border-slate-800 overflow-x-auto">
+        <table class="w-full text-right border-collapse text-xs">
+          <thead>
+            <tr class="border-b border-slate-700 text-slate-400">
+              <th class="py-2 px-2">שנה</th>
+              <th class="py-2 px-2">שווי נכס</th>
+              <th class="py-2 px-2">יתרת משכנתא</th>
+              <th class="py-2 px-2">תזרים שכירות-משכנתא מצטבר</th>
+              <th class="py-2 px-2">רווח קרן כספית</th>
+              <th class="py-2 px-2">רווח נקי במכירה</th>
+              <th class="py-2 px-2">הון חוזר לכיס</th>
+              <th class="py-2 px-2">תשואה (CAGR)</th>
+              <th class="py-2 px-2">שוק ההון</th>
+            </tr>
+          </thead>
+          <tbody id="yearly-table-body" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+    </details>
+
+  </main>
+
+  <script>
+    // --- Application State ---
+    let state = {
+      heatmapOpen: true,
+      mode: 'yad2', // 'yad2' | 'kablan'
+      propertyPrice: 2400000,
+      mortgageRate: 3.75,
+      pbYear: 5,
+      noPb: false,
+      keyYears: 2,
+      paymentPlanUpfront: 0.10, // 10/90 default
+      stockReturn: 10.0,
+      horizon: 10,
+      equityPct: 25,
+      chartMetric: 'cagr', // 'cagr' | 'networth' | 'profit'
+      capitalSources: [
+        { id: 1, name: 'הון עצמי', amount: 500000, type: 'equity', costRate: 0.0 },
+        { id: 2, name: 'הלוואה מאבא', amount: 100000, type: 'loan', costRate: 0.0 }
+      ],
+      advanced: {
+        monthlyRent: 6500,
+        appreciation: 2.0,
+        rentGrowth: 2.0,
+        maintenance: 0,
+        buyCosts: 120000,
+        exitFee: 18000,
+        pbUplift: 30,
+        idleYield: 2.75,
+        mortgageYears: 25,
+        mortgageMethod: 'spitzer', // 'spitzer' | 'interest_only'
+        pbReplace: 'replace', // 'replace' | 'compound'
+        stockTax: 25
+      }
+    };
+
+    let mainChartInstance = null;
+
+    // --- Formatting Helpers ---
+    const fmtILS = (val) => {
+      const sign = val < 0 ? '-' : '';
+      return sign + '₪' + Math.round(Math.abs(val)).toLocaleString('he-IL');
+    };
+    const fmtPct = (val) => val.toFixed(2) + '%';
+
+    // --- Heatmap Collapse / Expand Logic ---
+    function toggleHeatmap(forceState) {
+      if (typeof forceState === 'boolean') {
+        state.heatmapOpen = forceState;
+      } else {
+        state.heatmapOpen = !state.heatmapOpen;
+      }
+
+      const container = document.getElementById('heatmap-Collapsible-container');
+      const lbl = document.getElementById('lbl-toggle-heatmap');
+      const icn = document.getElementById('icn-toggle-heatmap');
+      const btn = document.getElementById('btn-toggle-heatmap');
+
+      if (state.heatmapOpen) {
+        container.classList.remove('hidden');
+        lbl.textContent = 'סגור מפת תרחישים';
+        icn.textContent = '▲';
+        btn.className = 'text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition flex items-center gap-1.5';
+      } else {
+        container.classList.add('hidden');
+        lbl.textContent = 'פתח מחדש את מפת התרחישים';
+        icn.textContent = '▼';
+        btn.className = 'text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-blue-600 hover:bg-blue-500 text-white transition shadow-lg flex items-center gap-1.5';
+      }
+    }
+
+    // --- Sync numeric direct inputs with sliders ---
+    function syncFromNumber(field, rawValue) {
+      const val = Number(rawValue) || 0;
+      if (field === 'propertyPrice') {
+        state.propertyPrice = Math.max(500000, val);
+        document.getElementById('inp-property-price').value = state.propertyPrice;
+        syncDefaultEquityToRequired();
+      } else if (field === 'monthlyRent') {
+        state.advanced.monthlyRent = Math.max(0, val);
+        document.getElementById('inp-monthly-rent').value = state.advanced.monthlyRent;
+      }
+      recalculateAndRender();
+    }
+
+    // Automatically adjust the main equity source when property price or equityPct changes
+    function syncDefaultEquityToRequired() {
+      const requiredEquity = Math.round(state.propertyPrice * (state.equityPct / 100));
+      const otherSourcesSum = state.capitalSources.slice(1).reduce((acc, s) => acc + Math.max(0, Number(s.amount) || 0), 0);
+      if (state.capitalSources.length > 0) {
+        state.capitalSources[0].amount = Math.max(0, requiredEquity - otherSourcesSum);
+        renderCapitalSources();
+      }
+    }
+
+    // Reverse calculation: derive property price from the user's entered capital sources and equityPct
+    function recalcPriceFromEquity() {
+      const enteredCapital = state.capitalSources.reduce((acc, s) => acc + Math.max(0, Number(s.amount) || 0), 0);
+      if (enteredCapital > 0 && state.equityPct > 0) {
+        state.propertyPrice = Math.round(enteredCapital / (state.equityPct / 100));
+        document.getElementById('inp-property-price').value = state.propertyPrice;
+        document.getElementById('num-property-price').value = state.propertyPrice;
+        recalculateAndRender();
+      }
+    }
+
+    // --- Capital Sources Rendering & Management ---
+    function renderCapitalSources() {
+      const container = document.getElementById('capital-sources-list');
+      container.innerHTML = '';
+
+      state.capitalSources.forEach((src) => {
+        const row = document.createElement('div');
+        row.className = 'grid grid-cols-12 gap-2 items-center bg-slate-900/80 p-2.5 rounded-xl border border-slate-800 text-xs';
+        row.innerHTML = `
+          <div class="col-span-4">
+            <input type="text" value="${src.name}" onchange="updateCapitalSource(${src.id}, 'name', this.value)"
+              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-white font-medium" placeholder="שם מקור" />
+          </div>
+          <div class="col-span-3">
+            <input type="number" step="10000" value="${src.amount}" oninput="updateCapitalSource(${src.id}, 'amount', Number(this.value))"
+              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-emerald-300 font-bold" title="סכום בש״ח" />
+          </div>
+          <div class="col-span-2">
+            <select onchange="updateCapitalSource(${src.id}, 'type', this.value)"
+              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-1.5 py-1 text-slate-200">
+              <option value="equity" ${src.type === 'equity' ? 'selected' : ''}>הון עצמי</option>
+              <option value="loan" ${src.type === 'loan' ? 'selected' : ''}>הלוואה</option>
+            </select>
+          </div>
+          <div class="col-span-2 flex items-center gap-1">
+            <input type="number" step="0.25" value="${src.costRate}" oninput="updateCapitalSource(${src.id}, 'costRate', Number(this.value))"
+              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-1.5 py-1 text-amber-300 font-bold" title="עלות אלטרנטיבית / ריבית שנתית (%)" />
+            <span class="text-slate-400">%</span>
+          </div>
+          <div class="col-span-1 text-left">
+            ${state.capitalSources.length > 1 ? `<button onclick="removeCapitalSource(${src.id})" class="text-rose-400 hover:text-rose-300 font-bold px-1" title="הסר">✕</button>` : ''}
+          </div>
+        `;
+        container.appendChild(row);
+      });
+    }
+
+    function addCapitalSource() {
+      const nextId = Date.now();
+      state.capitalSources.push({
+        id: nextId,
+        name: 'קופת גמל / הלוואה',
+        amount: 100000,
+        type: 'loan',
+        costRate: 4.0
+      });
+      renderCapitalSources();
+      recalculateAndRender();
+    }
+
+    function removeCapitalSource(id) {
+      if (state.capitalSources.length <= 1) return;
+      state.capitalSources = state.capitalSources.filter(s => s.id !== id);
+      renderCapitalSources();
+      recalculateAndRender();
+    }
+
+    function updateCapitalSource(id, field, value) {
+      const item = state.capitalSources.find(s => s.id === id);
+      if (item) {
+        item[field] = value;
+        recalculateAndRender();
+      }
+    }
+
+    // --- Core Financial Simulation Engine ---
+    function runSimulation(customOverrides = {}) {
+      const cfg = {
+        mode: customOverrides.mode ?? state.mode,
+        propertyPrice: customOverrides.propertyPrice ?? state.propertyPrice,
+        mortgageRate: customOverrides.mortgageRate ?? state.mortgageRate,
+        pbYear: customOverrides.pbYear ?? state.pbYear,
+        noPb: customOverrides.noPb ?? state.noPb,
+        keyYears: customOverrides.keyYears ?? state.keyYears,
+        paymentPlanUpfront: customOverrides.paymentPlanUpfront ?? state.paymentPlanUpfront,
+        stockReturn: customOverrides.stockReturn ?? state.stockReturn,
+        capitalSources: state.capitalSources,
+        ...state.advanced,
+        ...(customOverrides.advanced || {})
+      };
+
+      const totalCapital = cfg.capitalSources.reduce((acc, s) => acc + Math.max(0, Number(s.amount) || 0), 0);
+      const pureEquity = cfg.capitalSources
+        .filter(s => s.type === 'equity')
+        .reduce((acc, s) => acc + Math.max(0, Number(s.amount) || 0), 0);
+      const familyLoans = cfg.capitalSources
+        .filter(s => s.type === 'loan')
+        .reduce((acc, s) => acc + Math.max(0, Number(s.amount) || 0), 0);
+
+      const weightedCostSum = cfg.capitalSources.reduce((acc, s) => acc + (Math.max(0, Number(s.amount) || 0) * (Number(s.costRate) || 0)), 0);
+      const wacc = totalCapital > 0 ? weightedCostSum / totalCapital : 0;
+
+      const mortgagePrincipal = Math.max(0, cfg.propertyPrice - totalCapital);
+
+      // Spitzer monthly payment calculation
+      const nMonths = cfg.mortgageYears * 12;
+      const rMonthly = (cfg.mortgageRate / 100) / 12;
+      let monthlyMortgagePmt = 0;
+      if (mortgagePrincipal > 0) {
+        if (cfg.mortgageMethod === 'spitzer') {
+          if (rMonthly === 0) {
+            monthlyMortgagePmt = mortgagePrincipal / nMonths;
+          } else {
+            monthlyMortgagePmt = mortgagePrincipal * (rMonthly * Math.pow(1 + rMonthly, nMonths)) / (Math.pow(1 + rMonthly, nMonths) - 1);
+          }
+        } else {
+          monthlyMortgagePmt = mortgagePrincipal * rMonthly;
+        }
+      }
+
+      const upfrontPaymentToContractor = cfg.mode === 'kablan' ? cfg.propertyPrice * cfg.paymentPlanUpfront : cfg.propertyPrice;
+      const idleCashDuringConstruction = cfg.mode === 'kablan'
+        ? Math.max(0, totalCapital - upfrontPaymentToContractor)
+        : 0;
+
+      function getRemainingMortgage(activeMonths) {
+        if (mortgagePrincipal <= 0 || activeMonths <= 0) return mortgagePrincipal;
+        if (cfg.mortgageMethod === 'interest_only') return mortgagePrincipal;
+        if (activeMonths >= nMonths) return 0;
+        if (rMonthly === 0) return Math.max(0, mortgagePrincipal * (1 - activeMonths / nMonths));
+        return mortgagePrincipal * (Math.pow(1 + rMonthly, nMonths) - Math.pow(1 + rMonthly, activeMonths)) / (Math.pow(1 + rMonthly, nMonths) - 1);
+      }
+
+      const yearsData = [];
+      let currentPropertyVal = cfg.propertyPrice;
+      let cumulativeNetRentMinusMortgage = 0;
+      let cumulativeIdleCashProfit = 0;
+      let cumulativeFamilyLoanInterest = 0;
+
+      const annualSuppLoanInterest = cfg.capitalSources
+        .filter(s => s.type === 'loan')
+        .reduce((acc, s) => acc + (Number(s.amount) || 0) * ((Number(s.costRate) || 0) / 100), 0);
+
+      for (let y = 1; y <= 25; y++) {
+        const isPbYear = (cfg.mode === 'yad2' && !cfg.noPb && y === Number(cfg.pbYear));
+        if (isPbYear) {
+          const pbMult = 1 + (cfg.pbUplift / 100);
+          if (cfg.pbReplace === 'replace') {
+            currentPropertyVal = currentPropertyVal * pbMult;
+          } else {
+            currentPropertyVal = currentPropertyVal * (1 + cfg.appreciation / 100) * pbMult;
+          }
+        } else {
+          currentPropertyVal = currentPropertyVal * (1 + cfg.appreciation / 100);
+        }
+
+        const isConstructionPeriod = (cfg.mode === 'kablan' && y <= cfg.keyYears);
+        let activeMortgageYears = 0;
+
+        if (isConstructionPeriod) {
+          cumulativeIdleCashProfit = idleCashDuringConstruction * (Math.pow(1 + cfg.idleYield / 100, y) - 1);
+          activeMortgageYears = 0;
+        } else {
+          activeMortgageYears = cfg.mode === 'kablan' ? (y - cfg.keyYears) : y;
+          const rentGrowthFactor = Math.pow(1 + cfg.rentGrowth / 100, activeMortgageYears - 1);
+          const annualGrossRent = cfg.monthlyRent * 12 * rentGrowthFactor;
+          const annualNetRent = annualGrossRent * (1 - cfg.maintenance / 100);
+          const annualMortgageOutflow = monthlyMortgagePmt * 12;
+
+          cumulativeNetRentMinusMortgage += (annualNetRent - annualMortgageOutflow);
+        }
+
+        cumulativeFamilyLoanInterest += annualSuppLoanInterest;
+
+        const remainingMortgage = getRemainingMortgage(activeMortgageYears * 12);
+        const principalPaidDown = mortgagePrincipal - remainingMortgage;
+
+        const capitalGain = currentPropertyVal - cfg.propertyPrice;
+        const netProfitOnSale = capitalGain + principalPaidDown + cumulativeNetRentMinusMortgage + cumulativeIdleCashProfit - cfg.buyCosts - cfg.exitFee - cumulativeFamilyLoanInterest;
+
+        const netWorthRealEstate = totalCapital + netProfitOnSale;
+        const pureInvestorEquityEnd = pureEquity + netProfitOnSale;
+
+        const baseCapitalForCagr = totalCapital > 0 ? totalCapital : 1;
+        const ratio = Math.max(0.0001, netWorthRealEstate / baseCapitalForCagr);
+        const cagrTotalCapital = (Math.pow(ratio, 1 / y) - 1) * 100;
+
+        const grossStockVal = baseCapitalForCagr * Math.pow(1 + cfg.stockReturn / 100, y);
+        const stockProfit = grossStockVal - baseCapitalForCagr;
+        const netStockProfit = stockProfit * (1 - cfg.stockTax / 100);
+        const netWorthStock = baseCapitalForCagr + netStockProfit;
+        const cagrStock = (Math.pow(netWorthStock / baseCapitalForCagr, 1 / y) - 1) * 100;
+
+        yearsData.push({
+          year: y,
+          propertyValue: currentPropertyVal,
+          remainingMortgage,
+          principalPaidDown,
+          cumulativeNetRentMinusMortgage,
+          cumulativeIdleCashProfit,
+          netProfitOnSale,
+          netWorthRealEstate,
+          pureInvestorEquityEnd,
+          cagrTotalCapital,
+          netWorthStock,
+          netStockProfit,
+          cagrStock,
+          isMilestone: isPbYear || (cfg.mode === 'kablan' && y === Number(cfg.keyYears))
+        });
+      }
+
+      return {
+        cfg,
+        totalCapital,
+        pureEquity,
+        familyLoans,
+        wacc,
+        mortgagePrincipal,
+        monthlyMortgagePmt,
+        upfrontPaymentToContractor,
+        idleCashDuringConstruction,
+        yearsData
+      };
+    }
+
+    // --- UI Synchronization & Rendering ---
+    function onInputChange() {
+      const prevPrice = state.propertyPrice;
+      const prevEquityPct = state.equityPct;
+
+      state.propertyPrice = Number(document.getElementById('inp-property-price').value);
+      state.mortgageRate = Number(document.getElementById('inp-mortgage-rate').value);
+      state.pbYear = Number(document.getElementById('inp-pb-year').value);
+      state.noPb = document.getElementById('chk-no-pb').checked;
+      state.keyYears = Number(document.getElementById('inp-key-years').value);
+      state.stockReturn = Number(document.getElementById('inp-stock-return').value);
+      state.horizon = Number(document.getElementById('inp-horizon').value);
+      state.equityPct = Number(document.getElementById('inp-equity-pct').value);
+
+      if (state.propertyPrice !== prevPrice || state.equityPct !== prevEquityPct) {
+        syncDefaultEquityToRequired();
+      }
+
+      state.advanced.monthlyRent = Number(document.getElementById('inp-monthly-rent').value);
+      state.advanced.appreciation = Number(document.getElementById('inp-appreciation').value);
+      state.advanced.rentGrowth = Number(document.getElementById('adv-rent-growth').value);
+      state.advanced.maintenance = Number(document.getElementById('adv-maintenance').value);
+      state.advanced.buyCosts = Number(document.getElementById('adv-buy-costs').value);
+      state.advanced.exitFee = Number(document.getElementById('adv-exit-fee').value);
+      state.advanced.pbUplift = Number(document.getElementById('adv-pb-uplift').value);
+      state.advanced.idleYield = Number(document.getElementById('adv-idle-yield').value);
+      state.advanced.mortgageYears = Number(document.getElementById('adv-mortgage-years').value);
+      state.advanced.mortgageMethod = document.getElementById('adv-mortgage-method').value;
+      state.advanced.pbReplace = document.getElementById('adv-pb-replace').value;
+      state.advanced.stockTax = Number(document.getElementById('adv-stock-tax').value);
+
+      document.getElementById('num-property-price').value = state.propertyPrice;
+      document.getElementById('num-monthly-rent').value = state.advanced.monthlyRent;
+
+      recalculateAndRender();
+    }
+
+    function syncInputsFromState() {
+      document.getElementById('inp-property-price').value = state.propertyPrice;
+      document.getElementById('num-property-price').value = state.propertyPrice;
+      document.getElementById('inp-mortgage-rate').value = state.mortgageRate;
+      document.getElementById('inp-pb-year').value = state.pbYear;
+      document.getElementById('chk-no-pb').checked = state.noPb;
+      document.getElementById('inp-key-years').value = state.keyYears;
+      document.getElementById('inp-stock-return').value = state.stockReturn;
+      document.getElementById('inp-horizon').value = state.horizon;
+      document.getElementById('inp-equity-pct').value = state.equityPct;
+
+      document.getElementById('inp-monthly-rent').value = state.advanced.monthlyRent;
+      document.getElementById('num-monthly-rent').value = state.advanced.monthlyRent;
+      document.getElementById('inp-appreciation').value = state.advanced.appreciation;
+      document.getElementById('adv-rent-growth').value = state.advanced.rentGrowth;
+      document.getElementById('adv-maintenance').value = state.advanced.maintenance;
+      document.getElementById('adv-buy-costs').value = state.advanced.buyCosts;
+      document.getElementById('adv-exit-fee').value = state.advanced.exitFee;
+      document.getElementById('adv-pb-uplift').value = state.advanced.pbUplift;
+      document.getElementById('adv-idle-yield').value = state.advanced.idleYield;
+      document.getElementById('adv-mortgage-years').value = state.advanced.mortgageYears;
+      document.getElementById('adv-mortgage-method').value = state.advanced.mortgageMethod;
+      document.getElementById('adv-pb-replace').value = state.advanced.pbReplace;
+      document.getElementById('adv-stock-tax').value = state.advanced.stockTax;
+
+      setMode(state.mode, false);
+      setPaymentPlan(state.paymentPlanUpfront, false);
+      renderCapitalSources();
+    }
+
+    function setMode(mode, triggerRender = true) {
+      state.mode = mode;
+      const btnYad2 = document.getElementById('btn-mode-yad2');
+      const btnKablan = document.getElementById('btn-mode-kablan');
+      const btnTopYad2 = document.getElementById('btn-top-yad2');
+      const btnTopKablan = document.getElementById('btn-top-kablan');
+      const panelYad2 = document.getElementById('panel-yad2');
+      const panelKablan = document.getElementById('panel-kablan');
+      const paramYad2Cell = document.getElementById('param-yad2-cell');
+      const paramKablanCell = document.getElementById('param-kablan-cell');
+
+      if (mode === 'yad2') {
+        btnYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white shadow';
+        btnKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        btnTopYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white';
+        btnTopKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        panelYad2.classList.remove('hidden');
+        panelKablan.classList.add('hidden');
+        if (paramYad2Cell) paramYad2Cell.classList.remove('hidden');
+        if (paramKablanCell) paramKablanCell.classList.add('hidden');
+      } else {
+        btnKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-purple-600 text-white shadow';
+        btnYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        btnTopKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-purple-600 text-white';
+        btnTopYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        panelKablan.classList.remove('hidden');
+        panelYad2.classList.add('hidden');
+        if (paramKablanCell) paramKablanCell.classList.remove('hidden');
+        if (paramYad2Cell) paramYad2Cell.classList.add('hidden');
+      }
+      if (triggerRender) recalculateAndRender();
+    }
+
+    function setPaymentPlan(upfrontRatio, triggerRender = true) {
+      state.paymentPlanUpfront = upfrontRatio;
+      [0.10, 0.15, 0.20, 0.50].forEach(r => {
+        const id = 'btn-plan-' + Math.round(r * 100);
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (Math.abs(r - upfrontRatio) < 0.001) {
+          el.className = 'py-1.5 rounded-lg text-xs font-bold border border-purple-500 bg-purple-600/30 text-white';
+        } else {
+          el.className = 'py-1.5 rounded-lg text-xs font-bold border border-slate-700 bg-slate-800 text-slate-300';
+        }
+      });
+      if (triggerRender) recalculateAndRender();
+    }
+
+    function setChartMetric(metric) {
+      state.chartMetric = metric;
+      ['cagr', 'networth', 'profit'].forEach(m => {
+        const btn = document.getElementById('btn-chart-' + m);
+        if (m === metric) {
+          btn.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white';
+        } else {
+          btn.className = 'px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white';
+        }
+      });
+      recalculateAndRender();
+    }
+
+    function recalculateAndRender() {
+      const sim = runSimulation();
+
+      // Update Front Labels
+      const grossRentYield = state.propertyPrice > 0 ? ((state.advanced.monthlyRent * 12) / state.propertyPrice) * 100 : 0;
+      document.getElementById('lbl-rent-yield').textContent = `תשואת שכירות: ${grossRentYield.toFixed(2)}%`;
+      document.getElementById('lbl-appreciation').textContent = state.advanced.appreciation.toFixed(2) + '%';
+      document.getElementById('lbl-mortgage-rate').textContent = state.mortgageRate.toFixed(2) + '%';
+      document.getElementById('lbl-pb-year').textContent = state.noPb ? 'ללא' : `שנה ${state.pbYear}`;
+      document.getElementById('inp-pb-year').disabled = state.noPb;
+      document.getElementById('lbl-key-years').textContent = state.keyYears === 1 ? 'שנה 1' : `${state.keyYears} שנים`;
+      document.getElementById('lbl-stock-return').textContent = state.stockReturn.toFixed(2) + '%';
+      document.getElementById('lbl-horizon').textContent = `${state.horizon} שנים`;
+      document.getElementById('heatmap-horizon-lbl').textContent = `${state.horizon} שנים`;
+      document.getElementById('heatmap-stock-lbl').textContent = `${state.stockReturn.toFixed(1)}%`;
+
+      const targetRow = sim.yearsData[state.horizon - 1];
+      const scenarioDesc = state.mode === 'yad2'
+        ? `יד 2 | ריבית ${state.mortgageRate.toFixed(2)}% | ${state.noPb ? 'ללא פינוי-בינוי' : 'פינוי-בינוי שנה ' + state.pbYear} | תשואה: ${targetRow.cagrTotalCapital.toFixed(1)}%`
+        : `קבלן (${Math.round(state.paymentPlanUpfront*100)}/${Math.round((1-state.paymentPlanUpfront)*100)}) | ריבית ${state.mortgageRate.toFixed(2)}% | מפתח: ${state.keyYears} שנים | תשואה: ${targetRow.cagrTotalCapital.toFixed(1)}%`;
+      document.getElementById('heatmap-active-pill').textContent = scenarioDesc;
+
+      document.getElementById('lbl-kablan-upfront').textContent = fmtILS(sim.upfrontPaymentToContractor + state.advanced.buyCosts);
+      document.getElementById('lbl-kablan-idle').textContent = fmtILS(sim.idleCashDuringConstruction);
+
+      // Capital Summary & Required Equity Gap Logic
+      const requiredEquity = Math.round(state.propertyPrice * (state.equityPct / 100));
+      const autoMortgage = Math.max(0, state.propertyPrice - requiredEquity);
+      const missingEquity = requiredEquity - sim.totalCapital;
+
+      document.getElementById('lbl-equity-pct').textContent = `${state.equityPct}%`;
+      document.getElementById('lbl-equity-auto').textContent = fmtILS(requiredEquity);
+      document.getElementById('lbl-mortgage-auto').textContent = fmtILS(autoMortgage);
+
+      document.getElementById('lbl-equity-required-summary').textContent = fmtILS(requiredEquity);
+      document.getElementById('lbl-equity-entered-summary').textContent = fmtILS(sim.totalCapital);
+      document.getElementById('lbl-equity-required').textContent = fmtILS(requiredEquity);
+
+      const statusPill = document.getElementById('lbl-equity-status-pill');
+      const missingEl = document.getElementById('lbl-equity-missing');
+      const gapActionsEl = document.getElementById('equity-gap-actions');
+
+      if (Math.abs(missingEquity) < 1) {
+        statusPill.textContent = '✓ מלא';
+        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold';
+        missingEl.textContent = '₪0';
+        missingEl.className = 'text-sm font-bold text-slate-400';
+        gapActionsEl.classList.add('hidden');
+      } else if (missingEquity > 0) {
+        statusPill.textContent = `חסר ${fmtILS(missingEquity)}`;
+        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold';
+        missingEl.textContent = fmtILS(missingEquity);
+        missingEl.className = 'text-sm font-bold text-amber-400';
+        gapActionsEl.classList.remove('hidden');
+      } else {
+        statusPill.textContent = `עודף ${fmtILS(Math.abs(missingEquity))}`;
+        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40 font-bold';
+        missingEl.textContent = `עודף ${fmtILS(Math.abs(missingEquity))}`;
+        missingEl.className = 'text-sm font-bold text-blue-400';
+        gapActionsEl.classList.remove('hidden');
+      }
+
+      const ltv = state.propertyPrice > 0 ? (sim.mortgagePrincipal / state.propertyPrice) * 100 : 0;
+      document.getElementById('sum-total-capital').textContent = fmtILS(sim.totalCapital);
+      document.getElementById('sum-mortgage-needed').textContent = fmtILS(sim.mortgagePrincipal);
+      document.getElementById('sum-ltv-wacc').textContent = `${ltv.toFixed(0)}% | ${sim.wacc.toFixed(1)}%`;
+
+      // KPIs for selected horizon
+      document.getElementById('kpi-re-cagr').textContent = fmtPct(targetRow.cagrTotalCapital);
+      document.getElementById('kpi-re-networth').textContent = `הון נטו: ${fmtILS(targetRow.netWorthRealEstate)}`;
+
+      document.getElementById('kpi-stock-cagr').textContent = fmtPct(targetRow.cagrStock);
+      document.getElementById('kpi-stock-networth').textContent = `הון נטו: ${fmtILS(targetRow.netWorthStock)}`;
+
+      const diffShekel = targetRow.netWorthRealEstate - targetRow.netWorthStock;
+      const diffEl = document.getElementById('kpi-diff-shekel');
+      const badgeEl = document.getElementById('kpi-winner-badge');
+      diffEl.textContent = (diffShekel >= 0 ? '+' : '') + fmtILS(diffShekel);
+      if (diffShekel >= 0) {
+        diffEl.className = 'text-2xl font-black text-emerald-400 mt-1';
+        badgeEl.textContent = '🏆 הנדל"ן מנצח באופק זה';
+        badgeEl.className = 'text-xs font-bold text-emerald-300 mt-0.5';
+      } else {
+        diffEl.className = 'text-2xl font-black text-rose-400 mt-1';
+        badgeEl.textContent = '📈 שוק ההון מנצח באופק זה';
+        badgeEl.className = 'text-xs font-bold text-rose-300 mt-0.5';
+      }
+
+      const initialMonthlyCF = (state.advanced.monthlyRent * (1 - state.advanced.maintenance / 100)) - sim.monthlyMortgagePmt;
+      const cfEl = document.getElementById('kpi-monthly-cf');
+      cfEl.textContent = (initialMonthlyCF >= 0 ? '+' : '') + fmtILS(initialMonthlyCF);
+      cfEl.className = `text-2xl font-black mt-1 ${initialMonthlyCF >= 0 ? 'text-emerald-400' : 'text-amber-400'}`;
+      document.getElementById('kpi-monthly-pmt').textContent = `החזר משכנתא: ${fmtILS(sim.monthlyMortgagePmt)}`;
+
+      renderChart(sim);
+      renderHeatmap();
+      renderYearlyTable(sim);
+    }
+
+    // --- Chart.js Rendering ---
+    function renderChart(sim) {
+      const ctx = document.getElementById('mainChart').getContext('2d');
+      const labels = sim.yearsData.slice(0, 20).map(d => `שנה ${d.year}`);
+
+      let reData = [];
+      let stockData = [];
+      let ySuffix = '%';
+
+      if (state.chartMetric === 'cagr') {
+        reData = sim.yearsData.slice(0, 20).map(d => Number(d.cagrTotalCapital.toFixed(2)));
+        stockData = sim.yearsData.slice(0, 20).map(d => Number(d.cagrStock.toFixed(2)));
+        ySuffix = '%';
+      } else if (state.chartMetric === 'networth') {
+        reData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netWorthRealEstate));
+        stockData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netWorthStock));
+        ySuffix = '₪';
+      } else {
+        reData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netProfitOnSale));
+        stockData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netStockProfit));
+        ySuffix = '₪';
+      }
+
+      const milestoneYear = state.mode === 'yad2'
+        ? (state.noPb ? null : state.pbYear)
+        : state.keyYears;
+
+      const pointRadii = sim.yearsData.slice(0, 20).map(d => d.year === milestoneYear ? 8 : 3);
+      const pointColors = sim.yearsData.slice(0, 20).map(d => d.year === milestoneYear ? '#facc15' : '#3b82f6');
+
+      if (mainChartInstance) {
+        mainChartInstance.destroy();
+      }
+
+      mainChartInstance = new Chart(ctx, {
+        type: 'line',
+        data: {
+          labels,
+          datasets: [
+            {
+              label: state.mode === 'yad2' ? 'נדל"ן (יד 2)' : `נדל"ן מקבלן (${Math.round(state.paymentPlanUpfront*100)}/${Math.round((1-state.paymentPlanUpfront)*100)})`,
+              data: reData,
+              borderColor: '#3b82f6',
+              backgroundColor: 'rgba(59, 130, 246, 0.15)',
+              borderWidth: 3,
+              pointRadius: pointRadii,
+              pointBackgroundColor: pointColors,
+              fill: true,
+              tension: 0.25
+            },
+            {
+              label: `שוק ההון (${state.stockReturn}% שנתי)`,
+              data: stockData,
+              borderColor: '#10b981',
+              backgroundColor: 'rgba(16, 185, 129, 0.05)',
+              borderWidth: 2.5,
+              borderDash: [6, 6],
+              pointRadius: 2,
+              fill: false,
+              tension: 0.2
+            }
+          ]
+        },
+        options: {
+          responsive: true,
+          maintainAspectRatio: false,
+          interaction: {
+            mode: 'index',
+            intersect: false
+          },
+          plugins: {
+            legend: {
+              labels: {
+                color: '#e2e8f0',
+                font: { family: 'Heebo', size: 12, weight: 'bold' }
+              }
+            },
+            tooltip: {
+              rtl: true,
+              titleFont: { family: 'Heebo', size: 13 },
+              bodyFont: { family: 'Heebo', size: 12 },
+              callbacks: {
+                label: function(context) {
+                  const val = context.parsed.y;
+                  const formatted = ySuffix === '%' ? val.toFixed(2) + '%' : fmtILS(val);
+                  let extra = '';
+                  if (context.datasetIndex === 0 && context.dataIndex + 1 === milestoneYear) {
+                    extra = state.mode === 'yad2' ? ' ⭐ [שנת פינוי-בינוי!]' : ' 🔑 [שנת קבלת מפתח!]';
+                  }
+                  return `${context.dataset.label}: ${formatted}${extra}`;
+                }
+              }
+            }
+          },
+          scales: {
+            x: {
+              ticks: { color: '#94a3b8', font: { family: 'Heebo' } },
+              grid: { color: 'rgba(148, 163, 184, 0.08)' }
+            },
+            y: {
+              ticks: {
+                color: '#94a3b8',
+                font: { family: 'Heebo' },
+                callback: function(value) {
+                  return ySuffix === '%' ? value + '%' : '₪' + (value / 1000).toLocaleString('he-IL') + 'K';
+                }
+              },
+              grid: { color: 'rgba(148, 163, 184, 0.1)' }
+            }
+          }
+        }
+      });
+    }
+
+    // --- Interactive Heatmap Rendering ---
+    function renderHeatmap() {
+      const headEl = document.getElementById('heatmap-head');
+      const bodyEl = document.getElementById('heatmap-body');
+
+      const rates = [2.75, 3.25, 3.75, 4.25, 4.75, 5.50, 6.25];
+      let cols = [];
+
+      if (state.mode === 'yad2') {
+        cols = [
+          { label: 'פב שנה 3 → יציאה 3', pbYear: 3, noPb: false, exitYear: 3 },
+          { label: 'פב שנה 5 → יציאה 5', pbYear: 5, noPb: false, exitYear: 5 },
+          { label: 'פב שנה 7 → יציאה 7', pbYear: 7, noPb: false, exitYear: 7 },
+          { label: 'פב שנה 10 → יציאה 10', pbYear: 10, noPb: false, exitYear: 10 },
+          { label: 'פב שנה 12 → יציאה 12', pbYear: 12, noPb: false, exitYear: 12 },
+          { label: 'ללא פב → יציאה ' + state.horizon, pbYear: 5, noPb: true, exitYear: null }
+        ];
+      } else {
+        cols = [
+          { label: 'מפתח: שנה 1', keyYears: 1 },
+          { label: 'מפתח: שנתיים', keyYears: 2 },
+          { label: 'מפתח: 3 שנים', keyYears: 3 },
+          { label: 'מפתח: 4 שנים', keyYears: 4 },
+          { label: 'מפתח: 5 שנים', keyYears: 5 }
+        ];
+      }
+
+      headEl.innerHTML = `
+        <tr class="border-b border-slate-700 text-slate-300 bg-slate-900/60">
+          <th class="py-2.5 px-2 text-right font-bold">ריבית \ ${state.mode === 'yad2' ? 'תרחיש פב → שנת יציאה' : 'מועד מסירה'}</th>
+          ${cols.map(c => `<th class="py-2.5 px-2 font-bold">${c.label}</th>`).join('')}
+        </tr>
+      `;
+
+      bodyEl.innerHTML = '';
+      rates.forEach(r => {
+        const tr = document.createElement('tr');
+        tr.className = 'border-b border-slate-800/60';
+
+        const rateCell = document.createElement('td');
+        rateCell.className = 'py-2.5 px-2 text-right font-bold text-amber-300 bg-slate-900/40';
+        rateCell.textContent = r.toFixed(2) + '%';
+        tr.appendChild(rateCell);
+
+        cols.forEach(c => {
+          const sim = runSimulation({
+            mortgageRate: r,
+            pbYear: c.pbYear ?? state.pbYear,
+            noPb: c.noPb ?? state.noPb,
+            keyYears: c.keyYears ?? state.keyYears
+          });
+
+          const effectiveHorizon = c.exitYear ?? state.horizon;
+          const rowH = sim.yearsData[effectiveHorizon - 1];
+          const reCagr = rowH.cagrTotalCapital;
+          const stockCagr = rowH.cagrStock;
+          const diff = reCagr - stockCagr;
+
+          let bg = '';
+          let textCol = 'text-white';
+          if (diff >= 3) {
+            bg = 'bg-emerald-600/75';
+          } else if (diff >= 0) {
+            bg = 'bg-emerald-700/45';
+          } else if (diff >= -2.5) {
+            bg = 'bg-rose-800/45';
+          } else {
+            bg = 'bg-rose-600/75';
+          }
+
+          const isSelected = Math.abs(state.mortgageRate - r) < 0.04 && (
+            state.mode === 'yad2'
+              ? (c.noPb === state.noPb && (c.noPb || c.pbYear === state.pbYear))
+              : (c.keyYears === state.keyYears)
+          );
+
+          const td = document.createElement('td');
+          td.className = `py-2.5 px-2 rounded-lg m-0.5 heatmap-cell ${bg} ${textCol} ${isSelected ? 'heatmap-active' : ''}`;
+          td.innerHTML = `
+            <div class="font-bold text-xs">${reCagr.toFixed(1)}%</div>
+            <div class="text-[10px] opacity-85">${fmtILS(rowH.netWorthRealEstate)}</div>
+          `;
+          td.onclick = () => {
+            state.mortgageRate = r;
+            if (state.mode === 'yad2') {
+              state.noPb = c.noPb;
+              if (!c.noPb) state.pbYear = c.pbYear;
+            } else {
+              state.keyYears = c.keyYears;
+            }
+            syncInputsFromState();
+            recalculateAndRender();
+
+            // Auto-close heatmap if checkbox is checked
+            const autoClose = document.getElementById('chk-auto-close-heatmap').checked;
+            if (autoClose) {
+              toggleHeatmap(false);
+            }
+          };
+          tr.appendChild(td);
+        });
+
+        bodyEl.appendChild(tr);
+      });
+    }
+
+    // --- Yearly Table Rendering ---
+    function renderYearlyTable(sim) {
+      const tbody = document.getElementById('yearly-table-body');
+      tbody.innerHTML = '';
+
+      sim.yearsData.slice(1, 20).forEach(d => {
+        const tr = document.createElement('tr');
+        const isHorizon = d.year === state.horizon;
+        tr.className = `${isHorizon ? 'bg-blue-950/60 font-bold' : 'hover:bg-slate-800/40'} ${d.isMilestone ? 'border-r-4 border-r-yellow-400' : ''}`;
+        tr.innerHTML = `
+          <td class="py-2 px-2">${d.year} ${d.isMilestone ? (state.mode === 'yad2' ? '⭐' : '🔑') : ''}</td>
+          <td class="py-2 px-2">${fmtILS(d.propertyValue)}</td>
+          <td class="py-2 px-2 text-amber-300">${fmtILS(d.remainingMortgage)}</td>
+          <td class="py-2 px-2 ${d.cumulativeNetRentMinusMortgage >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${fmtILS(d.cumulativeNetRentMinusMortgage)}</td>
+          <td class="py-2 px-2 text-purple-300">${fmtILS(d.cumulativeIdleCashProfit)}</td>
+          <td class="py-2 px-2 ${d.netProfitOnSale >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtILS(d.netProfitOnSale)}</td>
+          <td class="py-2 px-2 text-blue-300 font-semibold">${fmtILS(d.netWorthRealEstate)}</td>
+          <td class="py-2 px-2 font-bold ${d.cagrTotalCapital >= d.cagrStock ? 'text-emerald-400' : 'text-rose-400'}">${fmtPct(d.cagrTotalCapital)}</td>
+          <td class="py-2 px-2 text-slate-300">${fmtILS(d.netWorthStock)} (${fmtPct(d.cagrStock)})</td>
+        `;
+        tbody.appendChild(tr);
+      });
+    }
+
+    // --- Built-in Presets & Test Cases ---
+    function loadPreset(presetName) {
+      if (presetName === 'sheet') {
+        state.mode = 'yad2';
+        state.propertyPrice = 2400000;
+        state.mortgageRate = 3.75;
+        state.pbYear = 5;
+        state.noPb = false;
+        state.keyYears = 2;
+        state.paymentPlanUpfront = 0.10;
+        state.stockReturn = 10.0;
+        state.horizon = 10;
+        state.equityPct = 25;
+        state.capitalSources = [
+          { id: 1, name: 'הון עצמי', amount: 500000, type: 'equity', costRate: 0.0 },
+          { id: 2, name: 'הלוואה מאבא', amount: 100000, type: 'loan', costRate: 0.0 }
+        ];
+        state.advanced = {
+          monthlyRent: 6500,
+          appreciation: 2.0,
+          rentGrowth: 2.0,
+          maintenance: 0,
+          buyCosts: 120000,
+          exitFee: 18000,
+          pbUplift: 30,
+          idleYield: 2.75,
+          mortgageYears: 25,
+          mortgageMethod: 'interest_only',
+          pbReplace: 'replace',
+          stockTax: 25
+        };
+      } else if (presetName === 'test1') {
+        state.mode = 'yad2';
+        state.propertyPrice = 2000000;
+        state.mortgageRate = 4.0;
+        state.pbYear = 5;
+        state.noPb = true;
+        state.stockReturn = 8.0;
+        state.horizon = 10;
+        state.equityPct = 100;
+        state.capitalSources = [
+          { id: 1, name: 'הון עצמי מלא (ללא משכנתא)', amount: 2000000, type: 'equity', costRate: 0.0 }
+        ];
+        state.advanced = {
+          monthlyRent: 0,
+          appreciation: 8.0,
+          rentGrowth: 0,
+          maintenance: 0,
+          buyCosts: 0,
+          exitFee: 0,
+          pbUplift: 0,
+          idleYield: 0,
+          mortgageYears: 25,
+          mortgageMethod: 'spitzer',
+          pbReplace: 'replace',
+          stockTax: 25
+        };
+      } else if (presetName === 'test2') {
+        state.mode = 'yad2';
+        state.propertyPrice = 2000000;
+        state.mortgageRate = 4.0;
+        state.pbYear = 5;
+        state.noPb = true;
+        state.stockReturn = 10.0;
+        state.horizon = 10;
+        state.equityPct = 25;
+        state.capitalSources = [
+          { id: 1, name: 'הון עצמי', amount: 400000, type: 'equity', costRate: 0.0 },
+          { id: 2, name: 'הלוואה מאבא 0%', amount: 100000, type: 'loan', costRate: 0.0 }
+        ];
+        state.advanced = {
+          monthlyRent: 7918,
+          appreciation: 5.0,
+          rentGrowth: 0.0,
+          maintenance: 0,
+          buyCosts: 0,
+          exitFee: 0,
+          pbUplift: 30,
+          idleYield: 2.75,
+          mortgageYears: 25,
+          mortgageMethod: 'spitzer',
+          pbReplace: 'replace',
+          stockTax: 25
+        };
+      } else if (presetName === 'test3') {
+        state.mode = 'kablan';
+        state.propertyPrice = 2400000;
+        state.mortgageRate = 3.75;
+        state.keyYears = 2;
+        state.paymentPlanUpfront = 0.10;
+        state.stockReturn = 10.0;
+        state.horizon = 10;
+        state.equityPct = 25;
+        state.capitalSources = [
+          { id: 1, name: 'הון עצמי', amount: 500000, type: 'equity', costRate: 0.0 },
+          { id: 2, name: 'הלוואה מאבא', amount: 100000, type: 'loan', costRate: 0.0 }
+        ];
+        state.advanced = {
+          monthlyRent: 6500,
+          appreciation: 2.0,
+          rentGrowth: 2.0,
+          maintenance: 0,
+          buyCosts: 120000,
+          exitFee: 18000,
+          pbUplift: 30,
+          idleYield: 2.75,
+          mortgageYears: 25,
+          mortgageMethod: 'spitzer',
+          pbReplace: 'replace',
+          stockTax: 25
+        };
+      } else if (presetName === 'test4') {
+        state.mode = 'yad2';
+        state.propertyPrice = 2500000;
+        state.mortgageRate = 6.0;
+        state.noPb = true;
+        state.stockReturn = 10.0;
+        state.horizon = 10;
+        state.equityPct = 25;
+        state.capitalSources = [
+          { id: 1, name: 'הון עצמי', amount: 625000, type: 'equity', costRate: 0.0 }
+        ];
+        state.advanced = {
+          monthlyRent: 5500,
+          appreciation: 1.0,
+          rentGrowth: 1.0,
+          maintenance: 5,
+          buyCosts: 100000,
+          exitFee: 20000,
+          pbUplift: 30,
+          idleYield: 2.75,
+          mortgageYears: 25,
+          mortgageMethod: 'spitzer',
+          pbReplace: 'replace',
+          stockTax: 25
+        };
+      }
+
+      syncInputsFromState();
+      recalculateAndRender();
+    }
+
+    // Initialize on load
+    window.addEventListener('DOMContentLoaded', () => {
+      syncInputsFromState();
+      toggleHeatmap(true); // Start with Heatmap open at the top of the page
+      recalculateAndRender();
+    });
+  </script>
+</body>
+</html>
