@@ -273,37 +273,39 @@
         </div>
 
         <!-- 9. Quick Triggers: Capital Sources & Advanced Settings (2 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-2 flex flex-col gap-1">
-          <button type="button" onclick="toggleDrawer('capital-sources-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] flex items-center justify-between transition">
+        <div class="col-span-2 md:col-span-2 lg:col-span-2 flex flex-col gap-1">
+          <button id="btn-drawer-capital" type="button" onclick="toggleDrawer('capital-sources-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-[11px] flex items-center justify-between transition shadow-sm" title="לחץ לפתיחת/סגירת פירוט מקורות הון עצמי והלוואות">
             <span class="flex items-center gap-1 font-bold text-slate-200 truncate">
-              <span>💰</span>
+              <span>💰 הון:</span>
               <span id="lbl-equity-required-summary" class="text-emerald-400">₪600,000</span>
             </span>
-            <span id="lbl-equity-status-pill" class="text-[10px] px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">✓ מלא</span>
+            <span class="flex items-center gap-1">
+              <span id="lbl-equity-status-pill" class="text-[10px] px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">✓ מלא</span>
+              <span id="icn-drawer-capital" class="text-[10px] text-slate-400">▼</span>
+            </span>
             <span id="lbl-equity-entered-summary" class="hidden">₪600,000</span>
           </button>
-          <button type="button" onclick="toggleDrawer('advanced-settings-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] flex items-center justify-between text-slate-300 hover:text-white transition font-semibold">
+          <button id="btn-drawer-advanced" type="button" onclick="toggleDrawer('advanced-settings-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] flex items-center justify-between text-slate-300 hover:text-white transition font-semibold" title="לחץ לפתיחת/סגירת הגדרות מתקדמות">
             <span>⚙️ הגדרות מתקדמות</span>
-            <span class="text-[10px] text-slate-400">▼</span>
+            <span id="icn-drawer-advanced" class="text-[10px] text-slate-400">▼</span>
           </button>
         </div>
 
       </div>
 
-      <!-- Expandable Drawer A: Capital Sources -->
-      <details id="capital-sources-panel" class="pt-2 border-t border-slate-800/80 group hidden open">
-        <summary class="hidden"></summary>
+      <!-- Expandable Drawer A: Capital Sources (Down payment & loans breakdown) -->
+      <div id="capital-sources-panel" class="pt-2.5 border-t border-slate-800/80 hidden">
         <div class="space-y-2.5 pt-1 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div class="flex items-center gap-2">
-              <span class="font-bold text-white">💰 מקורות הון עצמי ועלות הכסף</span>
+              <span class="font-bold text-white">💰 מקורות הון עצמי ועלות הכסף (Down Payment)</span>
               <span class="text-slate-400">(הגדר סכום, הון/הלוואה וריבית)</span>
             </div>
             <div class="flex items-center gap-2">
-              <button onclick="addCapitalSource()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
-                + הוסף מקור
+              <button type="button" onclick="addCapitalSource()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
+                + הוסף מקור הון / הלוואה
               </button>
-              <button onclick="toggleDrawer('capital-sources-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
+              <button type="button" onclick="toggleDrawer('capital-sources-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
             </div>
           </div>
 
@@ -334,20 +336,19 @@
 
           <div id="equity-gap-actions" class="hidden p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
             <span class="text-xs text-amber-200">⚠️ סך המקורות שונה מההון העצמי הנדרש — השלם את הסכום או:</span>
-            <button onclick="recalcPriceFromEquity()" class="text-xs px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition whitespace-nowrap">
+            <button type="button" onclick="recalcPriceFromEquity()" class="text-xs px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition whitespace-nowrap">
               התאם שווי נכס להון שהוזן
             </button>
           </div>
         </div>
-      </details>
+      </div>
 
       <!-- Expandable Drawer B: Advanced Settings -->
-      <details id="advanced-settings-panel" class="pt-2 border-t border-slate-800/80 group hidden open">
-        <summary class="hidden"></summary>
+      <div id="advanced-settings-panel" class="pt-2.5 border-t border-slate-800/80 hidden">
         <div class="space-y-2 pt-1 text-xs">
           <div class="flex items-center justify-between">
             <span class="font-bold text-white">⚙️ הגדרות מתקדמות (עלויות רכישה, פחת, מס ושיטת משכנתא)</span>
-            <button onclick="toggleDrawer('advanced-settings-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
+            <button type="button" onclick="toggleDrawer('advanced-settings-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
           </div>
           <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2.5">
             <div>
@@ -393,7 +394,7 @@
             </div>
           </div>
         </div>
-      </details>
+      </div>
     </section>
 
     <!-- ===================================================================== -->
@@ -969,7 +970,18 @@
     function toggleDrawer(panelId) {
       const el = document.getElementById(panelId);
       if (!el) return;
-      el.classList.toggle('hidden');
+      const isHidden = el.classList.toggle('hidden');
+      const isCapital = panelId === 'capital-sources-panel';
+      const icn = document.getElementById(isCapital ? 'icn-drawer-capital' : 'icn-drawer-advanced');
+      const btn = document.getElementById(isCapital ? 'btn-drawer-capital' : 'btn-drawer-advanced');
+      if (icn) icn.textContent = isHidden ? '▼' : '▲';
+      if (btn) {
+        if (!isHidden) {
+          btn.classList.add('ring-1', isCapital ? 'ring-emerald-400' : 'ring-blue-400', 'bg-slate-800');
+        } else {
+          btn.classList.remove('ring-1', 'ring-emerald-400', 'ring-blue-400', 'bg-slate-800');
+        }
+      }
     }
 
     function setChartMetric(metric) {
@@ -1364,6 +1376,7 @@
 
       // Show HUD as soon as user grabs a range slider or scrubs a number input inside the parameters strip
       strip.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('#capital-sources-panel') || e.target.closest('#advanced-settings-panel')) return;
         const tag = e.target.tagName;
         if (tag === 'INPUT' && (e.target.type === 'range' || e.target.type === 'number')) {
           isPointerDownOnParam = true;
@@ -1372,6 +1385,7 @@
       });
 
       strip.addEventListener('input', (e) => {
+        if (e.target.closest('#capital-sources-panel') || e.target.closest('#advanced-settings-panel')) return;
         const tag = e.target.tagName;
         if (tag === 'INPUT' && (e.target.type === 'range' || e.target.type === 'number')) {
           showFloatingHeatmapHUD();
