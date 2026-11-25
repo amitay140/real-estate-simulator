@@ -114,7 +114,7 @@
       'window',
       'document',
       'localStorage',
-      appJs + '\nreturn { state, DEFAULT_STATE, runSimulation };'
+      appJs + '\nreturn { state, DEFAULT_STATE, runSimulation, calcIsraeliPurchaseTax, solveAnnualIRR };'
     );
     return factory(windowStub, documentStub, localStorageStub);
   }
@@ -222,6 +222,7 @@
         maintenance: 0,
         buyCosts: 120000,
         exitFee: 0,
+        sellingCostPct: 0,
         mortgageMethod: 'interest_only',
         stockTax: 25
       }
@@ -256,6 +257,7 @@
         maintenance: 0,
         buyCosts: 100000,
         exitFee: 0,
+        sellingCostPct: 0,
         stockTax: 0
       }
     });
@@ -267,7 +269,7 @@
   });
 
   test('Bug #2: Default 2.4M scenario — stock base includes 120k buyCosts & identities hold', () => {
-    const sim = createSimulatorSandbox().runSimulation();
+    const sim = createSimulatorSandbox().runSimulation({ advanced: { cashflowDca: false, sellingCostPct: 0 } });
     assertClose(sim.totalCapital, 600000, 1e-6, 'totalCapital');
     assertClose(sim.totalCashDeployed, 720000, 1e-6, 'totalCashDeployed');
 
@@ -819,6 +821,67 @@
     assert(a.pbComparison.realistic.sameYearMatched === false, 'No overlapping year -> sameYearMatched = false');
     assert(Number.isFinite(a.pbComparison.realistic.p50), 'Pooled fallback still yields finite P50');
     assert(a.pbComparison.warnings.some(w => w.code === 'year_skew'), 'Should emit year_skew warning');
+  });
+
+  log('\n=== Phase 4B: Conservative Underwriting (Taxes, Cashflow DCA + IRR, Selling %, Post-PB Rent) ===');
+
+  test('Israeli purchase tax (מס רכישה): First apartment (progressive) vs Second apartment (8%)', () => {
+    const sb = createSimulatorSandbox();
+    assertClose(sb.calcIsraeliPurchaseTax(1800000, 'single'), 0, 1e-4, 'Single apt <= 1.978M is 0%');
+    // 2.4M single: 3.5% * (2347040 - 1978745) + 5% * (2400000 - 2347040) = 12890.325 + 2648 = 15538.325
+    assertClose(sb.calcIsraeliPurchaseTax(2400000, 'single'), 15538.325, 0.5, 'Single apt 2.4M progressive tax');
+    assertClose(sb.calcIsraeliPurchaseTax(2400000, 'investor'), 192000, 1e-4, 'Second apt 2.4M flat 8%');
+  });
+
+  test('Real Estate Capital Gains Tax (מס שבח): 0% default vs 25% investment apartment', () => {
+    const sim0 = createSimulatorSandbox().runSimulation({ advanced: { reCapGainsTax: 0, sellingCostPct: 2.0 } });
+    const sim25 = createSimulatorSandbox().runSimulation({ advanced: { reCapGainsTax: 25, sellingCostPct: 2.0 } });
+    const r0 = sim0.yearsData[9];
+    const r25 = sim25.yearsData[9];
+    const expectedTax = Math.max(0, (r0.propertyValue - 2400000) - 120000 - r0.sellingCosts) * 0.25;
+    assert(expectedTax > 0, 'Expected positive taxable RE gain');
+    assertClose(r25.reCapGainsTaxAmt, expectedTax, 1e-4, 'Exact 25% mas shevach');
+    assertClose(r0.netWorthRealEstate - r25.netWorthRealEstate, expectedTax, 1e-4, 'Net worth drops by exact mas shevach');
+  });
+
+  test('Monthly Cashflow DCA + IRR: Apples-to-apples accounting identity & exact 10% Stock IRR (0% tax)', () => {
+    const simDca = createSimulatorSandbox().runSimulation({
+      stockReturn: 10.0,
+      advanced: { cashflowDca: true, stockTax: 0, appreciation: 0, sellingCostPct: 2.0 }
+    });
+    const simFlat = createSimulatorSandbox().runSimulation({
+      stockReturn: 10.0,
+      advanced: { cashflowDca: false, stockTax: 0, appreciation: 0, sellingCostPct: 2.0 }
+    });
+
+    for (let y = 1; y <= 25; y++) {
+      const r = simDca.yearsData[y - 1];
+      assertClose(r.netWorthRealEstate - r.netWorthStock, r.netProfitOnSale - r.netStockProfit, 1e-4, 'DCA wealth diff === profit diff yr ' + y);
+    }
+
+    // With 0% stock tax and 10% return, exact money-weighted IRR on Day-0 + monthly DCA shortfalls must be ~10.00%
+    assertClose(simDca.yearsData[9].cagrStock, 10.0, 0.03, 'Stock IRR with monthly DCA equals 10.00%');
+    // Negative CF funding opportunity cost makes stock net profit strictly higher under DCA than flat
+    assert(simDca.yearsData[9].netStockProfit > simFlat.yearsData[9].netStockProfit, 'DCA captures shortfall opportunity cost');
+  });
+
+  test('Selling friction (%) and Post-PB Rent Step-Up behave accurately', () => {
+    const simNoStep = createSimulatorSandbox().runSimulation({
+      pbYear: 5,
+      advanced: { sellingCostPct: 2.0, pbUplift: 30, pbRentStepUp: false, rentGrowth: 0 }
+    });
+    const simStep = createSimulatorSandbox().runSimulation({
+      pbYear: 5,
+      advanced: { sellingCostPct: 2.0, pbUplift: 30, pbRentStepUp: true, rentGrowth: 0 }
+    });
+
+    // Selling cost at yr 5 is exactly 2% of propertyValue
+    const r5 = simStep.yearsData[4];
+    assertClose(r5.sellingCosts, r5.propertyValue * 0.02, 1e-4, '2% selling friction');
+
+    // Rent at yr 5 (PB year) unchanged; rent at yr 6 (post-PB) steps up by +30%
+    assertClose(simStep.yearsData[4].monthlyNetRent, simNoStep.yearsData[4].monthlyNetRent, 1e-6, 'Yr 5 rent before step-up');
+    assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
   Promise.all(

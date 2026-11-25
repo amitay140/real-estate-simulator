@@ -353,7 +353,43 @@
             <span class="font-bold text-white">⚙️ הגדרות מתקדמות (עלויות רכישה, פחת, מס ושיטת משכנתא)</span>
             <button type="button" onclick="toggleDrawer('advanced-settings-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
           </div>
-          <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-8 gap-2.5">
+          <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+            <div>
+              <label class="block text-slate-400 mb-0.5 text-[11px]">סוג רכישה (פרופיל מס)</label>
+              <select id="adv-tax-profile" onchange="onTaxProfileChange()" class="w-full bg-slate-900 border border-blue-500/40 rounded-lg px-1.5 py-1 text-blue-300 font-bold">
+                <option value="single" selected>דירה יחידה (ברירת מחדל)</option>
+                <option value="investor">דירה נוספת (להשקעה)</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-0.5 text-[11px]">מס שבח במכירה (%)</label>
+              <select id="adv-re-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+                <option value="0" selected>0% (פטור דירה יחידה)</option>
+                <option value="25">25% (מס שבח)</option>
+              </select>
+            </div>
+            <div>
+              <div class="flex items-center justify-between mb-0.5">
+                <label class="text-slate-400 text-[11px]">הוצאות רכישה (₪)</label>
+                <button type="button" onclick="applyAutoBuyCosts()" class="text-[10px] text-blue-400 hover:text-blue-300 underline" title="חשב אוטומטית מס רכישה ישראלי + ₪35K עו״ד/שמאי">🧮 חשב מס</button>
+              </div>
+              <input id="adv-buy-costs" type="number" step="5000" value="120000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-0.5 text-[11px]" title="תיווך + עו״ד כאחוז ממחיר המכירה">עלויות מכירה (%)</label>
+              <input id="adv-selling-cost-pct" type="number" step="0.25" min="0" max="10" value="2.0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-0.5 text-[11px]">קנס יציאה משכנתא (₪)</label>
+              <input id="adv-exit-fee" type="number" step="1000" value="18000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-0.5 text-[11px]">מס שוק ההון</label>
+              <select id="adv-stock-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+                <option value="0">0% (ברוטו)</option>
+                <option value="25" selected>25% (מס)</option>
+              </select>
+            </div>
             <div>
               <label class="block text-slate-400 mb-0.5 text-[11px]">צמיחת שכירות (%)</label>
               <input id="adv-rent-growth" type="number" step="0.25" value="2.0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
@@ -361,14 +397,6 @@
             <div>
               <label class="block text-slate-400 mb-0.5 text-[11px]">פחת ותחזוקה (%)</label>
               <input id="adv-maintenance" type="number" step="1" value="0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
-            </div>
-            <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">הוצאות רכישה (₪)</label>
-              <input id="adv-buy-costs" type="number" step="5000" value="120000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
-            </div>
-            <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">קנס יציאה (₪)</label>
-              <input id="adv-exit-fee" type="number" step="1000" value="18000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
             </div>
             <div>
               <label class="block text-slate-400 mb-0.5 text-[11px]">שנות משכנתא</label>
@@ -388,12 +416,15 @@
                 <option value="compound">לא (מצטבר)</option>
               </select>
             </div>
-            <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">מס שוק ההון</label>
-              <select id="adv-stock-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
-                <option value="0">0% (ברוטו)</option>
-                <option value="25" selected>25% (מס)</option>
-              </select>
+            <div class="flex flex-col justify-center gap-1 bg-slate-900/70 px-2 py-1 rounded-lg border border-slate-800">
+              <label class="flex items-center gap-1.5 text-[11px] text-emerald-300 cursor-pointer" title="תזרים שלילי חודשי בנדל״ן מושקע חודשית בשוק ההון (DCA) להשוואה הוגנת + חישוב IRR מדויק">
+                <input id="adv-cashflow-dca" type="checkbox" checked onchange="onInputChange()" class="rounded bg-slate-950 border-slate-600 text-emerald-500" />
+                תזרים חודשי DCA
+              </label>
+              <label class="flex items-center gap-1.5 text-[11px] text-blue-300 cursor-pointer" title="לאחר שנת הפינוי-בינוי, השכירות עולה בהתאם להשבחת הדירה (רלוונטי אם מחזיקים מעבר לשנת פ״ב)">
+                <input id="adv-pb-rent-stepup" type="checkbox" checked onchange="onInputChange()" class="rounded bg-slate-950 border-slate-600 text-blue-500" />
+                קפיצת שכירות בפ&quot;ב
+              </label>
             </div>
           </div>
         </div>
@@ -901,12 +932,17 @@
         maintenance: 0,
         buyCosts: 120000,
         exitFee: 18000,
+        sellingCostPct: 2.0,
         pbUplift: 30,
         idleYield: 2.75,
         mortgageYears: 25,
         mortgageMethod: 'spitzer', // 'spitzer' | 'interest_only'
         pbReplace: 'replace', // 'replace' | 'compound'
-        stockTax: 25
+        stockTax: 25,
+        taxProfile: 'single', // 'single' | 'investor'
+        reCapGainsTax: 0, // 0% (single apt exemption) | 25% (investment apt)
+        cashflowDca: true, // model monthly shortfall as DCA into stocks + IRR
+        pbRentStepUp: true // step up rent after PB completion when holding past pbYear
       }
     };
 
@@ -1046,6 +1082,92 @@
       }
     }
 
+    // --- Israeli Purchase Tax (מס רכישה) Calculator (2024-2026 frozen brackets) ---
+    function calcIsraeliPurchaseTax(price, taxProfile = 'single') {
+      const p = Math.max(0, Number(price) || 0);
+      if (p <= 0) return 0;
+      if (taxProfile === 'investor') {
+        const b1 = 6055070;
+        if (p <= b1) return p * 0.08;
+        return b1 * 0.08 + (p - b1) * 0.10;
+      }
+      // Single apartment (דירה יחידה) progressive brackets
+      const brackets = [
+        { limit: 1978745, rate: 0.00 },
+        { limit: 2347040, rate: 0.035 },
+        { limit: 6055070, rate: 0.05 },
+        { limit: 20183565, rate: 0.08 },
+        { limit: Infinity, rate: 0.10 }
+      ];
+      let tax = 0;
+      let prev = 0;
+      for (const b of brackets) {
+        if (p <= prev) break;
+        const slice = Math.min(p, b.limit) - prev;
+        tax += slice * b.rate;
+        prev = b.limit;
+      }
+      return tax;
+    }
+
+    function applyAutoBuyCosts() {
+      const tax = calcIsraeliPurchaseTax(state.propertyPrice, state.advanced.taxProfile);
+      const legalAndMiscBuffer = 35000; // lawyer, appraisal, mortgage opening
+      state.advanced.buyCosts = Math.round((tax + legalAndMiscBuffer) / 1000) * 1000;
+      syncInputsFromState();
+      recalculateAndRender();
+    }
+
+    function onTaxProfileChange() {
+      const profile = document.getElementById('adv-tax-profile').value;
+      state.advanced.taxProfile = profile;
+      state.advanced.reCapGainsTax = profile === 'investor' ? 25 : 0;
+      applyAutoBuyCosts();
+    }
+
+    // --- Exact Money-Weighted Annualized Return (IRR) via Safe Bisection ---
+    // Outflows: initialOutflow at t=0, annualShortfalls[k] at t = k + 13/24 (end-of-month DCA center)
+    // Inflow: endingWealth at t = horizonYears
+    function solveAnnualIRR(initialOutflow, annualShortfalls, endingWealth, horizonYears) {
+      const y = Math.max(1, horizonYears);
+      const totalShortfall = annualShortfalls.reduce((a, b) => a + b, 0);
+      const base = initialOutflow > 0 ? initialOutflow : 1;
+
+      // Exact classic CAGR fast-path when there are no ongoing DCA shortfalls
+      if (totalShortfall <= 1e-6) {
+        const ratio = Math.max(0.0001, endingWealth / base);
+        return (Math.pow(ratio, 1 / y) - 1) * 100;
+      }
+
+      if (endingWealth <= 0) return -99.99;
+
+      const npv = (r) => {
+        const onePlusR = 1 + r;
+        let val = -initialOutflow;
+        for (let k = 0; k < y; k++) {
+          const s = annualShortfalls[k] || 0;
+          if (s > 0) val -= s / Math.pow(onePlusR, k + 13 / 24);
+        }
+        val += endingWealth / Math.pow(onePlusR, y);
+        return val;
+      };
+
+      let lo = -0.95;
+      let hi = 5.0;
+      if (npv(lo) < 0) return -95.0;
+      if (npv(hi) > 0) return 500.0;
+
+      for (let iter = 0; iter < 40; iter++) {
+        const mid = (lo + hi) / 2;
+        if (npv(mid) > 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      return ((lo + hi) / 2) * 100;
+    }
+
     // --- Core Financial Simulation Engine ---
     function runSimulation(customOverrides = {}) {
       const cfg = {
@@ -1092,6 +1214,10 @@
       }
 
       const buyCosts = Number(cfg.buyCosts) || 0;
+      const sellingCostPct = Math.max(0, Number(cfg.sellingCostPct) || 0);
+      const reCapGainsTaxRate = Math.max(0, Number(cfg.reCapGainsTax) || 0) / 100;
+      const useCashflowDca = cfg.cashflowDca !== false;
+      const usePbRentStepUp = cfg.pbRentStepUp !== false;
       const totalCashDeployed = totalCapital + buyCosts;
       const baseCapitalForCagr = totalCashDeployed > 0 ? totalCashDeployed : 1;
 
@@ -1108,11 +1234,20 @@
         return mortgagePrincipal * (Math.pow(1 + rMonthly, nMonths) - Math.pow(1 + rMonthly, activeMonths)) / (Math.pow(1 + rMonthly, nMonths) - 1);
       }
 
+      const rStockMonthly = Math.pow(1 + (cfg.stockReturn / 100), 1 / 12) - 1;
       const yearsData = [];
       let currentPropertyVal = cfg.propertyPrice;
       let cumulativeNetRentMinusMortgage = 0;
       let cumulativeIdleCashProfit = 0;
       let cumulativeFamilyLoanInterest = 0;
+
+      // Monthly DCA & surplus compounding ledgers
+      let stockPortfolio = totalCashDeployed;
+      let stockCostBasis = totalCashDeployed;
+      let reSurplusPortfolio = 0;
+      let reSurplusCostBasis = 0;
+      let cumulativeShortfall = 0;
+      const annualShortfalls = [];
 
       const annualSuppLoanInterest = cfg.capitalSources
         .filter(s => s.type === 'loan')
@@ -1133,6 +1268,8 @@
 
         const isConstructionPeriod = (cfg.mode === 'kablan' && y <= cfg.keyYears);
         let activeMortgageYears = 0;
+        let monthlyNetRent = 0;
+        let monthlyMtgOutflow = 0;
 
         if (isConstructionPeriod) {
           cumulativeIdleCashProfit = idleCashDuringConstruction * (Math.pow(1 + cfg.idleYield / 100, y) - 1);
@@ -1140,12 +1277,33 @@
         } else {
           activeMortgageYears = cfg.mode === 'kablan' ? (y - cfg.keyYears) : y;
           const rentGrowthFactor = Math.pow(1 + cfg.rentGrowth / 100, activeMortgageYears - 1);
-          const annualGrossRent = cfg.monthlyRent * 12 * rentGrowthFactor;
-          const annualNetRent = annualGrossRent * (1 - cfg.maintenance / 100);
-          const annualMortgageOutflow = monthlyMortgagePmt * 12;
-
-          cumulativeNetRentMinusMortgage += (annualNetRent - annualMortgageOutflow);
+          const isPostPb = (cfg.mode === 'yad2' && !cfg.noPb && usePbRentStepUp && y > Number(cfg.pbYear));
+          const pbRentMult = isPostPb && cfg.pbUplift > 0 ? (1 + cfg.pbUplift / 100) : 1;
+          monthlyNetRent = cfg.monthlyRent * rentGrowthFactor * pbRentMult * (1 - cfg.maintenance / 100);
+          monthlyMtgOutflow = monthlyMortgagePmt;
         }
+
+        const monthlyCF = monthlyNetRent - monthlyMtgOutflow;
+        let yearShortfall = 0;
+
+        for (let m = 0; m < 12; m++) {
+          cumulativeNetRentMinusMortgage += monthlyCF;
+          stockPortfolio *= (1 + rStockMonthly);
+          if (useCashflowDca) {
+            reSurplusPortfolio *= (1 + rStockMonthly);
+            if (monthlyCF < 0) {
+              const s = -monthlyCF;
+              yearShortfall += s;
+              cumulativeShortfall += s;
+              stockPortfolio += s;
+              stockCostBasis += s;
+            } else if (monthlyCF > 0) {
+              reSurplusPortfolio += monthlyCF;
+              reSurplusCostBasis += monthlyCF;
+            }
+          }
+        }
+        annualShortfalls.push(yearShortfall);
 
         cumulativeFamilyLoanInterest += annualSuppLoanInterest;
 
@@ -1153,20 +1311,38 @@
         const principalPaidDown = mortgagePrincipal - remainingMortgage;
 
         const capitalGain = currentPropertyVal - cfg.propertyPrice;
-        const netProfitOnSale = capitalGain + principalPaidDown + cumulativeNetRentMinusMortgage + cumulativeIdleCashProfit - buyCosts - cfg.exitFee - cumulativeFamilyLoanInterest;
+        const sellingCosts = currentPropertyVal * (sellingCostPct / 100);
+        const taxableReGain = Math.max(0, capitalGain - buyCosts - sellingCosts);
+        const reCapGainsTaxAmt = taxableReGain * reCapGainsTaxRate;
 
-        const netWorthRealEstate = totalCashDeployed + netProfitOnSale;
-        const pureInvestorEquityEnd = pureEquity + buyCosts + netProfitOnSale;
+        // Stock Market Exit (after capital gains tax + symmetric family loan interest)
+        const stockGrossGain = stockPortfolio - stockCostBasis;
+        const stockTaxAmt = stockGrossGain > 0 ? stockGrossGain * (cfg.stockTax / 100) : 0;
+        const netStockProfit = (stockGrossGain - stockTaxAmt) - cumulativeFamilyLoanInterest;
+        const netWorthStock = stockCostBasis + netStockProfit;
 
-        const ratio = Math.max(0.0001, netWorthRealEstate / baseCapitalForCagr);
-        const cagrTotalCapital = (Math.pow(ratio, 1 / y) - 1) * 100;
+        // Real Estate Exit (exact apples-to-apples cash basis with Stock path)
+        let netWorthRealEstate;
+        let netProfitOnSale;
+        let totalOutOfPocket;
+        let pureInvestorEquityEnd;
 
-        const grossStockVal = totalCashDeployed * Math.pow(1 + cfg.stockReturn / 100, y);
-        const stockProfit = grossStockVal - totalCashDeployed;
-        const netStockProfit = stockProfit * (1 - cfg.stockTax / 100) - cumulativeFamilyLoanInterest;
-        const netWorthStock = totalCashDeployed + netStockProfit;
-        const stockRatio = Math.max(0.0001, netWorthStock / baseCapitalForCagr);
-        const cagrStock = (Math.pow(stockRatio, 1 / y) - 1) * 100;
+        if (useCashflowDca) {
+          const reSurplusGain = reSurplusPortfolio - reSurplusCostBasis;
+          const reSurplusAfterTax = reSurplusPortfolio - (reSurplusGain > 0 ? reSurplusGain * (cfg.stockTax / 100) : 0);
+          totalOutOfPocket = totalCashDeployed + cumulativeShortfall;
+          netWorthRealEstate = totalCapital + capitalGain + principalPaidDown + reSurplusAfterTax + cumulativeIdleCashProfit - sellingCosts - cfg.exitFee - reCapGainsTaxAmt - cumulativeFamilyLoanInterest;
+          netProfitOnSale = netWorthRealEstate - totalOutOfPocket;
+          pureInvestorEquityEnd = netWorthRealEstate - familyLoans;
+        } else {
+          totalOutOfPocket = totalCashDeployed;
+          netProfitOnSale = capitalGain + principalPaidDown + cumulativeNetRentMinusMortgage + cumulativeIdleCashProfit - buyCosts - sellingCosts - cfg.exitFee - reCapGainsTaxAmt - cumulativeFamilyLoanInterest;
+          netWorthRealEstate = totalCashDeployed + netProfitOnSale;
+          pureInvestorEquityEnd = pureEquity + buyCosts + netProfitOnSale;
+        }
+
+        const cagrTotalCapital = solveAnnualIRR(totalCashDeployed, annualShortfalls, netWorthRealEstate, y);
+        const cagrStock = solveAnnualIRR(totalCashDeployed, annualShortfalls, netWorthStock, y);
 
         yearsData.push({
           year: y,
@@ -1175,6 +1351,10 @@
           principalPaidDown,
           cumulativeNetRentMinusMortgage,
           cumulativeIdleCashProfit,
+          sellingCosts,
+          reCapGainsTaxAmt,
+          totalOutOfPocket,
+          monthlyNetRent,
           netProfitOnSale,
           netWorthRealEstate,
           pureInvestorEquityEnd,
@@ -1225,12 +1405,17 @@
       state.advanced.maintenance = Number(document.getElementById('adv-maintenance').value);
       state.advanced.buyCosts = Number(document.getElementById('adv-buy-costs').value);
       state.advanced.exitFee = Number(document.getElementById('adv-exit-fee').value);
+      state.advanced.sellingCostPct = Number(document.getElementById('adv-selling-cost-pct').value);
       state.advanced.pbUplift = Number(document.getElementById('adv-pb-uplift').value);
       state.advanced.idleYield = Number(document.getElementById('adv-idle-yield').value);
       state.advanced.mortgageYears = Number(document.getElementById('adv-mortgage-years').value);
       state.advanced.mortgageMethod = document.getElementById('adv-mortgage-method').value;
       state.advanced.pbReplace = document.getElementById('adv-pb-replace').value;
       state.advanced.stockTax = Number(document.getElementById('adv-stock-tax').value);
+      state.advanced.taxProfile = document.getElementById('adv-tax-profile').value;
+      state.advanced.reCapGainsTax = Number(document.getElementById('adv-re-tax').value);
+      state.advanced.cashflowDca = document.getElementById('adv-cashflow-dca').checked;
+      state.advanced.pbRentStepUp = document.getElementById('adv-pb-rent-stepup').checked;
 
       document.getElementById('num-property-price').value = state.propertyPrice;
       document.getElementById('num-monthly-rent').value = state.advanced.monthlyRent;
@@ -1256,12 +1441,17 @@
       document.getElementById('adv-maintenance').value = state.advanced.maintenance;
       document.getElementById('adv-buy-costs').value = state.advanced.buyCosts;
       document.getElementById('adv-exit-fee').value = state.advanced.exitFee;
+      document.getElementById('adv-selling-cost-pct').value = state.advanced.sellingCostPct ?? 2.0;
       document.getElementById('adv-pb-uplift').value = state.advanced.pbUplift;
       document.getElementById('adv-idle-yield').value = state.advanced.idleYield;
       document.getElementById('adv-mortgage-years').value = state.advanced.mortgageYears;
       document.getElementById('adv-mortgage-method').value = state.advanced.mortgageMethod;
       document.getElementById('adv-pb-replace').value = state.advanced.pbReplace;
       document.getElementById('adv-stock-tax').value = state.advanced.stockTax;
+      document.getElementById('adv-tax-profile').value = state.advanced.taxProfile ?? 'single';
+      document.getElementById('adv-re-tax').value = state.advanced.reCapGainsTax ?? 0;
+      document.getElementById('adv-cashflow-dca').checked = state.advanced.cashflowDca !== false;
+      document.getElementById('adv-pb-rent-stepup').checked = state.advanced.pbRentStepUp !== false;
 
       setMode(state.mode, false);
       setPaymentPlan(state.paymentPlanUpfront, false);
@@ -1451,23 +1641,25 @@
     // --- Chart.js Rendering ---
     function renderChart(sim) {
       const ctx = document.getElementById('mainChart').getContext('2d');
-      const labels = sim.yearsData.slice(0, 20).map(d => `שנה ${d.year}`);
+      const maxYears = Math.min(25, Math.max(20, state.horizon));
+      const chartRows = sim.yearsData.slice(0, maxYears);
+      const labels = chartRows.map(d => `שנה ${d.year}`);
 
       let reData = [];
       let stockData = [];
       let ySuffix = '%';
 
       if (state.chartMetric === 'cagr') {
-        reData = sim.yearsData.slice(0, 20).map(d => Number(d.cagrTotalCapital.toFixed(2)));
-        stockData = sim.yearsData.slice(0, 20).map(d => Number(d.cagrStock.toFixed(2)));
+        reData = chartRows.map(d => Number(d.cagrTotalCapital.toFixed(2)));
+        stockData = chartRows.map(d => Number(d.cagrStock.toFixed(2)));
         ySuffix = '%';
       } else if (state.chartMetric === 'networth') {
-        reData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netWorthRealEstate));
-        stockData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netWorthStock));
+        reData = chartRows.map(d => Math.round(d.netWorthRealEstate));
+        stockData = chartRows.map(d => Math.round(d.netWorthStock));
         ySuffix = '₪';
       } else {
-        reData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netProfitOnSale));
-        stockData = sim.yearsData.slice(0, 20).map(d => Math.round(d.netStockProfit));
+        reData = chartRows.map(d => Math.round(d.netProfitOnSale));
+        stockData = chartRows.map(d => Math.round(d.netStockProfit));
         ySuffix = '₪';
       }
 
@@ -1475,8 +1667,8 @@
         ? (state.noPb ? null : state.pbYear)
         : state.keyYears;
 
-      const pointRadii = sim.yearsData.slice(0, 20).map(d => d.year === milestoneYear ? 8 : 3);
-      const pointColors = sim.yearsData.slice(0, 20).map(d => d.year === milestoneYear ? '#facc15' : '#3b82f6');
+      const pointRadii = chartRows.map(d => d.year === milestoneYear ? 8 : 3);
+      const pointColors = chartRows.map(d => d.year === milestoneYear ? '#facc15' : '#3b82f6');
 
       if (mainChartInstance) {
         mainChartInstance.destroy();
@@ -1762,7 +1954,8 @@
       const tbody = document.getElementById('yearly-table-body');
       tbody.innerHTML = '';
 
-      sim.yearsData.slice(1, 20).forEach(d => {
+      const maxTableYears = Math.min(25, Math.max(20, state.horizon));
+      sim.yearsData.slice(1, maxTableYears).forEach(d => {
         const tr = document.createElement('tr');
         const isHorizon = d.year === state.horizon;
         tr.className = `${isHorizon ? 'bg-blue-950/60 font-bold' : 'hover:bg-slate-800/40'} ${d.isMilestone ? 'border-r-4 border-r-yellow-400' : ''}`;
@@ -1805,12 +1998,17 @@
           maintenance: 0,
           buyCosts: 120000,
           exitFee: 18000,
+          sellingCostPct: 2.0,
           pbUplift: 30,
           idleYield: 2.75,
           mortgageYears: 25,
           mortgageMethod: 'interest_only',
           pbReplace: 'replace',
-          stockTax: 25
+          stockTax: 25,
+          taxProfile: 'single',
+          reCapGainsTax: 0,
+          cashflowDca: true,
+          pbRentStepUp: true
         };
       } else if (presetName === 'test1') {
         state.mode = 'yad2';
@@ -1831,12 +2029,17 @@
           maintenance: 0,
           buyCosts: 0,
           exitFee: 0,
+          sellingCostPct: 0,
           pbUplift: 0,
           idleYield: 0,
           mortgageYears: 25,
           mortgageMethod: 'spitzer',
           pbReplace: 'replace',
-          stockTax: 25
+          stockTax: 25,
+          taxProfile: 'single',
+          reCapGainsTax: 0,
+          cashflowDca: true,
+          pbRentStepUp: true
         };
       } else if (presetName === 'test2') {
         state.mode = 'yad2';
@@ -1858,12 +2061,17 @@
           maintenance: 0,
           buyCosts: 0,
           exitFee: 0,
+          sellingCostPct: 0,
           pbUplift: 30,
           idleYield: 2.75,
           mortgageYears: 25,
           mortgageMethod: 'spitzer',
           pbReplace: 'replace',
-          stockTax: 25
+          stockTax: 25,
+          taxProfile: 'single',
+          reCapGainsTax: 0,
+          cashflowDca: true,
+          pbRentStepUp: true
         };
       } else if (presetName === 'test3') {
         state.mode = 'kablan';
@@ -1885,12 +2093,17 @@
           maintenance: 0,
           buyCosts: 120000,
           exitFee: 18000,
+          sellingCostPct: 2.0,
           pbUplift: 30,
           idleYield: 2.75,
           mortgageYears: 25,
           mortgageMethod: 'spitzer',
           pbReplace: 'replace',
-          stockTax: 25
+          stockTax: 25,
+          taxProfile: 'single',
+          reCapGainsTax: 0,
+          cashflowDca: true,
+          pbRentStepUp: true
         };
       } else if (presetName === 'test4') {
         state.mode = 'yad2';
@@ -1910,12 +2123,17 @@
           maintenance: 5,
           buyCosts: 100000,
           exitFee: 20000,
+          sellingCostPct: 2.0,
           pbUplift: 30,
           idleYield: 2.75,
           mortgageYears: 25,
           mortgageMethod: 'spitzer',
           pbReplace: 'replace',
-          stockTax: 25
+          stockTax: 25,
+          taxProfile: 'single',
+          reCapGainsTax: 0,
+          cashflowDca: true,
+          pbRentStepUp: true
         };
       }
 
