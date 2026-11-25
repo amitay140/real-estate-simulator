@@ -717,7 +717,7 @@
         keyYears: customOverrides.keyYears ?? state.keyYears,
         paymentPlanUpfront: customOverrides.paymentPlanUpfront ?? state.paymentPlanUpfront,
         stockReturn: customOverrides.stockReturn ?? state.stockReturn,
-        capitalSources: state.capitalSources,
+        capitalSources: customOverrides.capitalSources ?? state.capitalSources,
         ...state.advanced,
         ...(customOverrides.advanced || {})
       };
@@ -751,9 +751,13 @@
         }
       }
 
+      const buyCosts = Number(cfg.buyCosts) || 0;
+      const totalCashDeployed = totalCapital + buyCosts;
+      const baseCapitalForCagr = totalCashDeployed > 0 ? totalCashDeployed : 1;
+
       const upfrontPaymentToContractor = cfg.mode === 'kablan' ? cfg.propertyPrice * cfg.paymentPlanUpfront : cfg.propertyPrice;
       const idleCashDuringConstruction = cfg.mode === 'kablan'
-        ? Math.max(0, totalCapital - upfrontPaymentToContractor)
+        ? Math.max(0, totalCapital - upfrontPaymentToContractor - buyCosts)
         : 0;
 
       function getRemainingMortgage(activeMonths) {
@@ -809,20 +813,20 @@
         const principalPaidDown = mortgagePrincipal - remainingMortgage;
 
         const capitalGain = currentPropertyVal - cfg.propertyPrice;
-        const netProfitOnSale = capitalGain + principalPaidDown + cumulativeNetRentMinusMortgage + cumulativeIdleCashProfit - cfg.buyCosts - cfg.exitFee - cumulativeFamilyLoanInterest;
+        const netProfitOnSale = capitalGain + principalPaidDown + cumulativeNetRentMinusMortgage + cumulativeIdleCashProfit - buyCosts - cfg.exitFee - cumulativeFamilyLoanInterest;
 
-        const netWorthRealEstate = totalCapital + netProfitOnSale;
-        const pureInvestorEquityEnd = pureEquity + netProfitOnSale;
+        const netWorthRealEstate = totalCashDeployed + netProfitOnSale;
+        const pureInvestorEquityEnd = pureEquity + buyCosts + netProfitOnSale;
 
-        const baseCapitalForCagr = totalCapital > 0 ? totalCapital : 1;
         const ratio = Math.max(0.0001, netWorthRealEstate / baseCapitalForCagr);
         const cagrTotalCapital = (Math.pow(ratio, 1 / y) - 1) * 100;
 
-        const grossStockVal = baseCapitalForCagr * Math.pow(1 + cfg.stockReturn / 100, y);
-        const stockProfit = grossStockVal - baseCapitalForCagr;
-        const netStockProfit = stockProfit * (1 - cfg.stockTax / 100);
-        const netWorthStock = baseCapitalForCagr + netStockProfit;
-        const cagrStock = (Math.pow(netWorthStock / baseCapitalForCagr, 1 / y) - 1) * 100;
+        const grossStockVal = totalCashDeployed * Math.pow(1 + cfg.stockReturn / 100, y);
+        const stockProfit = grossStockVal - totalCashDeployed;
+        const netStockProfit = stockProfit * (1 - cfg.stockTax / 100) - cumulativeFamilyLoanInterest;
+        const netWorthStock = totalCashDeployed + netStockProfit;
+        const stockRatio = Math.max(0.0001, netWorthStock / baseCapitalForCagr);
+        const cagrStock = (Math.pow(stockRatio, 1 / y) - 1) * 100;
 
         yearsData.push({
           year: y,
@@ -845,6 +849,7 @@
       return {
         cfg,
         totalCapital,
+        totalCashDeployed,
         pureEquity,
         familyLoans,
         wacc,
