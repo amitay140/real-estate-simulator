@@ -427,6 +427,180 @@
     </div>
 
     <!-- ===================================================================== -->
+    <!-- SECTION 3.5: REAL MARKET EXPLORER (over.org.il + Offline CSV)         -->
+    <!-- ===================================================================== -->
+    <section class="glass-card rounded-2xl shadow-xl border border-emerald-500/30 overflow-hidden">
+      <div class="p-3.5 md:px-6 bg-gradient-to-l from-slate-900 via-slate-900 to-emerald-950/50 flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <span class="text-xl">🔎</span>
+          <div>
+            <h2 class="text-sm md:text-base font-extrabold text-white">חוקר שוק אמת (רשות המסים · over.org.il)</h2>
+            <p class="text-xs text-slate-300">חציוני אמת של דירות ישנות מול חדשות, קפיצת פינוי-בינוי אמפירית והזרקה בלחיצה לסימולטור</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-2">
+          <button type="button" onclick="MarketUI.openCsvPicker()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold transition">
+            📂 טען CSV
+          </button>
+          <button id="btn-toggle-market" type="button" onclick="MarketUI.togglePanel()" class="text-xs md:text-sm px-4 py-1.5 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition shadow flex items-center gap-1.5">
+            <span id="lbl-toggle-market">פתח חוקר שוק אמת</span>
+            <span id="icn-toggle-market">▼</span>
+          </button>
+        </div>
+      </div>
+
+      <div id="market-explorer-body" class="p-4 md:p-5 border-t border-slate-800/80 space-y-4 hidden">
+        <!-- Source Mode Switch & Main Controls -->
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
+          <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+            <button id="me-btn-mode-live" type="button" onclick="MarketUI.setSourceMode('live')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow">
+              🌐 חי אונליין (over.org.il)
+            </button>
+            <button id="me-btn-mode-csv" type="button" onclick="MarketUI.setSourceMode('csv')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
+              📂 אופליין (CSV מקומי)
+            </button>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="me-chk-exclude-partial" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
+              החרג חלקי עסקאות (&lt;95%)
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="me-chk-legacy" type="checkbox" class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
+              כלול &quot;ד. מגורים&quot;
+            </label>
+          </div>
+        </div>
+
+        <!-- Live Mode Controls (City + Neighbourhood + Fetch) -->
+        <div id="me-live-controls" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">עיר / יישוב</label>
+            <input id="me-city" list="me-cities-datalist" value="רמת גן" placeholder="בחר עיר..."
+              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
+            <datalist id="me-cities-datalist"></datalist>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">שכונה</label>
+            <select id="me-neighbourhood" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+              <option value="">כל העיר</option>
+            </select>
+          </div>
+          <div>
+            <button id="me-btn-analyze" type="button" onclick="MarketUI.runLiveAnalysis()" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
+              🔍 שלוף ונתח שוק
+            </button>
+          </div>
+        </div>
+
+        <!-- Offline CSV Mode Controls -->
+        <div id="me-csv-controls" class="hidden p-3 rounded-xl bg-slate-900/70 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="text-amber-300 font-bold">📂 מצב אופליין (CSV של רשות המסים / over.org.il):</span>
+            <span id="me-csv-filename" class="text-slate-300">טרם נטען קובץ</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <input id="me-csv-input" type="file" accept=".csv,text/csv" class="hidden" />
+            <button type="button" onclick="MarketUI.openCsvPicker()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition">
+              בחר קובץ CSV (למשל 8600.csv)
+            </button>
+          </div>
+        </div>
+
+        <!-- Shared Analysis Filters (apply to both Live & Offline CSV modes) -->
+        <div class="grid grid-cols-3 gap-2.5 items-end text-xs">
+          <div>
+            <label class="block text-slate-400 mb-1">חלון זמן</label>
+            <select id="me-years" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+              <option value="2">שנתיים אחרונות</option>
+              <option value="3" selected>3 שנים אחרונות</option>
+              <option value="5">5 שנים אחרונות</option>
+              <option value="all">כל השנים</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">חדרים (ישן ≤1980)</label>
+            <select id="me-old-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-amber-300 font-bold">
+              <option value="all">הכל</option>
+              <option value="2">2 חד׳</option>
+              <option value="3" selected>3 חד׳</option>
+              <option value="3.5">3.5 חד׳</option>
+              <option value="4">4 חד׳</option>
+              <option value="5+">5+ חד׳</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1">חדרים (חדש 2015+)</label>
+            <select id="me-new-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300 font-bold">
+              <option value="all">הכל</option>
+              <option value="3">3 חד׳</option>
+              <option value="3.5">3.5 חד׳</option>
+              <option value="4" selected>4 חד׳</option>
+              <option value="4.5">4.5 חד׳</option>
+              <option value="5+">5+ חד׳</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Status / Offline Fallback Banner -->
+        <div id="me-status-banner" class="hidden"></div>
+
+        <!-- Results Dashboard -->
+        <div id="me-results-area" class="hidden space-y-4">
+          <!-- Filter Transparency Bar -->
+          <div id="me-transparency-bar" class="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-950/60 p-2.5 rounded-xl border border-slate-800"></div>
+
+          <!-- Empirical PB Uplift + Injection Bar -->
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-amber-500/30">
+              <div class="text-[11px] text-slate-400">מחיר חציוני — דירה ישנה</div>
+              <div id="me-pb-old-price" class="text-xl font-black text-amber-300 mt-0.5">—</div>
+              <div id="me-pb-old-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-emerald-500/30">
+              <div class="text-[11px] text-slate-400">מחיר חציוני — דירה חדשה</div>
+              <div id="me-pb-new-price" class="text-xl font-black text-emerald-300 mt-0.5">—</div>
+              <div id="me-pb-new-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-blue-500/40">
+              <div class="text-[11px] text-slate-400">קפיצת שווי אמפירית (פ&quot;ב)</div>
+              <div id="me-pb-uplift" class="text-xl font-black text-blue-400 mt-0.5">—</div>
+              <div id="me-pb-uplift-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-gradient-to-br from-emerald-950/70 to-blue-950/70 p-3 rounded-xl border border-emerald-400/40 flex flex-col justify-between gap-2">
+              <div class="text-[11px] text-slate-300">
+                עליית ערך היסטורית: <strong id="me-series-cagr" class="text-emerald-300">—</strong>
+              </div>
+              <label class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
+                <input id="me-chk-inject-appreciation" type="checkbox" class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
+                הזרק גם עליית ערך שנתית
+              </label>
+              <button id="me-btn-inject" type="button" onclick="MarketUI.injectCurrentResults()" class="w-full py-1.5 px-3 rounded-lg bg-gradient-to-l from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-xs transition shadow-lg">
+                ⚡ הזרק לסימולטור
+              </button>
+            </div>
+          </div>
+
+          <!-- Old / Mid / New / Off-Plan Comparison Table -->
+          <div class="overflow-x-auto bg-slate-900/50 rounded-xl border border-slate-800 p-2">
+            <table class="w-full text-right border-collapse text-xs">
+              <thead>
+                <tr class="border-b border-slate-700 text-slate-400">
+                  <th class="py-2 px-2">קבוצת גיל נכס</th>
+                  <th class="py-2 px-2">עסקאות נקיות</th>
+                  <th class="py-2 px-2">מחיר חציוני</th>
+                  <th class="py-2 px-2">שטח חציוני</th>
+                  <th class="py-2 px-2">מחיר חציוני למ&quot;ר</th>
+                </tr>
+              </thead>
+              <tbody id="me-comparison-tbody" class="divide-y divide-slate-800/70"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ===================================================================== -->
     <!-- SECTION 4: HEATMAP (Collapsible)                                      -->
     <!-- ===================================================================== -->
     <section class="glass-card rounded-2xl shadow-2xl border border-blue-500/30 overflow-hidden">
@@ -1628,6 +1802,14 @@
       recalculateAndRender();
     }
 
+    // Public bridge for modular extensions (js/market-ui.js)
+    window.SimulatorBridge = {
+      getState: () => state,
+      syncDefaultEquityToRequired,
+      syncInputsFromState,
+      recalculateAndRender
+    };
+
     // Initialize on load
     window.addEventListener('DOMContentLoaded', () => {
       loadStateFromStorage();
@@ -1637,5 +1819,8 @@
       recalculateAndRender();
     });
   </script>
+  <script src="js/market-engine.js"></script>
+  <script src="js/over-api.js"></script>
+  <script src="js/market-ui.js"></script>
 </body>
 </html>

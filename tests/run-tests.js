@@ -62,12 +62,17 @@
 
   let passed = 0;
   let failed = 0;
+  const asyncQueue = [];
 
   function test(name, fn) {
     try {
-      fn();
-      passed++;
-      log('  ✓ ' + name);
+      const res = fn();
+      if (res && typeof res.then === 'function') {
+        asyncQueue.push({ name, promise: res });
+      } else {
+        passed++;
+        log('  ✓ ' + name);
+      }
     } catch (err) {
       failed++;
       log('  ✗ ' + name);
@@ -490,6 +495,142 @@
     });
   }
 
-  log('\nSummary: ' + passed + ' passed, ' + failed + ' failed\n');
-  exitWith(failed === 0 ? 0 : 1);
+  log('\n=== Phase 2: OverAPI Client, Caching, Resilience & MarketUI Integration ===');
+
+  const OverAPI = loadModule('js/over-api.js', 'OverAPI');
+  const MarketUI = loadModule('js/market-ui.js', 'MarketUI');
+  const marketUiSrc = loadTextFile('js/market-ui.js');
+
+  test('DOM Integrity (Phase 2): All getEl(...) IDs in js/market-ui.js exist in simulator HTML', () => {
+    const htmlIds = new Set();
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      htmlIds.add(m[1]);
+    }
+    const missing = [];
+    for (const m of marketUiSrc.matchAll(/getEl\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!htmlIds.has(m[1])) missing.push(m[1]);
+    }
+    for (const id of ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years']) {
+      if (!htmlIds.has(id)) missing.push(id);
+    }
+    assert(missing.length === 0, 'Missing MarketUI HTML IDs: ' + missing.join(', '));
+  });
+
+  test('OverAPI: Caching prevents duplicate network requests for identical queries', async () => {
+    let fetchCalls = 0;
+    const mockFetch = async (url) => {
+      fetchCalls++;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          settlement: 'רמת גן',
+          settlement_code: 8600,
+          neighbourhoods: [{ name: 'הלל', parcels: 120 }],
+          stat_areas: []
+        })
+      };
+    };
+
+    const client = OverAPI.createClient({ fetchImpl: mockFetch, storageImpl: null });
+    const r1 = await client.getAreas('רמת גן');
+    const r2 = await client.getAreas('רמת גן');
+    assert(r1.ok && r2.ok, 'Both calls should succeed');
+    assert(r1.fromCache === false, 'First call hits network');
+    assert(r2.fromCache === true, 'Second call hits cache');
+    assert(fetchCalls === 1, 'Expected exactly 1 network call, got ' + fetchCalls);
+  });
+
+  test('OverAPI: Pagination stops cleanly at maxRows or short final page', async () => {
+    const urls = [];
+    const mockFetch = async (url) => {
+      urls.push(url);
+      const isSecondPage = url.includes('offset=2');
+      const data = isSecondPage
+        ? [{ amount: 3000000 }]
+        : [{ amount: 2100000 }, { amount: 2500000 }];
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ data, total: 3 })
+      };
+    };
+
+    const client = OverAPI.createClient({ fetchImpl: mockFetch, storageImpl: null });
+    const res = await client.searchDeals({ settlement: 'רמת גן', neighbourhood: 'הלל' }, { pageSize: 2, maxRows: 6 });
+    assert(res.ok === true, 'Paginated search should succeed');
+    assert(res.data.length === 3, 'Expected 3 aggregated deals, got ' + res.data.length);
+    assert(urls.length === 2, 'Expected 2 page requests, got ' + urls.length);
+
+    // Second call with same params hits aggregate cache (0 extra requests)
+    const cachedRes = await client.searchDeals({ settlement: 'רמת גן', neighbourhood: 'הלל' }, { pageSize: 2, maxRows: 6 });
+    assert(cachedRes.fromCache === true && urls.length === 2, 'Aggregate search result should be cached');
+  });
+
+  test('OverAPI: Graceful degradation when offline, HTTP 500, or malformed JSON (zero rejections)', async () => {
+    const offlineClient = OverAPI.createClient({
+      fetchImpl: async () => { throw new Error('Network unreachable'); },
+      storageImpl: null
+    });
+    const rOff = await offlineClient.getSettlements();
+    assert(rOff.ok === false && rOff.offline === true, 'Offline error should return {ok:false, offline:true}');
+
+    const http500Client = OverAPI.createClient({
+      fetchImpl: async () => ({ ok: false, status: 500, statusText: 'Server Error' }),
+      storageImpl: null
+    });
+    const r500 = await http500Client.getSeries({ settlement: 'רמת גן' });
+    assert(r500.ok === false && r500.status === 500, 'HTTP 500 should return structured failure');
+
+    const badJsonClient = OverAPI.createClient({
+      fetchImpl: async () => ({ ok: true, status: 200, json: async () => { throw new SyntaxError('Bad JSON'); } }),
+      storageImpl: null
+    });
+    const rBad = await badJsonClient.getAreas('רמת גן');
+    assert(rBad.ok === false && rBad.error.includes('JSON'), 'Malformed JSON should return structured failure');
+  });
+
+  test('MarketUI: "Inject into Simulator" updates propertyPrice, pbUplift, and invokes sync/render callbacks', () => {
+    const mockState = {
+      propertyPrice: 2400000,
+      equityPct: 25,
+      capitalSources: [{ id: 1, name: 'equity', amount: 600000, type: 'equity', costRate: 0 }],
+      advanced: { pbUplift: 30, appreciation: 2.0 }
+    };
+    const calls = [];
+    const res = MarketUI.injectIntoSimulator(
+      { propertyPrice: 2272500, pbUplift: 49.62, injectAppreciation: true, appreciation: 5.38 },
+      {
+        state: mockState,
+        syncDefaultEquityToRequired: () => calls.push('syncEquity'),
+        syncInputsFromState: () => calls.push('syncInputs'),
+        recalculateAndRender: () => calls.push('recalc')
+      }
+    );
+
+    assert(res.injected === true, 'Injection should succeed');
+    assertClose(mockState.propertyPrice, 2270000, 1e-6, 'propertyPrice rounded to nearest 10k');
+    assertClose(mockState.advanced.pbUplift, 49.6, 1e-6, 'pbUplift rounded to 0.1%');
+    assertClose(mockState.advanced.appreciation, 5.5, 1e-6, 'appreciation rounded to 0.25% step');
+    assert(calls.join(',') === 'syncEquity,syncInputs,recalc', 'Expected syncEquity,syncInputs,recalc; got ' + calls.join(','));
+  });
+
+  Promise.all(
+    asyncQueue.map(item =>
+      item.promise.then(
+        () => {
+          passed++;
+          log('  ✓ ' + item.name);
+        },
+        (err) => {
+          failed++;
+          log('  ✗ ' + item.name);
+          log('    → ' + (err && err.message ? err.message : String(err)));
+        }
+      )
+    )
+  ).then(() => {
+    log('\nSummary: ' + passed + ' passed, ' + failed + ' failed\n');
+    exitWith(failed === 0 ? 0 : 1);
+  });
 })();

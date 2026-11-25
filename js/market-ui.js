@@ -1,0 +1,559 @@
+/**
+ * js/market-ui.js
+ * Connects MarketEngine + OverAPI to the simulator's "חוקר שוק אמת" panel.
+ *
+ * Compatible with browser <script> (window.MarketUI) and Node/JSC (module.exports).
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory(root);
+  }
+  root.MarketUI = factory(root);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (globalRoot) {
+  'use strict';
+
+  const POPULAR_CITIES = [
+    'רמת גן',
+    'תל אביב -יפו',
+    'גבעתיים',
+    'חולון',
+    'בת ים',
+    'פתח תקווה',
+    'ראשון לציון',
+    'הרצליה',
+    'ירושלים',
+    'חיפה',
+    'נתניה',
+    'רעננה',
+    'כפר סבא',
+    'רחובות',
+    'אשדוד',
+    'באר שבע'
+  ];
+
+  const uiState = {
+    open: false,
+    sourceMode: 'live', // 'live' | 'csv'
+    settlementsLoaded: false,
+    lastCityLoadedAreas: '',
+    rawDeals: null,
+    seriesData: null,
+    csvFileName: '',
+    lastAnalysis: null,
+    lastCleanResult: null,
+    lastSeriesCagr: null,
+    lastContextLabel: ''
+  };
+
+  function getEl(id) {
+    return typeof document !== 'undefined' ? document.getElementById(id) : null;
+  }
+
+  function fmtILSLocal(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+    return '₪' + Math.round(val).toLocaleString('he-IL');
+  }
+
+  function fmtNum(val) {
+    if (val === null || val === undefined || !Number.isFinite(val)) return '—';
+    return Math.round(val).toLocaleString('he-IL');
+  }
+
+  function setStatus(msg, tone) {
+    const el = getEl('me-status-banner');
+    if (!el) return;
+    if (!msg) {
+      el.classList.add('hidden');
+      el.innerHTML = '';
+      return;
+    }
+    const tones = {
+      info: 'bg-blue-950/70 border-blue-500/40 text-blue-200',
+      success: 'bg-emerald-950/70 border-emerald-500/40 text-emerald-200',
+      warn: 'bg-amber-950/70 border-amber-500/40 text-amber-200',
+      error: 'bg-rose-950/70 border-rose-500/40 text-rose-200'
+    };
+    el.className = 'p-2.5 rounded-xl border text-xs flex flex-wrap items-center justify-between gap-2 ' + (tones[tone] || tones.info);
+    el.innerHTML = msg;
+    el.classList.remove('hidden');
+  }
+
+  function togglePanel(forceOpen) {
+    const body = getEl('market-explorer-body');
+    const icn = getEl('icn-toggle-market');
+    const lbl = getEl('lbl-toggle-market');
+    if (!body) return;
+
+    uiState.open = typeof forceOpen === 'boolean' ? forceOpen : !uiState.open;
+    if (uiState.open) {
+      body.classList.remove('hidden');
+      if (icn) icn.textContent = '▲';
+      if (lbl) lbl.textContent = 'סגור חוקר שוק';
+      ensureLiveBootstrapped();
+    } else {
+      body.classList.add('hidden');
+      if (icn) icn.textContent = '▼';
+      if (lbl) lbl.textContent = 'פתח חוקר שוק אמת';
+    }
+  }
+
+  function setSourceMode(mode) {
+    uiState.sourceMode = mode === 'csv' ? 'csv' : 'live';
+    const btnLive = getEl('me-btn-mode-live');
+    const btnCsv = getEl('me-btn-mode-csv');
+    const liveRow = getEl('me-live-controls');
+    const csvRow = getEl('me-csv-controls');
+
+    if (uiState.sourceMode === 'live') {
+      if (btnLive) btnLive.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow';
+      if (btnCsv) btnCsv.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+      if (liveRow) liveRow.classList.remove('hidden');
+      if (csvRow) csvRow.classList.add('hidden');
+      ensureLiveBootstrapped();
+    } else {
+      if (btnCsv) btnCsv.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-amber-600 text-white shadow';
+      if (btnLive) btnLive.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+      if (csvRow) csvRow.classList.remove('hidden');
+      if (liveRow) liveRow.classList.add('hidden');
+    }
+  }
+
+  function populateCitiesDatalist(cities) {
+    const dl = getEl('me-cities-datalist');
+    if (!dl) return;
+    dl.innerHTML = '';
+    const seen = new Set();
+    for (let i = 0; i < cities.length; i++) {
+      const name = typeof cities[i] === 'string' ? cities[i] : cities[i].settlement;
+      if (!name || seen.has(name)) continue;
+      seen.add(name);
+      const opt = document.createElement('option');
+      opt.value = name;
+      dl.appendChild(opt);
+    }
+  }
+
+  async function ensureLiveBootstrapped() {
+    if (!globalRoot.OverAPI) return;
+    if (!uiState.settlementsLoaded) {
+      populateCitiesDatalist(POPULAR_CITIES);
+      const res = await globalRoot.OverAPI.getSettlements();
+      if (res.ok && res.data.length > 0) {
+        uiState.settlementsLoaded = true;
+        populateCitiesDatalist(POPULAR_CITIES.concat(res.data.slice(0, 200)));
+      }
+    }
+    const cityInput = getEl('me-city');
+    const city = cityInput ? cityInput.value.trim() : 'רמת גן';
+    if (city && city !== uiState.lastCityLoadedAreas) {
+      await loadAreasForCity(city);
+    }
+  }
+
+  async function loadAreasForCity(cityName) {
+    const sel = getEl('me-neighbourhood');
+    if (!sel || !globalRoot.OverAPI) return;
+    const city = String(cityName || '').trim();
+    if (!city) return;
+
+    uiState.lastCityLoadedAreas = city;
+    sel.innerHTML = '<option value="">טוען שכונות...</option>';
+    sel.disabled = true;
+
+    const res = await globalRoot.OverAPI.getAreas(city);
+    sel.disabled = false;
+
+    if (!res.ok) {
+      sel.innerHTML = '<option value="">כל העיר (לא ניתן לטעון שכונות)</option>';
+      showOfflineFallback(res.error);
+      return;
+    }
+
+    const neighbourhoods = (res.data.neighbourhoods || [])
+      .slice()
+      .sort((a, b) => (b.parcels || 0) - (a.parcels || 0));
+
+    sel.innerHTML = '<option value="">כל העיר (ללא סינון שכונה)</option>';
+    let hasHillel = false;
+    for (let i = 0; i < neighbourhoods.length; i++) {
+      const n = neighbourhoods[i];
+      if (!n || !n.name) continue;
+      if (n.name === 'הלל') hasHillel = true;
+      const opt = document.createElement('option');
+      opt.value = n.name;
+      opt.textContent = n.name + (n.parcels ? ' (' + n.parcels + ' חלקות)' : '');
+      sel.appendChild(opt);
+    }
+
+    if (city === 'רמת גן' && hasHillel) {
+      sel.value = 'הלל';
+    }
+  }
+
+  function showOfflineFallback(reason) {
+    setStatus(
+      '<span>⚠️ לא ניתן להתחבר לשרת <strong>over.org.il</strong> (' +
+      String(reason || 'אין חיבור') +
+      '). ניתן לעבוד באופן מלא באופליין עם קובץ CSV (כגון <code>8600.csv</code>):</span>' +
+      '<button type="button" onclick="MarketUI.openCsvPicker()" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition">📂 טען CSV מקומי</button>',
+      'warn'
+    );
+  }
+
+  function getFilterOptionsFromUI() {
+    const yearsVal = getEl('me-years') ? getEl('me-years').value : '3';
+    const currentYear = new Date().getFullYear();
+    const minYear = yearsVal === 'all' ? null : (currentYear - Number(yearsVal));
+
+    const includeResidentialLegacy = !!(getEl('me-chk-legacy') && getEl('me-chk-legacy').checked);
+    const excludePartial = getEl('me-chk-exclude-partial') ? getEl('me-chk-exclude-partial').checked : true;
+    const oldRooms = getEl('me-old-rooms') ? getEl('me-old-rooms').value : '3';
+    const newRooms = getEl('me-new-rooms') ? getEl('me-new-rooms').value : '4';
+
+    return {
+      yearsVal,
+      minYear,
+      dateFrom: minYear ? (minYear + '-01-01') : '',
+      includeResidentialLegacy,
+      excludePartial,
+      oldRooms,
+      newRooms
+    };
+  }
+
+  async function runLiveAnalysis() {
+    if (!globalRoot.OverAPI || !globalRoot.MarketEngine) return;
+    const city = getEl('me-city') ? getEl('me-city').value.trim() : 'רמת גן';
+    const neighbourhood = getEl('me-neighbourhood') ? getEl('me-neighbourhood').value.trim() : '';
+    if (!city) {
+      setStatus('יש לבחור עיר לפני הניתוח.', 'warn');
+      return;
+    }
+
+    const opts = getFilterOptionsFromUI();
+    const btn = getEl('me-btn-analyze');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ שולף עסקאות...';
+    }
+    setStatus('⏳ שולף עסקאות אמיתיות מ-over.org.il עבור <strong>' + city + (neighbourhood ? ' — ' + neighbourhood : '') + '</strong>...', 'info');
+
+    const searchParams = {
+      settlement: city,
+      neighbourhood: neighbourhood || undefined,
+      date_from: opts.dateFrom || undefined,
+      sort: 'date_desc'
+    };
+
+    const seriesParams = {
+      settlement: city,
+      neighbourhood: neighbourhood || undefined,
+      nature: globalRoot.MarketEngine.PRIMARY_APT_NATURE
+    };
+
+    const [dealsRes, seriesRes] = await Promise.all([
+      globalRoot.OverAPI.searchDeals(searchParams, {
+        maxRows: 600,
+        pageSize: 200,
+        onProgress: function (p) {
+          setStatus('⏳ נשלפו ' + p.fetched + ' מתוך ' + p.total + ' עסקאות (עמוד ' + p.page + ')...', 'info');
+        }
+      }),
+      globalRoot.OverAPI.getSeries(seriesParams)
+    ]);
+
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 שלוף ונתח שוק';
+    }
+
+    if (!dealsRes.ok) {
+      showOfflineFallback(dealsRes.error);
+      return;
+    }
+
+    uiState.rawDeals = dealsRes.data;
+    uiState.seriesData = seriesRes.ok ? seriesRes.data : null;
+    uiState.lastContextLabel = city + (neighbourhood ? ' · שכונת ' + neighbourhood : ' · כלל העיר') + (dealsRes.fromCache ? ' (מטמון)' : '');
+
+    reanalyzeLoadedData();
+  }
+
+  function openCsvPicker() {
+    togglePanel(true);
+    setSourceMode('csv');
+    const inp = getEl('me-csv-input');
+    if (inp) inp.click();
+  }
+
+  function handleCsvFile(file) {
+    if (!file || !globalRoot.MarketEngine) return;
+    uiState.csvFileName = file.name;
+    setStatus('⏳ קורא ומנקה את הקובץ <strong>' + file.name + '</strong> מקומית בדפדפן...', 'info');
+
+    const reader = new FileReader();
+    reader.onload = function (ev) {
+      try {
+        const text = String(ev.target.result || '');
+        const t0 = Date.now();
+        const rows = globalRoot.MarketEngine.parseCSV(text);
+        const elapsed = Date.now() - t0;
+        uiState.rawDeals = rows;
+        uiState.seriesData = null;
+        uiState.lastContextLabel = 'קובץ מקומי: ' + file.name + ' (' + rows.length.toLocaleString('he-IL') + ' שורות, ' + elapsed + 'ms)';
+        const lbl = getEl('me-csv-filename');
+        if (lbl) lbl.textContent = file.name + ' (' + rows.length.toLocaleString('he-IL') + ' שורות)';
+        reanalyzeLoadedData();
+      } catch (err) {
+        setStatus('❌ שגיאה בפענוח קובץ ה-CSV: ' + (err && err.message ? err.message : err), 'error');
+      }
+    };
+    reader.onerror = function () {
+      setStatus('❌ לא ניתן לקרוא את קובץ ה-CSV.', 'error');
+    };
+    reader.readAsText(file, 'utf-8');
+  }
+
+  function reanalyzeLoadedData() {
+    if (!uiState.rawDeals || !globalRoot.MarketEngine) return;
+    const opts = getFilterOptionsFromUI();
+
+    const cleanResult = globalRoot.MarketEngine.cleanDeals(uiState.rawDeals, {
+      includeResidentialLegacy: opts.includeResidentialLegacy,
+      excludePartial: opts.excludePartial,
+      minYear: opts.minYear
+    });
+
+    const analysis = globalRoot.MarketEngine.analyzeMarket(cleanResult.deals, {
+      oldRooms: opts.oldRooms,
+      newRooms: opts.newRooms,
+      tableRooms: 'all'
+    });
+
+    const seriesCagr = uiState.seriesData
+      ? globalRoot.MarketEngine.computeSeriesCagr(uiState.seriesData)
+      : null;
+
+    uiState.lastCleanResult = cleanResult;
+    uiState.lastAnalysis = analysis;
+    uiState.lastSeriesCagr = seriesCagr;
+
+    renderResults();
+    setStatus(
+      '✅ הושלם ניתוח עבור <strong>' + uiState.lastContextLabel + '</strong> — ' +
+      cleanResult.stats.clean.toLocaleString('he-IL') + ' עסקאות נקיות מתוך ' +
+      cleanResult.stats.raw.toLocaleString('he-IL') + ' גולמיות.',
+      'success'
+    );
+  }
+
+  function renderResults() {
+    const area = getEl('me-results-area');
+    if (!area || !uiState.lastCleanResult || !uiState.lastAnalysis) return;
+    area.classList.remove('hidden');
+
+    const s = uiState.lastCleanResult.stats;
+    const transEl = getEl('me-transparency-bar');
+    if (transEl) {
+      transEl.innerHTML = [
+        '<span class="px-2 py-0.5 rounded-full bg-slate-800 text-slate-200 border border-slate-700 font-bold">גולמי: ' + fmtNum(s.raw) + '</span>',
+        '<span class="text-slate-500">→</span>',
+        '<span class="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-bold">נקי: ' + fmtNum(s.clean) + '</span>',
+        '<span class="px-2 py-0.5 rounded-full bg-blue-500/15 text-blue-300 border border-blue-500/30">🔗 מוזגו פיצולים: ' + fmtNum(s.mergedSplits) + '</span>',
+        '<span class="px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300 border border-slate-700">🏢 לא-מגורים: ' + fmtNum(s.droppedNonApt) + '</span>',
+        '<span class="px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300 border border-slate-700">✂️ חלקיות: ' + fmtNum(s.droppedPartial) + '</span>',
+        '<span class="px-2 py-0.5 rounded-full bg-slate-800/80 text-slate-300 border border-slate-700">📉 חריגים (IQR): ' + fmtNum(s.droppedOutliers) + '</span>',
+        s.combinationDeals > 0
+          ? '<span class="px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-semibold">🏗️ קומבינציה (אות התחדשות): ' + fmtNum(s.combinationDeals) + '</span>'
+          : ''
+      ].join(' ');
+    }
+
+    // PB Highlight Card
+    const pb = uiState.lastAnalysis.pbComparison;
+    const oldRoomLabel = pb.oldRooms === 'all' ? 'כל החדרים' : pb.oldRooms + ' חד׳';
+    const newRoomLabel = pb.newRooms === 'all' ? 'כל החדרים' : pb.newRooms + ' חד׳';
+
+    const elOldPrice = getEl('me-pb-old-price');
+    const elOldMeta = getEl('me-pb-old-meta');
+    const elNewPrice = getEl('me-pb-new-price');
+    const elNewMeta = getEl('me-pb-new-meta');
+    const elUplift = getEl('me-pb-uplift');
+    const elUpliftMeta = getEl('me-pb-uplift-meta');
+    const elSeries = getEl('me-series-cagr');
+    const btnInject = getEl('me-btn-inject');
+
+    if (elOldPrice) elOldPrice.textContent = fmtILSLocal(pb.old.medianPrice);
+    if (elOldMeta) {
+      elOldMeta.textContent = 'ישן (≤1980, ' + oldRoomLabel + ') · ' +
+        (pb.old.medianArea ? Math.round(pb.old.medianArea) + ' מ"ר · ' : '') +
+        'n=' + pb.old.count;
+    }
+
+    if (elNewPrice) elNewPrice.textContent = fmtILSLocal(pb.new.medianPrice);
+    if (elNewMeta) {
+      elNewMeta.textContent = 'חדש (2015+, ' + newRoomLabel + ') · ' +
+        (pb.new.medianArea ? Math.round(pb.new.medianArea) + ' מ"ר · ' : '') +
+        'n=' + pb.new.count;
+    }
+
+    const confLabels = {
+      high: 'מובהקות גבוהה',
+      medium: 'מובהקות בינונית',
+      low: 'מדגם קטן',
+      none: 'אין מספיק עסקאות'
+    };
+
+    if (elUplift) {
+      elUplift.textContent = pb.upliftPct !== null ? (pb.upliftPct >= 0 ? '+' : '') + pb.upliftPct.toFixed(1) + '%' : '—';
+    }
+    if (elUpliftMeta) {
+      const bonusTxt = pb.areaBonusSqm !== null ? ('תוספת שטח חציונית: ' + (pb.areaBonusSqm >= 0 ? '+' : '') + Math.round(pb.areaBonusSqm) + ' מ"ר · ') : '';
+      elUpliftMeta.textContent = bonusTxt + (confLabels[pb.confidence] || '');
+    }
+
+    if (elSeries) {
+      const sc = uiState.lastSeriesCagr;
+      if (sc) {
+        elSeries.textContent = sc.cagrPct.toFixed(2) + '% לשנה (' + sc.fromYear + '–' + sc.toYear + ')';
+      } else {
+        elSeries.textContent = 'לא זמין במצב CSV מקומי / מדגם קטן';
+      }
+    }
+
+    if (btnInject) {
+      const canInject = pb.old.medianPrice !== null || uiState.lastAnalysis.buckets.all.medianPrice !== null;
+      btnInject.disabled = !canInject;
+    }
+
+    // Comparison Table
+    const tbody = getEl('me-comparison-tbody');
+    if (tbody) {
+      const b = uiState.lastAnalysis.buckets;
+      const rows = [
+        { label: 'ישן (≤ 1980 — פוטנציאל פ"ב)', data: b.old, cls: 'text-amber-300' },
+        { label: 'ביניים (1981–2014)', data: b.mid, cls: 'text-slate-200' },
+        { label: 'חדש יד 2 (2015+)', data: b.new_yad2, cls: 'text-emerald-300' },
+        { label: 'על הנייר / קבלן', data: b.off_plan, cls: 'text-purple-300' },
+        { label: 'סה"כ עסקאות נקיות', data: b.all, cls: 'text-blue-300 font-bold' }
+      ];
+      tbody.innerHTML = rows.map(r => (
+        '<tr class="hover:bg-slate-800/40">' +
+          '<td class="py-1.5 px-2 font-medium ' + r.cls + '">' + r.label + '</td>' +
+          '<td class="py-1.5 px-2 text-slate-300">' + fmtNum(r.data.count) + '</td>' +
+          '<td class="py-1.5 px-2 font-bold text-white">' + fmtILSLocal(r.data.medianPrice) + '</td>' +
+          '<td class="py-1.5 px-2 text-slate-300">' + (r.data.medianArea ? Math.round(r.data.medianArea) + ' מ"ר' : '—') + '</td>' +
+          '<td class="py-1.5 px-2 text-emerald-300 font-semibold">' + (r.data.medianPricePerSqm ? fmtILSLocal(r.data.medianPricePerSqm) : '—') + '</td>' +
+        '</tr>'
+      )).join('');
+    }
+  }
+
+  /**
+   * Pure-friendly simulator injection helper (testable without a full browser DOM).
+   */
+  function injectIntoSimulator(payload, simApi) {
+    const bridge = globalRoot.SimulatorBridge || null;
+    const api = simApi || {
+      state: bridge && typeof bridge.getState === 'function' ? bridge.getState() : globalRoot.state,
+      syncDefaultEquityToRequired: (bridge && bridge.syncDefaultEquityToRequired) || globalRoot.syncDefaultEquityToRequired,
+      syncInputsFromState: (bridge && bridge.syncInputsFromState) || globalRoot.syncInputsFromState,
+      recalculateAndRender: (bridge && bridge.recalculateAndRender) || globalRoot.recalculateAndRender
+    };
+    if (!api || !api.state || !payload) return { injected: false };
+
+    const applied = {};
+    if (Number.isFinite(payload.propertyPrice) && payload.propertyPrice >= 500000) {
+      const roundedPrice = Math.round(payload.propertyPrice / 10000) * 10000;
+      api.state.propertyPrice = roundedPrice;
+      applied.propertyPrice = roundedPrice;
+    }
+    if (Number.isFinite(payload.pbUplift)) {
+      const clampedUplift = Math.max(0, Math.min(150, Math.round(payload.pbUplift * 10) / 10));
+      api.state.advanced.pbUplift = clampedUplift;
+      applied.pbUplift = clampedUplift;
+    }
+    if (payload.injectAppreciation && Number.isFinite(payload.appreciation)) {
+      const clampedApp = Math.max(-2, Math.min(10, Math.round(payload.appreciation * 4) / 4));
+      api.state.advanced.appreciation = clampedApp;
+      applied.appreciation = clampedApp;
+    }
+
+    if (typeof api.syncDefaultEquityToRequired === 'function') api.syncDefaultEquityToRequired();
+    if (typeof api.syncInputsFromState === 'function') api.syncInputsFromState();
+    if (typeof api.recalculateAndRender === 'function') api.recalculateAndRender();
+
+    return { injected: true, applied };
+  }
+
+  function injectCurrentResults() {
+    if (!uiState.lastAnalysis) return;
+    const pb = uiState.lastAnalysis.pbComparison;
+    const targetPrice = pb.old.medianPrice || uiState.lastAnalysis.buckets.all.medianPrice;
+    const injectApp = !!(getEl('me-chk-inject-appreciation') && getEl('me-chk-inject-appreciation').checked);
+    const seriesCagr = uiState.lastSeriesCagr ? uiState.lastSeriesCagr.cagrPct : null;
+
+    const result = injectIntoSimulator({
+      propertyPrice: targetPrice,
+      pbUplift: pb.upliftPct,
+      injectAppreciation: injectApp,
+      appreciation: seriesCagr
+    });
+
+    if (result.injected) {
+      const parts = [];
+      if (result.applied.propertyPrice !== undefined) parts.push('שווי נכס: ' + fmtILSLocal(result.applied.propertyPrice));
+      if (result.applied.pbUplift !== undefined) parts.push('קפיצת פ"ב: ' + result.applied.pbUplift + '%');
+      if (result.applied.appreciation !== undefined) parts.push('עליית ערך: ' + result.applied.appreciation + '%');
+      setStatus('⚡ הוזרק לסימולטור ונשמר! (' + parts.join(' | ') + ')', 'success');
+    }
+  }
+
+  function init() {
+    const cityInp = getEl('me-city');
+    if (cityInp) {
+      cityInp.addEventListener('change', function () {
+        loadAreasForCity(cityInp.value);
+      });
+    }
+
+    const csvInp = getEl('me-csv-input');
+    if (csvInp) {
+      csvInp.addEventListener('change', function (e) {
+        const file = e.target.files && e.target.files[0];
+        if (file) handleCsvFile(file);
+      });
+    }
+
+    // Re-run pure local analysis instantly when room/filter controls change on loaded data
+    ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years'].forEach(function (id) {
+      const el = getEl(id);
+      if (!el) return;
+      el.addEventListener('change', function () {
+        if (uiState.rawDeals && (uiState.sourceMode === 'csv' || id !== 'me-years')) {
+          reanalyzeLoadedData();
+        }
+      });
+    });
+
+    populateCitiesDatalist(POPULAR_CITIES);
+  }
+
+  if (typeof globalRoot.addEventListener === 'function') {
+    globalRoot.addEventListener('DOMContentLoaded', init);
+  }
+
+  return {
+    uiState,
+    togglePanel,
+    setSourceMode,
+    loadAreasForCity,
+    runLiveAnalysis,
+    openCsvPicker,
+    handleCsvFile,
+    reanalyzeLoadedData,
+    injectIntoSimulator,
+    injectCurrentResults,
+    init
+  };
+});
