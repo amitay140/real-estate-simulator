@@ -438,7 +438,10 @@
             <p class="text-xs text-slate-300">חציוני אמת של דירות ישנות מול חדשות, קפיצת פינוי-בינוי אמפירית והזרקה בלחיצה לסימולטור</p>
           </div>
         </div>
-        <div class="flex items-center gap-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <button type="button" onclick="MarketUI.openInspector()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 font-semibold transition">
+            🏢 בדוק כתובת / פ&quot;ב GIS
+          </button>
           <button type="button" onclick="MarketUI.openCsvPicker()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold transition">
             📂 טען CSV
           </button>
@@ -452,15 +455,18 @@
       <div id="market-explorer-body" class="p-4 md:p-5 border-t border-slate-800/80 space-y-4 hidden">
         <!-- Source Mode Switch & Main Controls -->
         <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
-          <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
+          <div class="inline-flex flex-wrap rounded-xl bg-slate-950 p-1 border border-slate-800 gap-0.5">
             <button id="me-btn-mode-live" type="button" onclick="MarketUI.setSourceMode('live')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow">
-              🌐 חי אונליין (over.org.il)
+              🌐 חי אונליין (שכונה)
             </button>
             <button id="me-btn-mode-csv" type="button" onclick="MarketUI.setSourceMode('csv')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
               📂 אופליין (CSV מקומי)
             </button>
+            <button id="me-btn-mode-inspector" type="button" onclick="MarketUI.setSourceMode('inspector')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
+              🏢 בדיקת כתובת / גוש-חלקה + פ&quot;ב GIS
+            </button>
           </div>
-          <div class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
+          <div id="me-quality-toggles" class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
             <label class="flex items-center gap-1.5 cursor-pointer">
               <input id="me-chk-exclude-partial" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
               החרג חלקי עסקאות (&lt;95%)
@@ -508,7 +514,7 @@
         </div>
 
         <!-- Shared Analysis Filters (apply to both Live & Offline CSV modes) -->
-        <div class="grid grid-cols-3 gap-2.5 items-end text-xs">
+        <div id="me-shared-filters" class="grid grid-cols-3 gap-2.5 items-end text-xs">
           <div>
             <label class="block text-slate-400 mb-1">חלון זמן</label>
             <select id="me-years" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
@@ -542,8 +548,132 @@
           </div>
         </div>
 
+        <!-- Phase 3: Building / Address Inspector & Pinui-Binui GIS Controls -->
+        <div id="me-inspector-controls" class="hidden space-y-3 text-xs">
+          <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+            <!-- Address Search -->
+            <div class="lg:col-span-7 bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
+              <div class="font-bold text-slate-200">📍 חיפוש לפי כתובת</div>
+              <div class="grid grid-cols-3 md:grid-cols-4 gap-2 items-end">
+                <div>
+                  <label class="block text-slate-400 mb-0.5 text-[11px]">עיר</label>
+                  <input id="me-insp-city" list="me-cities-datalist" value="רמת גן" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
+                </div>
+                <div>
+                  <label class="block text-slate-400 mb-0.5 text-[11px]">רחוב</label>
+                  <input id="me-insp-street" type="text" placeholder="למשל ביאליק" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
+                </div>
+                <div>
+                  <label class="block text-slate-400 mb-0.5 text-[11px]">מספר בית</label>
+                  <input id="me-insp-number" type="text" placeholder="10" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
+                </div>
+                <div class="col-span-3 md:col-span-1">
+                  <button id="me-insp-btn-address" type="button" onclick="MarketUI.inspectByAddress()" class="w-full px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold transition shadow">
+                    🔍 חפש כתובת
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Gush / Helka Search -->
+            <div class="lg:col-span-5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
+              <div class="font-bold text-slate-200">🗺️ או חיפוש ישיר לפי גוש / חלקה</div>
+              <div class="grid grid-cols-3 gap-2 items-end">
+                <div>
+                  <label class="block text-slate-400 mb-0.5 text-[11px]">גוש</label>
+                  <input id="me-insp-gush" type="text" placeholder="6204" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
+                </div>
+                <div>
+                  <label class="block text-slate-400 mb-0.5 text-[11px]">חלקה</label>
+                  <input id="me-insp-helka" type="text" placeholder="410" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
+                </div>
+                <div>
+                  <button id="me-insp-btn-parcel" type="button" onclick="MarketUI.inspectByGushHelka()" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
+                    🔍 בדוק גוש/חלקה
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quick Verified Examples -->
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span class="text-slate-400">דוגמאות מאומתות (רמת גן):</span>
+            <button type="button" onclick="MarketUI.runInspectorSample('pb')" class="px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-500/30 font-semibold transition">
+              🏗️ מתחם פ&quot;ב מוכרז (6204/410)
+            </button>
+            <button type="button" onclick="MarketUI.runInspectorSample('renewed')" class="px-2.5 py-1 rounded-lg bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 border border-purple-500/30 font-semibold transition">
+              🔄 בניין שהתחדש (6203/138)
+            </button>
+            <button type="button" onclick="MarketUI.runInspectorSample('regular')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition">
+              🏠 חלקה רגילה (ביאליק 10)
+            </button>
+          </div>
+        </div>
+
         <!-- Status / Offline Fallback Banner -->
         <div id="me-status-banner" class="hidden"></div>
+
+        <!-- Phase 3: Parcel Dossier & GIS Results -->
+        <div id="me-inspector-results" class="hidden space-y-3">
+          <div id="me-insp-gis-banner"></div>
+          <div id="me-insp-renewal-signals" class="hidden flex flex-wrap items-center gap-2 text-xs"></div>
+
+          <!-- Dossier KPI Grid -->
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5">
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+              <div class="flex items-center justify-between text-[11px] text-slate-400">
+                <span>זהות חלקה וכתובות</span>
+                <a id="me-insp-govmap-link" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:underline hidden">GovMap ↗</a>
+              </div>
+              <div id="me-insp-identity-val" class="text-sm font-black text-white mt-0.5">—</div>
+              <div id="me-insp-identity-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+              <div class="text-[11px] text-slate-400">נתוני מבנה (Gazetteer)</div>
+              <div id="me-insp-gaz-val" class="text-sm font-black text-blue-300 mt-0.5">—</div>
+              <div id="me-insp-gaz-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
+              <div class="text-[11px] text-slate-400">אשכול חברתי-כלכלי (למ&quot;ס)</div>
+              <div id="me-insp-socio-val" class="text-sm font-black text-purple-300 mt-0.5">—</div>
+              <div id="me-insp-socio-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="bg-slate-900/80 p-3 rounded-xl border border-emerald-500/30 flex flex-col justify-between gap-1.5">
+              <div>
+                <div class="text-[11px] text-slate-400">חציון עסקאות אחרונות בחלקה</div>
+                <div id="me-insp-price-val" class="text-sm font-black text-emerald-300 mt-0.5">—</div>
+                <div id="me-insp-price-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+              </div>
+              <button id="me-insp-btn-inject-price" type="button" onclick="MarketUI.injectParcelPrice()" class="hidden w-full py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition">
+                ⚡ הזרק מחיר נכס לסימולטור
+              </button>
+            </div>
+          </div>
+
+          <!-- Full Deal Timeline -->
+          <div class="bg-slate-900/50 rounded-xl border border-slate-800 p-2.5 space-y-2">
+            <div class="text-xs font-bold text-slate-200">
+              📜 היסטוריית עסקאות בחלקה <span id="me-insp-deals-count" class="text-slate-400 font-normal"></span>
+            </div>
+            <div class="overflow-x-auto max-h-64 overflow-y-auto">
+              <table class="w-full text-right border-collapse text-xs">
+                <thead class="sticky top-0 bg-slate-900">
+                  <tr class="border-b border-slate-700 text-slate-400">
+                    <th class="py-1.5 px-2">תאריך</th>
+                    <th class="py-1.5 px-2">מהות עסקה</th>
+                    <th class="py-1.5 px-2">חדרים</th>
+                    <th class="py-1.5 px-2">שטח</th>
+                    <th class="py-1.5 px-2">שנת בנייה</th>
+                    <th class="py-1.5 px-2">מחיר</th>
+                    <th class="py-1.5 px-2">₪/מ&quot;ר</th>
+                  </tr>
+                </thead>
+                <tbody id="me-insp-deals-tbody" class="divide-y divide-slate-800/70"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
 
         <!-- Results Dashboard -->
         <div id="me-results-area" class="hidden space-y-4">

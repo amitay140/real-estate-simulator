@@ -312,11 +312,86 @@
       return { ok: true, data: list, fromCache: res.fromCache };
     }
 
+    // 5. Address-to-Parcel Dossier Lookup (Phase 3)
+    // NOTE: over.org.il /api/nadlan/address expects `number` (not `house`)
+    async function lookupAddress(params, requestOpts) {
+      const p = params || {};
+      const city = p.city ? String(p.city).trim() : '';
+      const street = p.street ? String(p.street).trim() : '';
+      const number = p.number !== undefined && p.number !== null && String(p.number).trim() !== ''
+        ? String(p.number).trim()
+        : (p.house !== undefined && p.house !== null ? String(p.house).trim() : '');
+
+      if (!city || !street) {
+        return { ok: false, offline: false, status: 400, error: 'Missing city or street' };
+      }
+      const qs = buildQueryString({ city, street, number: number || undefined });
+      const res = await fetchJson('/nadlan/address' + qs, requestOpts);
+      if (!res.ok) return res;
+      const list = res.data && Array.isArray(res.data.data) ? res.data.data : [];
+      return { ok: true, data: list, first: list[0] || null, fromCache: res.fromCache };
+    }
+
+    // 6. Parcel Dossier by Gush / Helka (Phase 3)
+    async function getParcelDossier(gush, helka, requestOpts) {
+      const g = String(gush || '').trim();
+      const h = String(helka || '').trim();
+      if (!g || !h) {
+        return { ok: false, offline: false, status: 400, error: 'Missing gush or helka' };
+      }
+      const path = '/nadlan/parcel/' + encodeURIComponent(g) + '/' + encodeURIComponent(h);
+      const res = await fetchJson(path, requestOpts);
+      if (!res.ok) return res;
+      const list = res.data && Array.isArray(res.data.data) ? res.data.data : (res.data && res.data.identity ? [res.data] : []);
+      return { ok: true, data: list[0] || null, all: list, fromCache: res.fromCache };
+    }
+
+    // 7. Full Parcel Deal History (Phase 3)
+    async function getParcelDeals(gush, helka, opts) {
+      const g = String(gush || '').trim();
+      const h = String(helka || '').trim();
+      if (!g || !h) {
+        return { ok: false, offline: false, status: 400, error: 'Missing gush or helka' };
+      }
+      const limit = (opts && opts.limit) || 200;
+      const path = '/nadlan/parcel/' + encodeURIComponent(g) + '/' + encodeURIComponent(h) + '/deals' + buildQueryString({ limit });
+      const res = await fetchJson(path, opts);
+      if (!res.ok) return res;
+      const list = res.data && Array.isArray(res.data.data) ? res.data.data : (Array.isArray(res.data) ? res.data : []);
+      const total = res.data && typeof res.data.total === 'number' ? res.data.total : list.length;
+      return { ok: true, data: list, total, fromCache: res.fromCache };
+    }
+
+    // 8. Declared Urban Renewal GIS GeoJSON Polygons around (lon, lat) (Phase 3)
+    async function getUrbanRenewalPolygons(lon, lat, opts) {
+      const numLon = Number(lon);
+      const numLat = Number(lat);
+      if (!Number.isFinite(numLon) || !Number.isFinite(numLat)) {
+        return { ok: false, offline: false, status: 400, error: 'Invalid lon/lat coordinates' };
+      }
+      const delta = (opts && Number(opts.delta)) || 0.005;
+      const bbox = [
+        (numLon - delta).toFixed(5),
+        (numLat - delta).toFixed(5),
+        (numLon + delta).toFixed(5),
+        (numLat + delta).toFixed(5)
+      ].join(',');
+      const path = '/tables/append_gis_urban_renewal_fbc765da_a225ac29/features' + buildQueryString({ bbox });
+      const res = await fetchJson(path, opts);
+      if (!res.ok) return res;
+      const fc = res.data && Array.isArray(res.data.features) ? res.data : { type: 'FeatureCollection', features: [] };
+      return { ok: true, data: fc, fromCache: res.fromCache };
+    }
+
     return {
       getSettlements,
       getAreas,
       searchDeals,
       getSeries,
+      lookupAddress,
+      getParcelDossier,
+      getParcelDeals,
+      getUrbanRenewalPolygons,
       clearCache,
       buildQueryString
     };
@@ -332,6 +407,10 @@
     getAreas: defaultClient.getAreas,
     searchDeals: defaultClient.searchDeals,
     getSeries: defaultClient.getSeries,
+    lookupAddress: defaultClient.lookupAddress,
+    getParcelDossier: defaultClient.getParcelDossier,
+    getParcelDeals: defaultClient.getParcelDeals,
+    getUrbanRenewalPolygons: defaultClient.getUrbanRenewalPolygons,
     clearCache: defaultClient.clearCache
   };
 });

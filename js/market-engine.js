@@ -824,6 +824,209 @@
     return false;
   }
 
+  // --- Urban Renewal GIS Matching & Distance Helpers (Phase 3) ---
+  function haversineMeters(lon1, lat1, lon2, lat2) {
+    const R = 6371000;
+    const toRad = Math.PI / 180;
+    const dLat = (lat2 - lat1) * toRad;
+    const dLon = (lon2 - lon1) * toRad;
+    const a =
+      Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+      Math.cos(lat1 * toRad) * Math.cos(lat2 * toRad) *
+      Math.sin(dLon / 2) * Math.sin(dLon / 2);
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function getGeometryCentroid(geometry) {
+    const geom = geometry && geometry.type === 'Feature' ? geometry.geometry : geometry;
+    if (!geom || !Array.isArray(geom.coordinates)) return null;
+    let ring = null;
+    if (geom.type === 'Polygon' && Array.isArray(geom.coordinates[0])) {
+      ring = geom.coordinates[0];
+    } else if (geom.type === 'MultiPolygon' && Array.isArray(geom.coordinates[0]) && Array.isArray(geom.coordinates[0][0])) {
+      ring = geom.coordinates[0][0];
+    }
+    if (!ring || ring.length === 0) return null;
+    let sumLon = 0;
+    let sumLat = 0;
+    let count = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const pt = ring[i];
+      if (Array.isArray(pt) && Number.isFinite(pt[0]) && Number.isFinite(pt[1])) {
+        sumLon += pt[0];
+        sumLat += pt[1];
+        count++;
+      }
+    }
+    return count > 0 ? { lon: sumLon / count, lat: sumLat / count } : null;
+  }
+
+  function normalizeUrbanRenewalFeature(feature) {
+    const p = (feature && feature.properties) || {};
+    const existingUnits = toNum(p.yachadKaya || p.YachadKayam);
+    const proposedUnits = toNum(p.yachadMutz || p.YachadMutza);
+    const addedUnits = toNum(p.YachadTosa || p.YachadTosafti) || Math.max(0, proposedUnits - existingUnits);
+    const unitMultiplier = existingUnits > 0 && proposedUnits > 0 ? proposedUnits / existingUnits : null;
+
+    return {
+      projectId: trimStr(p.MisparProj || p.MisparMitham),
+      name: trimStr(p.ShemMitcha || p.ShemMitcham) || 'מתחם ללא שם',
+      city: trimStr(p.Yeshuv),
+      planName: trimStr(p.plan_name || p.MisparTochnit),
+      track: trimStr(p.TeurMaslul || p.Maslul) || 'פינוי בינוי',
+      subTrack: trimStr(p.TeurSugMas),
+      approvalDate: trimStr(p.taarichTok || p.TaarichHachraza),
+      existingUnits: existingUnits > 0 ? existingUnits : null,
+      proposedUnits: proposedUnits > 0 ? proposedUnits : null,
+      addedUnits: addedUnits > 0 ? addedUnits : null,
+      unitMultiplier,
+      mavatUrl: trimStr(p.Kishur || p.KishurLatar),
+      source: trimStr(p.Source)
+    };
+  }
+
+  function findUrbanRenewalMatches(lon, lat, featureCollection, options) {
+    const opts = { maxNearby: 3, maxNearbyMeters: 500, ...(options || {}) };
+    const features =
+      featureCollection && Array.isArray(featureCollection.features)
+        ? featureCollection.features
+        : (Array.isArray(featureCollection) ? featureCollection : []);
+
+    const inside = [];
+    const nearby = [];
+
+    if (!Number.isFinite(lon) || !Number.isFinite(lat)) {
+      return { inside, nearby, totalChecked: features.length };
+    }
+
+    for (let i = 0; i < features.length; i++) {
+      const feat = features[i];
+      if (!feat) continue;
+      const meta = normalizeUrbanRenewalFeature(feat);
+      if (pointInPolygon(lon, lat, feat)) {
+        inside.push({ ...meta, distanceMeters: 0 });
+      } else {
+        const c = getGeometryCentroid(feat);
+        if (c) {
+          const dist = Math.round(haversineMeters(lon, lat, c.lon, c.lat));
+          if (dist <= opts.maxNearbyMeters) {
+            nearby.push({ ...meta, distanceMeters: dist });
+          }
+        }
+      }
+    }
+
+    nearby.sort((a, b) => a.distanceMeters - b.distanceMeters);
+    return {
+      inside,
+      nearby: nearby.slice(0, opts.maxNearby),
+      totalChecked: features.length
+    };
+  }
+
+  // --- Parcel Dossier + Deal History Summary Builder (Phase 3) ---
+  function buildParcelSummary(dossier, rawDeals) {
+    const id = (dossier && dossier.identity) || {};
+    const sources = (dossier && dossier.sources) || {};
+    const gaz = (sources.gazetteer && sources.gazetteer.fields) || {};
+    const parcelMeta = (sources.parcels && sources.parcels.fields) || {};
+    const statArea = (dossier && dossier.stat_area) || {};
+    const socio = statArea.socio || {};
+
+    const gush = trimStr(id.gush);
+    const helka = trimStr(id.helka);
+    const settlement = trimStr(id.settlement && id.settlement.name ? id.settlement.name : id.settlement);
+    const pt = id.point || {};
+    const lat = Number.isFinite(Number(pt.lat)) ? Number(pt.lat) : null;
+    const lon = Number.isFinite(Number(pt.lon)) ? Number(pt.lon) : null;
+
+    const rawAddresses = Array.isArray(id.addresses) ? id.addresses : [];
+    const formattedAddresses = rawAddresses
+      .map(a => {
+        if (typeof a === 'string') return a;
+        if (!a || !a.street) return '';
+        return (a.street + (a.house ? ' ' + a.house : '') + (a.suffix ? a.suffix : '')).trim();
+      })
+      .filter(Boolean);
+    const uniqueAddresses = [...new Set(formattedAddresses)];
+
+    // Normalize parcel deals (inject gush/helka if endpoint omitted them on deal rows)
+    const rawList = Array.isArray(rawDeals) ? rawDeals : [];
+    const enrichedRaw = rawList.map(r => ({
+      gush: r.gush || gush,
+      helka: r.helka || r.chelka || helka,
+      ...r
+    }));
+    const normalized = enrichedRaw.map(normalizeDeal).filter(Boolean);
+    const parcelMap = analyzeParcels(normalized);
+    const parcelSignals = parcelMap.get(`${gush}/${helka}`) || {
+      hasCombinationDeal: false,
+      combinationCount: 0,
+      combinationYears: [],
+      isMixedEra: false,
+      minYearBuilt: null,
+      maxYearBuilt: null
+    };
+
+    // Clean apartment deals (include legacy residential for full historical parcel visibility)
+    const cleaned = cleanDeals(normalized, {
+      includeResidentialLegacy: true,
+      applyIqrFilter: false
+    });
+
+    // Recent clean apartment summary (last 5 years of parcel's clean deals, or all clean if older)
+    const cleanSorted = cleaned.deals.slice().sort((a, b) => (b.dealTimestamp || 0) - (a.dealTimestamp || 0));
+    const latestYear = cleanSorted.length > 0 ? cleanSorted[0].dealYear : 0;
+    const recentClean = latestYear > 0 ? cleanSorted.filter(d => d.dealYear >= latestYear - 4) : cleanSorted;
+    const pricingSummary = summarizeBucket(recentClean.length > 0 ? recentClean : cleanSorted);
+
+    // Full deal timeline sorted newest-first (includes combination deals for transparency)
+    const timeline = normalized
+      .slice()
+      .sort((a, b) => (b.dealTimestamp || 0) - (a.dealTimestamp || 0));
+
+    return {
+      identity: {
+        gush,
+        helka,
+        parcelKey: gush && helka ? `${gush}/${helka}` : '',
+        settlement,
+        lat,
+        lon,
+        streets: Array.isArray(id.streets) ? id.streets : [],
+        addresses: uniqueAddresses,
+        legalArea: parcelMeta.legal_area ? Number(parcelMeta.legal_area) : null,
+        govMapUrl: gush && helka ? `https://www.govmap.gov.il/?q=${encodeURIComponent(gush + '/' + helka)}` : ''
+      },
+      gazetteer: {
+        dwellings: gaz.n_dwellings !== undefined && gaz.n_dwellings !== null ? Number(gaz.n_dwellings) : null,
+        floorsMax: gaz.floors_max !== undefined && gaz.floors_max !== null ? Number(gaz.floors_max) : null,
+        buildingYearMin: gaz.building_year_min ? Number(gaz.building_year_min) : null,
+        buildingYearMax: gaz.building_year_max ? Number(gaz.building_year_max) : null
+      },
+      socioEconomic: {
+        eshkol: socio.eshkol !== undefined && socio.eshkol !== null ? Number(socio.eshkol) : null,
+        population: statArea.population !== undefined && statArea.population !== null ? Number(statArea.population) : null,
+        statAreaCode: statArea.code || null
+      },
+      renewalSignals: {
+        hasCombinationDeal: !!parcelSignals.hasCombinationDeal,
+        combinationCount: parcelSignals.combinationCount || 0,
+        combinationYears: parcelSignals.combinationYears || [],
+        isMixedEra: !!parcelSignals.isMixedEra,
+        minYearBuilt: parcelSignals.minYearBuilt,
+        maxYearBuilt: parcelSignals.maxYearBuilt
+      },
+      dealsStats: {
+        totalRaw: normalized.length,
+        totalCleanApt: cleaned.deals.length,
+        recentPricing: pricingSummary,
+        latestDealYear: latestYear || null
+      },
+      timeline
+    };
+  }
+
   return {
     PRIMARY_APT_NATURE,
     LEGACY_APT_NATURE,
@@ -840,6 +1043,9 @@
     summarizeBucket,
     analyzeMarket,
     computeSeriesCagr,
-    pointInPolygon
+    pointInPolygon,
+    haversineMeters,
+    findUrbanRenewalMatches,
+    buildParcelSummary
   };
 });

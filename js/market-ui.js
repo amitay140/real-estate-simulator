@@ -33,7 +33,7 @@
 
   const uiState = {
     open: false,
-    sourceMode: 'live', // 'live' | 'csv'
+    sourceMode: 'live', // 'live' | 'csv' | 'inspector'
     settlementsLoaded: false,
     lastCityLoadedAreas: '',
     rawDeals: null,
@@ -42,7 +42,9 @@
     lastAnalysis: null,
     lastCleanResult: null,
     lastSeriesCagr: null,
-    lastContextLabel: ''
+    lastContextLabel: '',
+    lastParcelSummary: null,
+    lastGisMatches: null
   };
 
   function getEl(id) {
@@ -98,24 +100,43 @@
   }
 
   function setSourceMode(mode) {
-    uiState.sourceMode = mode === 'csv' ? 'csv' : 'live';
+    uiState.sourceMode = mode === 'csv' ? 'csv' : (mode === 'inspector' ? 'inspector' : 'live');
     const btnLive = getEl('me-btn-mode-live');
     const btnCsv = getEl('me-btn-mode-csv');
+    const btnInsp = getEl('me-btn-mode-inspector');
     const liveRow = getEl('me-live-controls');
     const csvRow = getEl('me-csv-controls');
+    const inspRow = getEl('me-inspector-controls');
+    const sharedFilters = getEl('me-shared-filters');
+    const marketResults = getEl('me-results-area');
+    const inspResults = getEl('me-inspector-results');
+    const qualityToggles = getEl('me-quality-toggles');
 
-    if (uiState.sourceMode === 'live') {
-      if (btnLive) btnLive.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow';
-      if (btnCsv) btnCsv.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
-      if (liveRow) liveRow.classList.remove('hidden');
-      if (csvRow) csvRow.classList.add('hidden');
+    const inactiveCls = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+    if (btnLive) btnLive.className = uiState.sourceMode === 'live' ? 'px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow' : inactiveCls;
+    if (btnCsv) btnCsv.className = uiState.sourceMode === 'csv' ? 'px-3 py-1 rounded-lg text-xs font-bold transition bg-amber-600 text-white shadow' : inactiveCls;
+    if (btnInsp) btnInsp.className = uiState.sourceMode === 'inspector' ? 'px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white shadow' : inactiveCls;
+
+    if (liveRow) liveRow.classList.toggle('hidden', uiState.sourceMode !== 'live');
+    if (csvRow) csvRow.classList.toggle('hidden', uiState.sourceMode !== 'csv');
+    if (inspRow) inspRow.classList.toggle('hidden', uiState.sourceMode !== 'inspector');
+    if (sharedFilters) sharedFilters.classList.toggle('hidden', uiState.sourceMode === 'inspector');
+    if (qualityToggles) qualityToggles.classList.toggle('hidden', uiState.sourceMode === 'inspector');
+
+    if (uiState.sourceMode === 'inspector') {
+      if (marketResults) marketResults.classList.add('hidden');
+      if (inspResults && uiState.lastParcelSummary) inspResults.classList.remove('hidden');
       ensureLiveBootstrapped();
     } else {
-      if (btnCsv) btnCsv.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-amber-600 text-white shadow';
-      if (btnLive) btnLive.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
-      if (csvRow) csvRow.classList.remove('hidden');
-      if (liveRow) liveRow.classList.add('hidden');
+      if (inspResults) inspResults.classList.add('hidden');
+      if (marketResults && uiState.lastAnalysis) marketResults.classList.remove('hidden');
+      if (uiState.sourceMode === 'live') ensureLiveBootstrapped();
     }
+  }
+
+  function openInspector() {
+    togglePanel(true);
+    setSourceMode('inspector');
   }
 
   function populateCitiesDatalist(cities) {
@@ -509,6 +530,343 @@
     }
   }
 
+  // --- Phase 3: Building / Address Inspector & Pinui-Binui GIS Detector ---
+  function escapeHtml(str) {
+    return String(str || '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  async function inspectParcelDossier(dossier) {
+    if (!dossier || !dossier.identity || !globalRoot.OverAPI || !globalRoot.MarketEngine) {
+      setStatus('⚠️ לא נמצא תיק חלקה עבור החיפוש שהוזן.', 'warn');
+      return;
+    }
+
+    const gush = dossier.identity.gush;
+    const helka = dossier.identity.helka;
+    const pt = dossier.identity.point || {};
+
+    setStatus('⏳ שולף היסטוריית עסקאות ופוליגוני התחדשות עירונית (GIS) עבור גוש ' + gush + ' חלקה ' + helka + '...', 'info');
+
+    const [dealsRes, gisRes] = await Promise.all([
+      globalRoot.OverAPI.getParcelDeals(gush, helka, { limit: 200 }),
+      Number.isFinite(Number(pt.lon)) && Number.isFinite(Number(pt.lat))
+        ? globalRoot.OverAPI.getUrbanRenewalPolygons(Number(pt.lon), Number(pt.lat), { delta: 0.005 })
+        : Promise.resolve({ ok: false, error: 'Missing parcel coordinates' })
+    ]);
+
+    const rawDeals = dealsRes.ok ? dealsRes.data : [];
+    const summary = globalRoot.MarketEngine.buildParcelSummary(dossier, rawDeals);
+    const gisMatches = gisRes.ok && summary.identity.lon !== null && summary.identity.lat !== null
+      ? globalRoot.MarketEngine.findUrbanRenewalMatches(summary.identity.lon, summary.identity.lat, gisRes.data)
+      : { inside: [], nearby: [], totalChecked: 0, error: gisRes.ok ? null : gisRes.error };
+
+    uiState.lastParcelSummary = summary;
+    uiState.lastGisMatches = gisMatches;
+
+    // Sync gush/helka fields for easy inspection
+    const gushInp = getEl('me-insp-gush');
+    const helkaInp = getEl('me-insp-helka');
+    if (gushInp && summary.identity.gush) gushInp.value = summary.identity.gush;
+    if (helkaInp && summary.identity.helka) helkaInp.value = summary.identity.helka;
+
+    renderParcelInspector();
+
+    const pbTag = gisMatches.inside.length > 0
+      ? ' · 🏗️ בתוך מתחם פינוי-בינוי מוכרז!'
+      : '';
+    setStatus(
+      '✅ הושלמה בדיקת חלקה <strong>' + escapeHtml(summary.identity.parcelKey) + '</strong> (' +
+      escapeHtml(summary.identity.settlement) + ') — ' + summary.dealsStats.totalRaw + ' עסקאות היסטוריות' + pbTag,
+      gisMatches.inside.length > 0 ? 'success' : 'info'
+    );
+  }
+
+  async function inspectByAddress() {
+    if (!globalRoot.OverAPI) return;
+    const city = getEl('me-insp-city') ? getEl('me-insp-city').value.trim() : '';
+    const street = getEl('me-insp-street') ? getEl('me-insp-street').value.trim() : '';
+    const number = getEl('me-insp-number') ? getEl('me-insp-number').value.trim() : '';
+
+    if (!city || !street) {
+      setStatus('יש להזין עיר ורחוב לחיפוש כתובת.', 'warn');
+      return;
+    }
+
+    const btn = getEl('me-insp-btn-address');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ מחפש...';
+    }
+    setStatus('⏳ מאתר חלקה לפי כתובת <strong>' + escapeHtml(street + (number ? ' ' + number : '') + ', ' + city) + '</strong>...', 'info');
+
+    const res = await globalRoot.OverAPI.lookupAddress({ city, street, number });
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 חפש כתובת';
+    }
+
+    if (!res.ok) {
+      showOfflineFallback(res.error);
+      return;
+    }
+    if (!res.first) {
+      setStatus('⚠️ לא נמצאה התאמה לכתובת "' + escapeHtml(street + (number ? ' ' + number : '') + ', ' + city) + '". נסה לבדוק איות או לחפש לפי גוש/חלקה.', 'warn');
+      return;
+    }
+
+    await inspectParcelDossier(res.first);
+  }
+
+  async function inspectByGushHelka(overrideGush, overrideHelka) {
+    if (!globalRoot.OverAPI) return;
+    const gushInp = getEl('me-insp-gush');
+    const helkaInp = getEl('me-insp-helka');
+    const gush = overrideGush !== undefined ? String(overrideGush).trim() : (gushInp ? gushInp.value.trim() : '');
+    const helka = overrideHelka !== undefined ? String(overrideHelka).trim() : (helkaInp ? helkaInp.value.trim() : '');
+
+    if (!gush || !helka) {
+      setStatus('יש להזין גם גוש וגם חלקה.', 'warn');
+      return;
+    }
+    if (gushInp) gushInp.value = gush;
+    if (helkaInp) helkaInp.value = helka;
+
+    const btn = getEl('me-insp-btn-parcel');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = '⏳ שולף...';
+    }
+    setStatus('⏳ שולף תיק חלקה עבור <strong>גוש ' + escapeHtml(gush) + ' חלקה ' + escapeHtml(helka) + '</strong>...', 'info');
+
+    const res = await globalRoot.OverAPI.getParcelDossier(gush, helka);
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = '🔍 בדוק גוש/חלקה';
+    }
+
+    if (!res.ok) {
+      showOfflineFallback(res.error);
+      return;
+    }
+    if (!res.data) {
+      setStatus('⚠️ לא נמצאה חלקה ' + escapeHtml(gush + '/' + helka) + '.', 'warn');
+      return;
+    }
+
+    await inspectParcelDossier(res.data);
+  }
+
+  function runInspectorSample(kind) {
+    openInspector();
+    if (kind === 'pb') {
+      inspectByGushHelka('6204', '410');
+    } else if (kind === 'renewed') {
+      inspectByGushHelka('6203', '138');
+    } else if (kind === 'regular') {
+      const c = getEl('me-insp-city');
+      const s = getEl('me-insp-street');
+      const n = getEl('me-insp-number');
+      if (c) c.value = 'רמת גן';
+      if (s) s.value = 'ביאליק';
+      if (n) n.value = '10';
+      inspectByAddress();
+    }
+  }
+
+  function renderParcelInspector() {
+    const container = getEl('me-inspector-results');
+    const summary = uiState.lastParcelSummary;
+    const gis = uiState.lastGisMatches;
+    if (!container || !summary) return;
+    container.classList.remove('hidden');
+
+    // 1. Pinui-Binui GIS Verdict Banner
+    const gisEl = getEl('me-insp-gis-banner');
+    if (gisEl) {
+      if (gis && gis.inside && gis.inside.length > 0) {
+        const cards = gis.inside.map(m => {
+          const mult = m.unitMultiplier ? '×' + m.unitMultiplier.toFixed(2) : '—';
+          const unitsTxt = m.existingUnits && m.proposedUnits
+            ? (fmtNum(m.existingUnits) + ' → ' + fmtNum(m.proposedUnits) + ' יח"ד (+' + fmtNum(m.addedUnits) + ', מכפיל ' + mult + ')')
+            : 'נתוני יח"ד לא דווחו';
+          const mavatBtn = m.mavatUrl
+            ? '<a href="' + escapeHtml(m.mavatUrl) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold transition">📄 תכנית במבא"ת</a>'
+            : '';
+          const govBtn = summary.identity.govMapUrl
+            ? '<a href="' + escapeHtml(summary.identity.govMapUrl) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-emerald-300 border border-emerald-500/40 font-bold transition">🗺️ GovMap</a>'
+            : '';
+          return (
+            '<div class="p-3 rounded-xl bg-emerald-950/70 border-2 border-emerald-400/60 space-y-1.5">' +
+              '<div class="flex flex-wrap items-center justify-between gap-2">' +
+                '<div class="flex items-center gap-2">' +
+                  '<span class="text-base">🏗️</span>' +
+                  '<span class="text-sm font-extrabold text-emerald-300">בתוך מתחם התחדשות עירונית מוכרז (GIS): ' + escapeHtml(m.name) + '</span>' +
+                  '<span class="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-200 border border-emerald-400/40 font-bold">' + escapeHtml(m.track) + (m.subTrack ? ' · ' + escapeHtml(m.subTrack) : '') + '</span>' +
+                '</div>' +
+                '<div class="flex items-center gap-1.5 text-xs">' + mavatBtn + govBtn + '</div>' +
+              '</div>' +
+              '<div class="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-200">' +
+                '<span><strong>יח"ד:</strong> ' + unitsTxt + '</span>' +
+                (m.planName ? '<span><strong>תכנית:</strong> ' + escapeHtml(m.planName) + '</span>' : '') +
+                (m.approvalDate ? '<span><strong>תאריך תוקף:</strong> ' + escapeHtml(m.approvalDate) + '</span>' : '') +
+              '</div>' +
+            '</div>'
+          );
+        }).join('');
+        gisEl.innerHTML = cards;
+      } else {
+        const nearbyHtml = gis && gis.nearby && gis.nearby.length > 0
+          ? '<div class="mt-1.5 text-[11px] text-slate-300"><strong>מתחמי פ"ב מוכרזים בקרבת מקום (עד 500 מ׳):</strong> ' +
+            gis.nearby.map(n => {
+              const mult = n.unitMultiplier ? ' (×' + n.unitMultiplier.toFixed(1) + ')' : '';
+              return '<span class="inline-block ml-2 px-2 py-0.5 rounded-md bg-slate-800 border border-slate-700">' +
+                escapeHtml(n.name) + mult + ' · ~' + n.distanceMeters + ' מ׳' +
+                (n.mavatUrl ? ' <a href="' + escapeHtml(n.mavatUrl) + '" target="_blank" rel="noopener noreferrer" class="text-blue-400 underline">מבא"ת</a>' : '') +
+              '</span>';
+            }).join('') + '</div>'
+          : '';
+        gisEl.innerHTML =
+          '<div class="p-3 rounded-xl bg-slate-900/80 border border-slate-700 text-xs text-slate-300">' +
+            '<div class="flex flex-wrap items-center justify-between gap-2">' +
+              '<span>ℹ️ <strong>החלקה אינה נמצאת בתוך פוליגון פינוי-בינוי מוכרז</strong> (נבדקו ' + (gis ? gis.totalChecked : 0) + ' מתחמים ברדיוס ~500 מ׳).</span>' +
+              (summary.identity.govMapUrl ? '<a href="' + escapeHtml(summary.identity.govMapUrl) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-blue-300 border border-slate-600 font-semibold">🗺️ פתח ב-GovMap</a>' : '') +
+            '</div>' +
+            nearbyHtml +
+          '</div>';
+      }
+    }
+
+    // 2. Deal-based Renewal Signals (קומבינציה + Mixed-Era)
+    const sigEl = getEl('me-insp-renewal-signals');
+    if (sigEl) {
+      const rs = summary.renewalSignals;
+      const pills = [];
+      if (rs.hasCombinationDeal) {
+        pills.push(
+          '<span class="px-2.5 py-1 rounded-lg bg-amber-500/20 text-amber-200 border border-amber-400/40 font-bold">🏗️ זוהו ' +
+          rs.combinationCount + ' עסקאות קומבינציה בחלקה (אות התחדשות עירונית!)</span>'
+        );
+      }
+      if (rs.isMixedEra) {
+        pills.push(
+          '<span class="px-2.5 py-1 rounded-lg bg-purple-500/20 text-purple-200 border border-purple-400/40 font-bold">🔄 מעבר התחדשות עירונית היסטורי בבניין: שנות בנייה ' +
+          rs.minYearBuilt + ' → ' + rs.maxYearBuilt + ' (תמ"א 38/2 או פינוי-בינוי שבוצע)</span>'
+        );
+      }
+      if (pills.length > 0) {
+        sigEl.innerHTML = pills.join(' ');
+        sigEl.classList.remove('hidden');
+      } else {
+        sigEl.innerHTML = '';
+        sigEl.classList.add('hidden');
+      }
+    }
+
+    // 3. Dossier KPI Cards
+    const id = summary.identity;
+    const gaz = summary.gazetteer;
+    const soc = summary.socioEconomic;
+    const pr = summary.dealsStats.recentPricing;
+
+    const elIdVal = getEl('me-insp-identity-val');
+    const elIdMeta = getEl('me-insp-identity-meta');
+    const elGovLink = getEl('me-insp-govmap-link');
+    if (elIdVal) elIdVal.textContent = 'גוש ' + id.gush + ' / חלקה ' + id.helka;
+    if (elIdMeta) {
+      const addrTxt = id.addresses.length > 0 ? id.addresses.slice(0, 3).join(', ') : (id.streets.join(', ') || 'ללא כתובת רשומה');
+      const areaTxt = id.legalArea ? ' · שטח מגרש: ' + fmtNum(id.legalArea) + ' מ"ר' : '';
+      elIdMeta.textContent = (id.settlement ? id.settlement + ' · ' : '') + addrTxt + areaTxt;
+    }
+    if (elGovLink) {
+      elGovLink.href = id.govMapUrl || '#';
+      elGovLink.classList.toggle('hidden', !id.govMapUrl);
+    }
+
+    const elGazVal = getEl('me-insp-gaz-val');
+    const elGazMeta = getEl('me-insp-gaz-meta');
+    if (elGazVal) {
+      elGazVal.textContent = (gaz.dwellings !== null ? fmtNum(gaz.dwellings) + ' יח"ד' : '—') +
+        (gaz.floorsMax !== null ? ' · ' + gaz.floorsMax + ' קומות' : '');
+    }
+    if (elGazMeta) {
+      const ybTxt = gaz.buildingYearMin
+        ? (gaz.buildingYearMax && gaz.buildingYearMax !== gaz.buildingYearMin
+          ? 'שנות בנייה: ' + gaz.buildingYearMin + '–' + gaz.buildingYearMax
+          : 'שנת בנייה: ' + gaz.buildingYearMin)
+        : 'שנת בנייה לא דווחה במרשם';
+      elGazMeta.textContent = ybTxt;
+    }
+
+    const elSocVal = getEl('me-insp-socio-val');
+    const elSocMeta = getEl('me-insp-socio-meta');
+    if (elSocVal) elSocVal.textContent = soc.eshkol !== null ? 'אשכול ' + soc.eshkol + ' / 10' : '—';
+    if (elSocMeta) {
+      elSocMeta.textContent = soc.population !== null
+        ? 'אוכלוסיית אזור סטטיסטי: ' + fmtNum(soc.population)
+        : 'נתון למ"ס לא זמין';
+    }
+
+    const elPriceVal = getEl('me-insp-price-val');
+    const elPriceMeta = getEl('me-insp-price-meta');
+    const btnInjPrice = getEl('me-insp-btn-inject-price');
+    if (elPriceVal) elPriceVal.textContent = pr && pr.medianPrice ? fmtILSLocal(pr.medianPrice) : '—';
+    if (elPriceMeta) {
+      elPriceMeta.textContent = pr && pr.count > 0
+        ? (pr.medianPricePerSqm ? fmtILSLocal(pr.medianPricePerSqm) + '/מ"ר · ' : '') +
+          pr.count + ' עסקאות דירה אחרונות (מתוך ' + summary.dealsStats.totalRaw + ')'
+        : 'אין עסקאות דירה נקיות בחלקה (' + summary.dealsStats.totalRaw + ' שורות גולמיות)';
+    }
+    if (btnInjPrice) {
+      btnInjPrice.classList.toggle('hidden', !(pr && pr.medianPrice));
+    }
+
+    // 4. Deal Timeline Table
+    const cntEl = getEl('me-insp-deals-count');
+    if (cntEl) cntEl.textContent = '(' + summary.timeline.length + ' עסקאות)';
+
+    const tbody = getEl('me-insp-deals-tbody');
+    if (tbody) {
+      if (summary.timeline.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" class="py-3 text-center text-slate-400">אין היסטוריית עסקאות רשומה לחלקה זו</td></tr>';
+      } else {
+        tbody.innerHTML = summary.timeline.slice(0, 40).map(d => {
+          const isComb = d.nature === globalRoot.MarketEngine.COMBINATION_NATURE;
+          const rowCls = isComb ? 'bg-amber-950/40' : 'hover:bg-slate-800/40';
+          const natureBadge = isComb
+            ? '<span class="px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-300 font-bold">🏗️ קומבינציה</span>'
+            : escapeHtml(d.nature || '—');
+          const partialTag = d.portion > 0 && d.portion < 0.95
+            ? ' <span class="text-[10px] text-amber-400">(' + Math.round(d.portion * 100) + '%)</span>'
+            : '';
+          return (
+            '<tr class="' + rowCls + '">' +
+              '<td class="py-1.5 px-2 text-slate-300 whitespace-nowrap">' + escapeHtml(d.dateIso || '—') + '</td>' +
+              '<td class="py-1.5 px-2">' + natureBadge + partialTag + '</td>' +
+              '<td class="py-1.5 px-2 text-slate-300">' + (d.rooms > 0 ? d.rooms : '—') + '</td>' +
+              '<td class="py-1.5 px-2 text-slate-300">' + (d.areaSqm > 0 ? Math.round(d.areaSqm) + ' מ"ר' : '—') + '</td>' +
+              '<td class="py-1.5 px-2 text-slate-300">' + (d.yearBuilt > 0 ? d.yearBuilt : '—') + '</td>' +
+              '<td class="py-1.5 px-2 font-bold text-white">' + fmtILSLocal(d.amount) + '</td>' +
+              '<td class="py-1.5 px-2 text-emerald-300">' + (d.pricePerSqm > 0 ? fmtILSLocal(d.pricePerSqm) : '—') + '</td>' +
+            '</tr>'
+          );
+        }).join('');
+      }
+    }
+  }
+
+  function injectParcelPrice() {
+    const pr = uiState.lastParcelSummary && uiState.lastParcelSummary.dealsStats.recentPricing;
+    if (!pr || !pr.medianPrice) return;
+    const res = injectIntoSimulator({ propertyPrice: pr.medianPrice });
+    if (res.injected) {
+      setStatus('⚡ שווי הנכס מהחלקה הוזרק לסימולטור: ' + fmtILSLocal(res.applied.propertyPrice), 'success');
+    }
+  }
+
   function init() {
     const cityInp = getEl('me-city');
     if (cityInp) {
@@ -547,6 +905,7 @@
     uiState,
     togglePanel,
     setSourceMode,
+    openInspector,
     loadAreasForCity,
     runLiveAnalysis,
     openCsvPicker,
@@ -554,6 +913,10 @@
     reanalyzeLoadedData,
     injectIntoSimulator,
     injectCurrentResults,
+    inspectByAddress,
+    inspectByGushHelka,
+    runInspectorSample,
+    injectParcelPrice,
     init
   };
 });

@@ -615,6 +615,129 @@
     assert(calls.join(',') === 'syncEquity,syncInputs,recalc', 'Expected syncEquity,syncInputs,recalc; got ' + calls.join(','));
   });
 
+  log('\n=== Phase 3: Parcel Inspector, Renewal Signals & Pinui-Binui GIS Detector ===');
+
+  test('MarketEngine.findUrbanRenewalMatches detects inside complex, unit multiplier, and nearby complexes', () => {
+    const fc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            MisparProj: '4145',
+            ShemMitcha: 'המבדיל',
+            Yeshuv: 'רמת גן',
+            plan_name: '506-0185744',
+            Kishur: 'https://mavat.iplan.gov.il/SV4/1/5000293063/310',
+            TeurMaslul: 'פינוי בינוי',
+            TeurSugMas: 'מיסוי',
+            taarichTok: '2017-07-18',
+            yachadKaya: '55',
+            yachadMutz: '180',
+            YachadTosa: '125'
+          },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [[[34.815, 32.091], [34.818, 32.091], [34.818, 32.093], [34.815, 32.093], [34.815, 32.091]]]
+          }
+        },
+        {
+          type: 'Feature',
+          properties: {
+            ShemMitcha: 'מתחם סמוך',
+            Yeshuv: 'רמת גן',
+            yachadKaya: '40',
+            yachadMutz: '120',
+            YachadTosa: '80'
+          },
+          geometry: {
+            type: 'Polygon',
+            coordinates: [[[34.819, 32.091], [34.820, 32.091], [34.820, 32.092], [34.819, 32.092], [34.819, 32.091]]]
+          }
+        }
+      ]
+    };
+
+    const resInside = MarketEngine.findUrbanRenewalMatches(34.8163, 32.0921, fc);
+    assert(resInside.inside.length === 1, 'Expected 1 containing PB complex');
+    assert(resInside.inside[0].name === 'המבדיל', 'Expected complex name המבדיל');
+    assert(resInside.inside[0].existingUnits === 55 && resInside.inside[0].proposedUnits === 180, 'String unit counts parsed cleanly');
+    assertClose(resInside.inside[0].unitMultiplier, 180 / 55, 1e-4, 'Unit multiplier = 3.27x');
+    assert(resInside.nearby.length === 1 && resInside.nearby[0].name === 'מתחם סמוך', 'Nearby complex detected within 500m');
+
+    const resOutside = MarketEngine.findUrbanRenewalMatches(34.810, 32.080, fc);
+    assert(resOutside.inside.length === 0, 'Point far outside should not match');
+  });
+
+  test('MarketEngine.buildParcelSummary extracts Gazetteer, socio-economic, mixed-era & combination signals', () => {
+    const mockDossier = {
+      identity: {
+        gush: 6203,
+        helka: 138,
+        settlement: { code: 8600, name: 'רמת גן' },
+        point: { lat: 32.09416, lon: 34.81424 },
+        streets: ['סמדר'],
+        addresses: [{ street: 'סמדר', house: 3 }, { street: 'סמדר', house: 5 }]
+      },
+      sources: {
+        parcels: { fields: { legal_area: 920 } },
+        gazetteer: { fields: { n_dwellings: 32, floors_max: 9, building_year_min: 1951, building_year_max: 2025 } }
+      },
+      stat_area: { code: 112, population: 4367, socio: { eshkol: 8 } }
+    };
+    const mockDeals = [
+      { date: '2026-03-08', amount: 5300000, nature: 'דירה בבית קומות', area_sqm: 113, rooms: 4, year_built: 2025, portion_fraction: 1.0 },
+      { date: '2020-02-01', amount: 900000, nature: 'קומבינציה', area_sqm: 80, rooms: 0, year_built: 0, portion_fraction: 0.2 },
+      { date: '2005-06-15', amount: 1100000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1951, portion_fraction: 1.0 }
+    ];
+
+    const summary = MarketEngine.buildParcelSummary(mockDossier, mockDeals);
+    assert(summary.identity.parcelKey === '6203/138', 'Parcel key 6203/138');
+    assert(summary.identity.govMapUrl.includes('6203%2F138'), 'GovMap URL built');
+    assert(summary.gazetteer.dwellings === 32 && summary.gazetteer.floorsMax === 9, 'Gazetteer parsed');
+    assert(summary.socioEconomic.eshkol === 8 && summary.socioEconomic.population === 4367, 'Socio-economic parsed');
+    assert(summary.renewalSignals.hasCombinationDeal === true && summary.renewalSignals.combinationCount === 1, 'Combination signal retained');
+    assert(summary.renewalSignals.isMixedEra === true, 'Mixed-era 1951->2025 detected');
+    assert(summary.timeline.length === 3 && summary.timeline[0].dateIso === '2026-03-08', 'Timeline sorted newest-first');
+  });
+
+  test('OverAPI Phase 3 endpoints: lookupAddress uses `number=`, parcel dossier/deals & GIS bbox work and cache', async () => {
+    const requestedUrls = [];
+    const mockFetch = async (url) => {
+      requestedUrls.push(url);
+      if (url.includes('/nadlan/address')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ identity: { gush: 6126, helka: 622 } }] }) };
+      }
+      if (url.includes('/deals')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ amount: 2500000 }], total: 1 }) };
+      }
+      if (url.includes('/nadlan/parcel/')) {
+        return { ok: true, status: 200, json: async () => ({ data: [{ identity: { gush: 6204, helka: 410 } }] }) };
+      }
+      if (url.includes('append_gis_urban_renewal')) {
+        return { ok: true, status: 200, json: async () => ({ type: 'FeatureCollection', features: [] }) };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const client = OverAPI.createClient({ fetchImpl: mockFetch, storageImpl: null });
+    const aRes = await client.lookupAddress({ city: 'רמת גן', street: 'ביאליק', number: '10' });
+    assert(aRes.ok && aRes.first.identity.gush === 6126, 'lookupAddress returns first match');
+    assert(requestedUrls[0].includes('number=10') && !requestedUrls[0].includes('house='), 'Uses number= param (not house=)');
+
+    const pRes = await client.getParcelDossier(6204, 410);
+    assert(pRes.ok && pRes.data.identity.helka === 410, 'getParcelDossier returns dossier');
+
+    const dRes = await client.getParcelDeals(6204, 410, { limit: 200 });
+    assert(dRes.ok && dRes.data.length === 1, 'getParcelDeals returns deals');
+
+    const gRes1 = await client.getUrbanRenewalPolygons(34.8163, 32.0921, { delta: 0.005 });
+    const gRes2 = await client.getUrbanRenewalPolygons(34.8163, 32.0921, { delta: 0.005 });
+    assert(gRes1.ok && gRes2.ok && gRes2.fromCache === true, 'GIS polygons fetched & cached');
+    assert(requestedUrls[3].includes('bbox='), 'GIS request includes bbox');
+    assert(requestedUrls.length === 4, 'Expected 4 total network calls, got ' + requestedUrls.length);
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

@@ -55,7 +55,7 @@
 - Returns yearly `{ year, deals, median_amount, median_area, median_ppsqm_normalized }` from 1999 to present — useful for computing historical annual appreciation.
 
 ## 4. Parcel Dossier & Address-to-Parcel Lookup (6 Gov Datasets Joined)
-- **By Address:** `GET https://www.over.org.il/api/nadlan/address?city=רמת גן&street=ביאליק&house=10`
+- **By Address:** `GET https://www.over.org.il/api/nadlan/address?city=רמת גן&street=ביאליק&number=10`
 - **By Gush/Helka:** `GET https://www.over.org.il/api/nadlan/parcel/{gush}/{helka}`
 - **Full Parcel Deal History:** `GET https://www.over.org.il/api/nadlan/parcel/{gush}/{helka}/deals`
 - **Returned Dossier Includes:**
