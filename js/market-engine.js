@@ -217,6 +217,14 @@
     return quantileSorted(valid, 0.5);
   }
 
+  function quantile(values, q) {
+    if (!values || values.length === 0) return null;
+    const valid = values.filter(v => typeof v === 'number' && Number.isFinite(v));
+    if (valid.length === 0) return null;
+    valid.sort((a, b) => a - b);
+    return quantileSorted(valid, q);
+  }
+
   // --- Parcel Renewal Detector & Safe year_built Map ---
   function analyzeParcels(normalizedDeals) {
     const parcels = new Map();
@@ -642,6 +650,9 @@
       oldRooms: 3,
       newRooms: 4,
       tableRooms: 'all',
+      extraInteriorSqm: 12,
+      offPlanDiscountPct: 0,
+      minDealsPerMatchedYear: 2,
       ...(options || {})
     };
 
@@ -707,6 +718,195 @@
       confidence = minN >= 8 ? 'high' : (minN >= 3 ? 'medium' : 'low');
     }
 
+    // --- Phase 4A: Same-Year Deal-by-Deal Standard-21 (תקן 21) Realistic PB Model ---
+    const extraSqm = Math.max(0, Number(opts.extraInteriorSqm) || 0);
+    const offPlanDisc = Math.max(0, Math.min(25, Number(opts.offPlanDiscountPct) || 0));
+    const minPerYear = Math.max(1, Number(opts.minDealsPerMatchedYear) || 2);
+
+    const oldByYear = new Map();
+    const newByYear = new Map();
+    for (let i = 0; i < pbOldDeals.length; i++) {
+      const y = pbOldDeals[i].dealYear;
+      if (y > 0) {
+        if (!oldByYear.has(y)) oldByYear.set(y, []);
+        oldByYear.get(y).push(pbOldDeals[i]);
+      }
+    }
+    for (let i = 0; i < pbNewDeals.length; i++) {
+      const y = pbNewDeals[i].dealYear;
+      if (y > 0) {
+        if (!newByYear.has(y)) newByYear.set(y, []);
+        newByYear.get(y).push(pbNewDeals[i]);
+      }
+    }
+
+    const perYear = [];
+    const dealUplifts = [];
+    const dealExpectedValues = [];
+    const matchedOldDealsUsed = [];
+
+    const allYearsDesc = [...oldByYear.keys()].filter(y => newByYear.has(y)).sort((a, b) => b - a);
+    for (let i = 0; i < allYearsDesc.length; i++) {
+      const y = allYearsDesc[i];
+      const oList = oldByYear.get(y);
+      const nList = newByYear.get(y);
+      if (oList.length < minPerYear || nList.length < minPerYear) continue;
+
+      const oSum = summarizeBucket(oList);
+      const nSum = summarizeBucket(nList);
+      if (!oSum.medianPrice || !nSum.medianPricePerSqm) continue;
+
+      const offPlanCount = nList.filter(d => d.ageBucket === 'off_plan').length;
+      const offPlanShareY = offPlanCount / nList.length;
+      const effectiveNewPpsqmY = nSum.medianPricePerSqm * (1 - offPlanShareY * (offPlanDisc / 100));
+      const rawUpliftY = ((nSum.medianPrice - oSum.medianPrice) / oSum.medianPrice) * 100;
+      const weight = Math.min(oList.length, nList.length);
+
+      const yearDealUplifts = [];
+      for (let k = 0; k < oList.length; k++) {
+        const d = oList[k];
+        if (d.amount > 0 && d.areaSqm > 0) {
+          const expectedVal = (d.areaSqm + extraSqm) * effectiveNewPpsqmY;
+          const uPct = ((expectedVal - d.amount) / d.amount) * 100;
+          dealUplifts.push(uPct);
+          yearDealUplifts.push(uPct);
+          dealExpectedValues.push(expectedVal);
+          matchedOldDealsUsed.push(d);
+        }
+      }
+
+      perYear.push({
+        year: y,
+        oldCount: oList.length,
+        newCount: nList.length,
+        weight,
+        oldMedianPrice: oSum.medianPrice,
+        oldMedianArea: oSum.medianArea,
+        oldMedianPpsqm: oSum.medianPricePerSqm,
+        newMedianPrice: nSum.medianPrice,
+        newMedianArea: nSum.medianArea,
+        newMedianPpsqm: nSum.medianPricePerSqm,
+        offPlanShare: offPlanShareY,
+        effectiveNewPpsqm: effectiveNewPpsqmY,
+        rawUpliftPct: rawUpliftY,
+        realisticP50: median(yearDealUplifts)
+      });
+    }
+
+    const sameYearMatched = perYear.length > 0;
+    let matchedOldPrice = pbOldStats.medianPrice;
+    let matchedOldArea = pbOldStats.medianArea;
+    let matchedNewArea = pbNewStats.medianArea;
+    let matchedNewPpsqm = pbNewStats.medianPricePerSqm;
+    let effectiveNewPpsqm = null;
+    let offPlanShare = pbNewDeals.length > 0
+      ? pbNewDeals.filter(d => d.ageBucket === 'off_plan').length / pbNewDeals.length
+      : 0;
+    let matchedRawUpliftPct = upliftPct;
+
+    if (sameYearMatched) {
+      let totalW = 0;
+      let wOldPrice = 0;
+      let wOldArea = 0;
+      let wNewArea = 0;
+      let wNewPpsqm = 0;
+      let wEffPpsqm = 0;
+      let wOffShare = 0;
+      let wRawUplift = 0;
+      for (let i = 0; i < perYear.length; i++) {
+        const py = perYear[i];
+        totalW += py.weight;
+        wOldPrice += py.oldMedianPrice * py.weight;
+        wOldArea += (py.oldMedianArea || 0) * py.weight;
+        wNewArea += (py.newMedianArea || 0) * py.weight;
+        wNewPpsqm += py.newMedianPpsqm * py.weight;
+        wEffPpsqm += py.effectiveNewPpsqm * py.weight;
+        wOffShare += py.offPlanShare * py.weight;
+        wRawUplift += py.rawUpliftPct * py.weight;
+      }
+      matchedOldPrice = wOldPrice / totalW;
+      matchedOldArea = wOldArea / totalW;
+      matchedNewArea = wNewArea / totalW;
+      matchedNewPpsqm = wNewPpsqm / totalW;
+      effectiveNewPpsqm = wEffPpsqm / totalW;
+      offPlanShare = wOffShare / totalW;
+      matchedRawUpliftPct = wRawUplift / totalW;
+    } else if (pbOldDeals.length > 0 && pbNewStats.medianPricePerSqm) {
+      // Pooled fallback when no single year has >= minPerYear in both buckets
+      effectiveNewPpsqm = pbNewStats.medianPricePerSqm * (1 - offPlanShare * (offPlanDisc / 100));
+      for (let k = 0; k < pbOldDeals.length; k++) {
+        const d = pbOldDeals[k];
+        if (d.amount > 0 && d.areaSqm > 0) {
+          const expectedVal = (d.areaSqm + extraSqm) * effectiveNewPpsqm;
+          const uPct = ((expectedVal - d.amount) / d.amount) * 100;
+          dealUplifts.push(uPct);
+          dealExpectedValues.push(expectedVal);
+          matchedOldDealsUsed.push(d);
+        }
+      }
+    }
+
+    const realistic = {
+      extraInteriorSqm: extraSqm,
+      offPlanDiscountPct: offPlanDisc,
+      dealCount: dealUplifts.length,
+      p25: quantile(dealUplifts, 0.25),
+      p50: quantile(dealUplifts, 0.5),
+      p75: quantile(dealUplifts, 0.75),
+      expectedNewValueP25: quantile(dealExpectedValues, 0.25),
+      expectedNewValueP50: quantile(dealExpectedValues, 0.5),
+      expectedNewValueP75: quantile(dealExpectedValues, 0.75),
+      matchedOldPrice,
+      matchedOldArea,
+      matchedNewArea,
+      matchedNewPpsqm,
+      effectiveNewPpsqm,
+      offPlanShare,
+      sameYearMatched,
+      matchedYears: perYear.map(py => py.year),
+      matchedRawUpliftPct,
+      perYear
+    };
+
+    // --- Automated Underwriting Guardrails ---
+    const warnings = [];
+    if (matchedOldArea && matchedNewArea && (matchedNewArea - matchedOldArea) > extraSqm + 8) {
+      warnings.push({
+        code: 'area_gap_inflation',
+        rawAreaDiff: Math.round(matchedNewArea - matchedOldArea),
+        extraSqm
+      });
+    }
+    if (pbNewDeals.length > 0 && offPlanShare >= 0.6) {
+      warnings.push({
+        code: 'high_offplan_share',
+        offPlanPct: Math.round(offPlanShare * 100)
+      });
+    }
+    const oldMedYear = median(pbOldDeals.map(d => d.dealYear).filter(y => y > 0));
+    const newMedYear = median(pbNewDeals.map(d => d.dealYear).filter(y => y > 0));
+    if (pbOldDeals.length > 0 && pbNewDeals.length > 0 && (!sameYearMatched || (oldMedYear && newMedYear && Math.abs(oldMedYear - newMedYear) >= 1))) {
+      warnings.push({
+        code: 'year_skew',
+        sameYearMatched,
+        oldMedYear,
+        newMedYear
+      });
+    }
+    if (pbOldDeals.length >= 6) {
+      const oldPpsqms = pbOldDeals.map(d => d.pricePerSqm).filter(v => v > 0);
+      const oq1 = quantile(oldPpsqms, 0.25);
+      const oq3 = quantile(oldPpsqms, 0.75);
+      if (oq1 && oq3 && oq3 / oq1 >= 1.25) {
+        warnings.push({
+          code: 'hope_value_spread',
+          q1Ppsqm: Math.round(oq1),
+          q3Ppsqm: Math.round(oq3),
+          ratio: Number((oq3 / oq1).toFixed(2))
+        });
+      }
+    }
+
     return {
       buckets,
       pbComparison: {
@@ -717,7 +917,9 @@
         upliftPct,
         pricePerSqmUpliftPct,
         areaBonusSqm,
-        confidence
+        confidence,
+        realistic,
+        warnings
       }
     };
   }
@@ -1035,6 +1237,7 @@
     parseCSV,
     normalizeDeal,
     median,
+    quantile,
     analyzeParcels,
     mergeSplitDeals,
     classifyAgeBucket,

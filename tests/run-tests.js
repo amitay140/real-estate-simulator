@@ -510,7 +510,7 @@
     for (const m of marketUiSrc.matchAll(/getEl\(\s*['"]([^'"]+)['"]\s*\)/g)) {
       if (!htmlIds.has(m[1])) missing.push(m[1]);
     }
-    for (const id of ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years']) {
+    for (const id of ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years', 'me-pb-extra-sqm', 'me-pb-offplan-discount', 'me-btn-sqm-12', 'me-btn-sqm-20', 'me-btn-sqm-25']) {
       if (!htmlIds.has(id)) missing.push(id);
     }
     assert(missing.length === 0, 'Missing MarketUI HTML IDs: ' + missing.join(', '));
@@ -736,6 +736,89 @@
     assert(gRes1.ok && gRes2.ok && gRes2.fromCache === true, 'GIS polygons fetched & cached');
     assert(requestedUrls[3].includes('bbox='), 'GIS request includes bbox');
     assert(requestedUrls.length === 4, 'Expected 4 total network calls, got ' + requestedUrls.length);
+  });
+
+  log('\n=== Phase 4A: Same-Year Deal-by-Deal Standard-21 (P25/P50/P75) & Guardrails ===');
+
+  test('Same-year matching eliminates multi-year market inflation skew', () => {
+    // Market rose +25% from 2023 to 2026; in BOTH years New ppsqm === Old ppsqm (so +12m2 on 60m2 = exact +20.0%)
+    // Skewed counts: 6 Old in 2023 + 2 Old in 2026 vs 2 New in 2023 + 10 New in 2026
+    const raw = [];
+    for (let i = 0; i < 6; i++) {
+      raw.push({ date: '2023-06-0' + (i + 1), amount: 1200000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 });
+    }
+    for (let i = 0; i < 2; i++) {
+      raw.push({ date: '2023-07-0' + (i + 1), amount: 1800000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2020, portion_fraction: 1 });
+    }
+    for (let i = 0; i < 2; i++) {
+      raw.push({ date: '2026-03-0' + (i + 1), amount: 1500000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 });
+    }
+    for (let i = 0; i < 10; i++) {
+      raw.push({ date: '2026-04-' + String(i + 10), amount: 2250000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 });
+    }
+
+    const cleaned = MarketEngine.cleanDeals(raw, { applyIqrFilter: false });
+    const analysis = MarketEngine.analyzeMarket(cleaned.deals, { oldRooms: 3, newRooms: 4, extraInteriorSqm: 12, offPlanDiscountPct: 0 });
+    const real = analysis.pbComparison.realistic;
+
+    assert(real.sameYearMatched === true, 'Should match same-year (2023 & 2026)');
+    assert(real.matchedYears.join(',') === '2026,2023', 'Matched years descending: 2026,2023');
+    // Every single old deal is 60m2 @ 20k/m2 (2023) or 25k/m2 (2026) -> 72m2 @ same ppsqm = EXACTLY +20.0%
+    assertClose(real.p50, 20.0, 1e-4, 'Same-year P50 eliminates 2023->2026 inflation skew');
+    assertClose(real.p25, 20.0, 1e-4, 'Same-year P25 exact');
+    // Meanwhile naive raw pooled gap is inflated way above 50% (2.25M vs 1.2M = +87.5%)
+    assert(analysis.pbComparison.upliftPct > 80, 'Naive pooled uplift was inflated by time-shift + area');
+  });
+
+  test('Deal-by-deal P25/P50/P75 captures approved-PB vs early-stage dispersion + off-plan discount scaling', () => {
+    const raw = [
+      // 4 Old 3r in 2025: 2 cheap early-stage (1.5M), 2 expensive approved-PB (2.0M) — all 60m2
+      { date: '2025-02-01', amount: 1500000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2025-03-01', amount: 1500000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2025-04-01', amount: 2000000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2025-05-01', amount: 2000000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      // 2 extra Old deals for hope_value_spread (n >= 6)
+      { date: '2025-06-01', amount: 1450000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2025-07-01', amount: 2050000, nature: 'דירה בבית קומות', area_sqm: 60, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      // 4 New 4r in 2025: all off-plan (yb=2029), 100m2 @ 3,000,000 (30,000/m2)
+      { date: '2025-02-10', amount: 3000000, nature: 'דירה בבית קומות', area_sqm: 100, rooms: 4, year_built: 2029, portion_fraction: 1 },
+      { date: '2025-03-10', amount: 3000000, nature: 'דירה בבית קומות', area_sqm: 100, rooms: 4, year_built: 2029, portion_fraction: 1 },
+      { date: '2025-04-10', amount: 3000000, nature: 'דירה בבית קומות', area_sqm: 100, rooms: 4, year_built: 2029, portion_fraction: 1 },
+      { date: '2025-05-10', amount: 3000000, nature: 'דירה בבית קומות', area_sqm: 100, rooms: 4, year_built: 2029, portion_fraction: 1 }
+    ];
+
+    const cleaned = MarketEngine.cleanDeals(raw, { applyIqrFilter: false });
+    const a0 = MarketEngine.analyzeMarket(cleaned.deals, { extraInteriorSqm: 12, offPlanDiscountPct: 0 });
+    const a5 = MarketEngine.analyzeMarket(cleaned.deals, { extraInteriorSqm: 12, offPlanDiscountPct: 5 });
+
+    // With 0% discount: 72m2 * 30k = 2,160,000
+    // On 2.0M deal -> +8%; on 1.5M deal -> +44%
+    assert(a0.pbComparison.realistic.p25 < a0.pbComparison.realistic.p50, 'P25 < P50');
+    assert(a0.pbComparison.realistic.p50 < a0.pbComparison.realistic.p75, 'P50 < P75');
+    assertClose(a0.pbComparison.realistic.expectedNewValueP50, 2160000, 1e-4, 'Expected new value at 0% discount');
+
+    // With 5% off-plan discount on 100% off-plan sample: effective ppsqm = 28,500 -> 72 * 28,500 = 2,052,000
+    assertClose(a5.pbComparison.realistic.expectedNewValueP50, 2052000, 1e-4, 'Expected new value at 5% discount');
+
+    // Check guardrails triggered: area_gap_inflation (40m2 vs 12m2), high_offplan_share (100%), hope_value_spread (Q3/Q1 >= 1.25)
+    const codes = a0.pbComparison.warnings.map(w => w.code);
+    assert(codes.includes('area_gap_inflation'), 'Expected area_gap_inflation warning');
+    assert(codes.includes('high_offplan_share'), 'Expected high_offplan_share warning');
+    assert(codes.includes('hope_value_spread'), 'Expected hope_value_spread warning');
+  });
+
+  test('No same-year overlap falls back gracefully and emits year_skew warning', () => {
+    const raw = [
+      { date: '2023-05-01', amount: 1800000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2023-06-01', amount: 1850000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1970, portion_fraction: 1 },
+      { date: '2026-02-01', amount: 2800000, nature: 'דירה בבית קומות', area_sqm: 85, rooms: 4, year_built: 2024, portion_fraction: 1 },
+      { date: '2026-03-01', amount: 2850000, nature: 'דירה בבית קומות', area_sqm: 85, rooms: 4, year_built: 2024, portion_fraction: 1 }
+    ];
+    const cleaned = MarketEngine.cleanDeals(raw, { applyIqrFilter: false });
+    const a = MarketEngine.analyzeMarket(cleaned.deals, { extraInteriorSqm: 12 });
+    assert(a.pbComparison.realistic.sameYearMatched === false, 'No overlapping year -> sameYearMatched = false');
+    assert(Number.isFinite(a.pbComparison.realistic.p50), 'Pooled fallback still yields finite P50');
+    assert(a.pbComparison.warnings.some(w => w.code === 'year_skew'), 'Should emit year_skew warning');
   });
 
   Promise.all(

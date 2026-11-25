@@ -230,6 +230,9 @@
     const excludePartial = getEl('me-chk-exclude-partial') ? getEl('me-chk-exclude-partial').checked : true;
     const oldRooms = getEl('me-old-rooms') ? getEl('me-old-rooms').value : '3';
     const newRooms = getEl('me-new-rooms') ? getEl('me-new-rooms').value : '4';
+    const extraInteriorSqm = getEl('me-pb-extra-sqm') ? Number(getEl('me-pb-extra-sqm').value) : 12;
+    const offPlanDiscountPct = getEl('me-pb-offplan-discount') ? Number(getEl('me-pb-offplan-discount').value) : 0;
+    const injectPercentile = getEl('me-pb-inject-percentile') ? getEl('me-pb-inject-percentile').value : 'p50';
 
     return {
       yearsVal,
@@ -238,8 +241,26 @@
       includeResidentialLegacy,
       excludePartial,
       oldRooms,
-      newRooms
+      newRooms,
+      extraInteriorSqm: Number.isFinite(extraInteriorSqm) ? Math.max(0, extraInteriorSqm) : 12,
+      offPlanDiscountPct: Number.isFinite(offPlanDiscountPct) ? Math.max(0, offPlanDiscountPct) : 0,
+      injectPercentile
     };
+  }
+
+  function setExtraSqm(sqm) {
+    const inp = getEl('me-pb-extra-sqm');
+    if (inp) inp.value = String(sqm);
+    [12, 20, 25].forEach(function (v) {
+      const b = getEl('me-btn-sqm-' + v);
+      if (!b) return;
+      if (v === sqm) {
+        b.className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-blue-600 text-white border border-blue-400';
+      } else {
+        b.className = 'px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700';
+      }
+    });
+    if (uiState.rawDeals) reanalyzeLoadedData();
   }
 
   async function runLiveAnalysis() {
@@ -348,7 +369,9 @@
     const analysis = globalRoot.MarketEngine.analyzeMarket(cleanResult.deals, {
       oldRooms: opts.oldRooms,
       newRooms: opts.newRooms,
-      tableRooms: 'all'
+      tableRooms: 'all',
+      extraInteriorSqm: opts.extraInteriorSqm,
+      offPlanDiscountPct: opts.offPlanDiscountPct
     });
 
     const seriesCagr = uiState.seriesData
@@ -401,21 +424,31 @@
     const elNewMeta = getEl('me-pb-new-meta');
     const elUplift = getEl('me-pb-uplift');
     const elUpliftMeta = getEl('me-pb-uplift-meta');
+    const elPercentiles = getEl('me-pb-percentiles');
+    const elWarnings = getEl('me-pb-warnings');
     const elSeries = getEl('me-series-cagr');
     const btnInject = getEl('me-btn-inject');
 
-    if (elOldPrice) elOldPrice.textContent = fmtILSLocal(pb.old.medianPrice);
+    const real = pb.realistic || {};
+    const fmtSignPct = (v) => (v !== null && v !== undefined && Number.isFinite(v))
+      ? ((v >= 0 ? '+' : '') + v.toFixed(1) + '%')
+      : '—';
+
+    if (elOldPrice) elOldPrice.textContent = fmtILSLocal(real.matchedOldPrice || pb.old.medianPrice);
     if (elOldMeta) {
+      const oldAreaShow = real.matchedOldArea || pb.old.medianArea;
       elOldMeta.textContent = 'ישן (≤1980, ' + oldRoomLabel + ') · ' +
-        (pb.old.medianArea ? Math.round(pb.old.medianArea) + ' מ"ר · ' : '') +
+        (oldAreaShow ? Math.round(oldAreaShow) + ' מ"ר · ' : '') +
         'n=' + pb.old.count;
     }
 
-    if (elNewPrice) elNewPrice.textContent = fmtILSLocal(pb.new.medianPrice);
+    if (elNewPrice) elNewPrice.textContent = fmtILSLocal(real.expectedNewValueP50 || pb.new.medianPrice);
     if (elNewMeta) {
-      elNewMeta.textContent = 'חדש (2015+, ' + newRoomLabel + ') · ' +
-        (pb.new.medianArea ? Math.round(pb.new.medianArea) + ' מ"ר · ' : '') +
-        'n=' + pb.new.count;
+      const targetAreaShow = real.matchedOldArea ? Math.round(real.matchedOldArea + real.extraInteriorSqm) : null;
+      const ppsqmShow = real.effectiveNewPpsqm ? fmtILSLocal(real.effectiveNewPpsqm) + '/מ"ר' : '';
+      elNewMeta.textContent = targetAreaShow
+        ? 'דירת תמורה משוערת (' + targetAreaShow + ' מ"ר · ' + ppsqmShow + ') · n=' + pb.new.count
+        : 'חדש (2015+, ' + newRoomLabel + ') · n=' + pb.new.count;
     }
 
     const confLabels = {
@@ -425,12 +458,56 @@
       none: 'אין מספיק עסקאות'
     };
 
+    const primaryUplift = real.p50 !== null && real.p50 !== undefined ? real.p50 : pb.upliftPct;
     if (elUplift) {
-      elUplift.textContent = pb.upliftPct !== null ? (pb.upliftPct >= 0 ? '+' : '') + pb.upliftPct.toFixed(1) + '%' : '—';
+      elUplift.textContent = fmtSignPct(primaryUplift);
     }
     if (elUpliftMeta) {
-      const bonusTxt = pb.areaBonusSqm !== null ? ('תוספת שטח חציונית: ' + (pb.areaBonusSqm >= 0 ? '+' : '') + Math.round(pb.areaBonusSqm) + ' מ"ר · ') : '';
-      elUpliftMeta.textContent = bonusTxt + (confLabels[pb.confidence] || '');
+      const yearsBadge = real.sameYearMatched && real.matchedYears && real.matchedYears.length > 0
+        ? 'מותאם שנים: ' + real.matchedYears.slice().reverse().join(', ')
+        : 'חישוב כולל (ללא חפיפת שנה)';
+      elUpliftMeta.textContent = 'תקן 21 (+' + (real.extraInteriorSqm || 12) + ' מ"ר) · ' + yearsBadge + ' · ' + (confLabels[pb.confidence] || '');
+    }
+
+    if (elPercentiles) {
+      if (real.p50 !== null && real.p50 !== undefined) {
+        elPercentiles.innerHTML = [
+          '<span class="px-2 py-0.5 rounded-md bg-amber-500/15 text-amber-300 border border-amber-500/30" title="רבעון תחתון: מייצג בניינים שבהם פ״ב כבר מגולם במחיר">P25 שמרני: <strong>' + fmtSignPct(real.p25) + '</strong></span>',
+          '<span class="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-200 border border-blue-400/40 font-bold" title="חציון העסקאות בשכונה לפי תוספת השטח שנבחרה">P50 חציון: ' + fmtSignPct(real.p50) + '</span>',
+          '<span class="px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-300 border border-emerald-500/30" title="רבעון עליון: שיכונים זולים בשלב מוקדם (סיכון גבוה יותר)">P75 מוקדם: <strong>' + fmtSignPct(real.p75) + '</strong></span>',
+          '<span class="px-2 py-0.5 rounded-md bg-slate-800 text-slate-400 border border-slate-700" title="פער מחיר חציוני גולמי בין ישן לחדש ללא נרמול שטח">פער שוק גולמי: ' + fmtSignPct(pb.upliftPct) + '</span>'
+        ].join(' ');
+        elPercentiles.classList.remove('hidden');
+      } else {
+        elPercentiles.innerHTML = '';
+        elPercentiles.classList.add('hidden');
+      }
+    }
+
+    if (elWarnings) {
+      const warns = Array.isArray(pb.warnings) ? pb.warnings : [];
+      if (warns.length > 0) {
+        const warnHtml = warns.map(function (w) {
+          if (w.code === 'area_gap_inflation') {
+            return '<span class="px-2 py-0.5 rounded-md bg-amber-950/80 text-amber-200 border border-amber-500/40">⚠️ פער שטח גולמי גדול (+' + w.rawAreaDiff + ' מ"ר מול +' + w.extraSqm + ' מ"ר בתמורה) — החישוב הריאלי מנרמל זאת</span>';
+          }
+          if (w.code === 'high_offplan_share') {
+            return '<span class="px-2 py-0.5 rounded-md bg-purple-950/80 text-purple-200 border border-purple-500/40">⚠️ ' + w.offPlanPct + '% מהחדשות הן על הנייר (ייתכן מימון 20/80 מגולם במחיר)</span>';
+          }
+          if (w.code === 'year_skew') {
+            return '<span class="px-2 py-0.5 rounded-md bg-rose-950/80 text-rose-200 border border-rose-500/40">⚠️ אין חפיפת שנים מלאה בין ישן לחדש (פער תאריכים עלול להטות תשואה)</span>';
+          }
+          if (w.code === 'hope_value_spread') {
+            return '<span class="px-2 py-0.5 rounded-md bg-amber-950/80 text-amber-200 border border-amber-500/40">⚠️ פיזור מחיר רחב בישנות (' + fmtILSLocal(w.q1Ppsqm) + '–' + fmtILSLocal(w.q3Ppsqm) + '/מ"ר) — ערבוב בניינים מאושרי פ"ב מול מוקדמים (בדוק P25)</span>';
+          }
+          return '';
+        }).filter(Boolean).join(' ');
+        elWarnings.innerHTML = warnHtml;
+        elWarnings.classList.remove('hidden');
+      } else {
+        elWarnings.innerHTML = '';
+        elWarnings.classList.add('hidden');
+      }
     }
 
     if (elSeries) {
@@ -510,21 +587,27 @@
   function injectCurrentResults() {
     if (!uiState.lastAnalysis) return;
     const pb = uiState.lastAnalysis.pbComparison;
-    const targetPrice = pb.old.medianPrice || uiState.lastAnalysis.buckets.all.medianPrice;
+    const real = pb.realistic || {};
+    const opts = getFilterOptionsFromUI();
+    const targetPrice = real.matchedOldPrice || pb.old.medianPrice || uiState.lastAnalysis.buckets.all.medianPrice;
+    const chosenUplift = opts.injectPercentile === 'p25' && Number.isFinite(real.p25)
+      ? real.p25
+      : (Number.isFinite(real.p50) ? real.p50 : pb.upliftPct);
     const injectApp = !!(getEl('me-chk-inject-appreciation') && getEl('me-chk-inject-appreciation').checked);
     const seriesCagr = uiState.lastSeriesCagr ? uiState.lastSeriesCagr.cagrPct : null;
 
     const result = injectIntoSimulator({
       propertyPrice: targetPrice,
-      pbUplift: pb.upliftPct,
+      pbUplift: chosenUplift,
       injectAppreciation: injectApp,
       appreciation: seriesCagr
     });
 
     if (result.injected) {
       const parts = [];
+      const pctLabel = opts.injectPercentile === 'p25' ? 'P25 שמרני' : 'P50 ריאלי';
       if (result.applied.propertyPrice !== undefined) parts.push('שווי נכס: ' + fmtILSLocal(result.applied.propertyPrice));
-      if (result.applied.pbUplift !== undefined) parts.push('קפיצת פ"ב: ' + result.applied.pbUplift + '%');
+      if (result.applied.pbUplift !== undefined) parts.push('קפיצת פ"ב (' + pctLabel + '): ' + result.applied.pbUplift + '%');
       if (result.applied.appreciation !== undefined) parts.push('עליית ערך: ' + result.applied.appreciation + '%');
       setStatus('⚡ הוזרק לסימולטור ונשמר! (' + parts.join(' | ') + ')', 'success');
     }
@@ -883,8 +966,8 @@
       });
     }
 
-    // Re-run pure local analysis instantly when room/filter controls change on loaded data
-    ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years'].forEach(function (id) {
+    // Re-run pure local analysis instantly when room/filter/תקן 21 controls change on loaded data
+    ['me-old-rooms', 'me-new-rooms', 'me-chk-legacy', 'me-chk-exclude-partial', 'me-years', 'me-pb-extra-sqm', 'me-pb-offplan-discount'].forEach(function (id) {
       const el = getEl(id);
       if (!el) return;
       el.addEventListener('change', function () {
@@ -905,6 +988,7 @@
     uiState,
     togglePanel,
     setSourceMode,
+    setExtraSqm,
     openInspector,
     loadAreasForCity,
     runLiveAnalysis,

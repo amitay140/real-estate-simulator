@@ -514,37 +514,69 @@
         </div>
 
         <!-- Shared Analysis Filters (apply to both Live & Offline CSV modes) -->
-        <div id="me-shared-filters" class="grid grid-cols-3 gap-2.5 items-end text-xs">
-          <div>
-            <label class="block text-slate-400 mb-1">חלון זמן</label>
-            <select id="me-years" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
-              <option value="2">שנתיים אחרונות</option>
-              <option value="3" selected>3 שנים אחרונות</option>
-              <option value="5">5 שנים אחרונות</option>
-              <option value="all">כל השנים</option>
-            </select>
+        <div id="me-shared-filters" class="space-y-2.5 text-xs">
+          <div class="grid grid-cols-3 gap-2.5 items-end">
+            <div>
+              <label class="block text-slate-400 mb-1">חלון זמן</label>
+              <select id="me-years" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
+                <option value="2">שנתיים אחרונות</option>
+                <option value="3" selected>3 שנים אחרונות</option>
+                <option value="5">5 שנים אחרונות</option>
+                <option value="all">כל השנים</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-1">חדרים (ישן ≤1980)</label>
+              <select id="me-old-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-amber-300 font-bold">
+                <option value="all">הכל</option>
+                <option value="2">2 חד׳</option>
+                <option value="3" selected>3 חד׳</option>
+                <option value="3.5">3.5 חד׳</option>
+                <option value="4">4 חד׳</option>
+                <option value="5+">5+ חד׳</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-slate-400 mb-1">חדרים (חדש 2015+)</label>
+              <select id="me-new-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300 font-bold">
+                <option value="all">הכל</option>
+                <option value="3">3 חד׳</option>
+                <option value="3.5">3.5 חד׳</option>
+                <option value="4" selected>4 חד׳</option>
+                <option value="4.5">4.5 חד׳</option>
+                <option value="5+">5+ חד׳</option>
+              </select>
+            </div>
           </div>
-          <div>
-            <label class="block text-slate-400 mb-1">חדרים (ישן ≤1980)</label>
-            <select id="me-old-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-amber-300 font-bold">
-              <option value="all">הכל</option>
-              <option value="2">2 חד׳</option>
-              <option value="3" selected>3 חד׳</option>
-              <option value="3.5">3.5 חד׳</option>
-              <option value="4">4 חד׳</option>
-              <option value="5+">5+ חד׳</option>
-            </select>
-          </div>
-          <div>
-            <label class="block text-slate-400 mb-1">חדרים (חדש 2015+)</label>
-            <select id="me-new-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300 font-bold">
-              <option value="all">הכל</option>
-              <option value="3">3 חד׳</option>
-              <option value="3.5">3.5 חד׳</option>
-              <option value="4" selected>4 חד׳</option>
-              <option value="4.5">4.5 חד׳</option>
-              <option value="5+">5+ חד׳</option>
-            </select>
+
+          <!-- Standard-21 (תקן 21) Realistic PB Assumptions Bar -->
+          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-blue-500/25 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-blue-300" title="המחיר למ״ר בדירות חדשות ברשות המסים כבר מגלם מרפסת שמש, חניה ומחסן (שאינם נספרים בשטח הפנימי)">📐 תוספת שטח בפ&quot;ב (תקן 21):</span>
+              <input id="me-pb-extra-sqm" type="number" min="0" max="50" step="1" value="12"
+                class="w-16 bg-slate-950 border border-blue-500/40 rounded-md px-2 py-1 text-center font-bold text-white" />
+              <span class="text-slate-400">מ&quot;ר</span>
+              <div class="inline-flex items-center gap-1">
+                <button id="me-btn-sqm-12" type="button" onclick="MarketUI.setExtraSqm(12)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-600 text-white border border-blue-400">+12</button>
+                <button id="me-btn-sqm-20" type="button" onclick="MarketUI.setExtraSqm(20)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700">+20</button>
+                <button id="me-btn-sqm-25" type="button" onclick="MarketUI.setExtraSqm(25)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700">+25</button>
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-3">
+              <label class="flex items-center gap-1.5 text-slate-300" title="הנחת מימון מוערכת על עסקאות קבלן 20/80 (חל רק על חלק עסקאות על-הנייר)">
+                <span>הנחת קבלן 20/80:</span>
+                <input id="me-pb-offplan-discount" type="number" min="0" max="15" step="0.5" value="0"
+                  class="w-14 bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 text-center font-bold text-slate-200" />
+                <span>%</span>
+              </label>
+              <label class="flex items-center gap-1.5 text-slate-300">
+                <span>יעד הזרקה:</span>
+                <select id="me-pb-inject-percentile" class="bg-slate-950 border border-slate-700 rounded-md px-2 py-0.5 text-blue-300 font-bold">
+                  <option value="p50" selected>P50 (חציון ריאלי)</option>
+                  <option value="p25">P25 (שמרני — פ&quot;ב מאושר)</option>
+                </select>
+              </label>
+            </div>
           </div>
         </div>
 
@@ -688,12 +720,12 @@
               <div id="me-pb-old-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
             </div>
             <div class="bg-slate-900/80 p-3 rounded-xl border border-emerald-500/30">
-              <div class="text-[11px] text-slate-400">מחיר חציוני — דירה חדשה</div>
+              <div class="text-[11px] text-slate-400">שווי דירת תמורה משוער (תקן 21)</div>
               <div id="me-pb-new-price" class="text-xl font-black text-emerald-300 mt-0.5">—</div>
               <div id="me-pb-new-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
             </div>
             <div class="bg-slate-900/80 p-3 rounded-xl border border-blue-500/40">
-              <div class="text-[11px] text-slate-400">קפיצת שווי אמפירית (פ&quot;ב)</div>
+              <div class="text-[11px] text-slate-400">קפיצת פ&quot;ב ריאלית (P50 · Same-Year)</div>
               <div id="me-pb-uplift" class="text-xl font-black text-blue-400 mt-0.5">—</div>
               <div id="me-pb-uplift-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
             </div>
@@ -706,10 +738,14 @@
                 הזרק גם עליית ערך שנתית
               </label>
               <button id="me-btn-inject" type="button" onclick="MarketUI.injectCurrentResults()" class="w-full py-1.5 px-3 rounded-lg bg-gradient-to-l from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-xs transition shadow-lg">
-                ⚡ הזרק לסימולטור
+                ⚡ הזרק לסימולטור (תקן 21)
               </button>
             </div>
           </div>
+
+          <!-- P25 / P50 / P75 Distribution + Underwriting Guardrails -->
+          <div id="me-pb-percentiles" class="hidden flex flex-wrap items-center gap-2 text-[11px]"></div>
+          <div id="me-pb-warnings" class="hidden flex flex-wrap items-center gap-1.5 text-[11px]"></div>
 
           <!-- Old / Mid / New / Off-Plan Comparison Table -->
           <div class="overflow-x-auto bg-slate-900/50 rounded-xl border border-slate-800 p-2">
