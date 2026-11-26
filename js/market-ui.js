@@ -177,21 +177,32 @@
     }
   }
 
+  function clearNeighbourhood() {
+    const inp = getEl('me-neighbourhood');
+    if (inp) {
+      inp.value = '';
+      inp.focus();
+    }
+  }
+
   async function loadAreasForCity(cityName) {
-    const sel = getEl('me-neighbourhood');
-    if (!sel || !globalRoot.OverAPI) return;
+    const inp = getEl('me-neighbourhood');
+    const dl = getEl('me-neighbourhoods-datalist');
+    if (!inp || !globalRoot.OverAPI) return;
     const city = String(cityName || '').trim();
     if (!city) return;
 
+    const isInitialLoad = uiState.lastCityLoadedAreas === '';
     uiState.lastCityLoadedAreas = city;
-    sel.innerHTML = '<option value="">טוען שכונות...</option>';
-    sel.disabled = true;
+    inp.placeholder = 'טוען שכונות...';
+    inp.disabled = true;
+    if (dl) dl.innerHTML = '';
 
     const res = await globalRoot.OverAPI.getAreas(city);
-    sel.disabled = false;
+    inp.disabled = false;
 
     if (!res.ok) {
-      sel.innerHTML = '<option value="">כל העיר (לא ניתן לטעון שכונות)</option>';
+      inp.placeholder = 'כל העיר (לא ניתן לטעון שכונות)';
       showOfflineFallback(res.error);
       return;
     }
@@ -200,20 +211,25 @@
       .slice()
       .sort((a, b) => (b.parcels || 0) - (a.parcels || 0));
 
-    sel.innerHTML = '<option value="">כל העיר (ללא סינון שכונה)</option>';
+    inp.placeholder = 'כל העיר (' + neighbourhoods.length + ' שכונות — הקלד או בחר)';
     let hasHillel = false;
-    for (let i = 0; i < neighbourhoods.length; i++) {
-      const n = neighbourhoods[i];
-      if (!n || !n.name) continue;
-      if (n.name === 'הלל') hasHillel = true;
-      const opt = document.createElement('option');
-      opt.value = n.name;
-      opt.textContent = n.name + (n.parcels ? ' (' + n.parcels + ' חלקות)' : '');
-      sel.appendChild(opt);
+    if (dl) {
+      dl.innerHTML = '';
+      for (let i = 0; i < neighbourhoods.length; i++) {
+        const n = neighbourhoods[i];
+        if (!n || !n.name) continue;
+        if (n.name === 'הלל') hasHillel = true;
+        const opt = document.createElement('option');
+        opt.value = n.name;
+        if (n.parcels) opt.textContent = n.parcels + ' חלקות';
+        dl.appendChild(opt);
+      }
     }
 
-    if (city === 'רמת גן' && hasHillel) {
-      sel.value = 'הלל';
+    if (isInitialLoad && city === 'רמת גן' && hasHillel && !inp.value) {
+      inp.value = 'הלל';
+    } else if (!isInitialLoad) {
+      inp.value = '';
     }
   }
 
@@ -1016,6 +1032,7 @@
     setSourceMode,
     setExtraSqm,
     selectPercentile,
+    clearNeighbourhood,
     openInspector,
     loadAreasForCity,
     runLiveAnalysis,
