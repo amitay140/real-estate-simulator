@@ -884,6 +884,14 @@
     assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
+  test('Premium UI Guard: Zero emojis in simulator HTML and js/market-ui.js', () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
+    const htmlEmojis = html.match(emojiRe) || [];
+    const uiEmojis = marketUiSrc.match(emojiRe) || [];
+    assert(htmlEmojis.length === 0, 'Found emojis in HTML: ' + [...new Set(htmlEmojis)].join(' '));
+    assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

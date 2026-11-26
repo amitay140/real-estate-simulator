@@ -3,112 +3,136 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>סימולטור השקעות: נדל"ן ממונף מול שוק ההון (v2)</title>
+  <title>RE / EQUITY — סימולטור נדל"ן ממונף מול שוק ההון</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
-  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
   <style>
+    * { box-sizing: border-box; }
     body {
-      font-family: 'Heebo', sans-serif;
-      background-color: #0b1120;
-      color: #f8fafc;
+      font-family: 'Heebo', system-ui, -apple-system, sans-serif;
+      background-color: #0d0e12;
+      color: #e2e8f0;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .terminal-card {
+      background: #13151c;
+      border: 1px solid #22252f;
     }
     input[type="range"] {
-      accent-color: #3b82f6;
+      -webkit-appearance: none;
+      appearance: none;
+      background: #232632;
+      height: 4px;
+      border-radius: 999px;
+      outline: none;
     }
-    .glass-card {
-      background: rgba(30, 41, 59, 0.85);
-      backdrop-filter: blur(12px);
-      border: 1px solid rgba(148, 163, 184, 0.16);
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 13px;
+      height: 13px;
+      border-radius: 50%;
+      background: #ffffff;
+      border: 2px solid #6366f1;
+      cursor: pointer;
     }
     .heatmap-cell {
-      transition: all 0.15s ease-in-out;
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
       cursor: pointer;
     }
     .heatmap-cell:hover {
-      transform: scale(1.04);
-      box-shadow: 0 0 0 2px #60a5fa;
+      transform: scale(1.03);
+      box-shadow: 0 0 0 1.5px #818cf8;
       z-index: 10;
     }
     .heatmap-active {
-      box-shadow: 0 0 0 3px #facc15 !important;
-      font-weight: 800;
+      box-shadow: 0 0 0 2px #818cf8 !important;
+      font-weight: 700;
     }
-    .collapse-transition {
-      transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-    }
-    ::-webkit-scrollbar {
-      width: 8px;
-      height: 8px;
-    }
-    ::-webkit-scrollbar-track {
-      background: #0b1120;
-    }
-    ::-webkit-scrollbar-thumb {
-      background: #334155;
-      border-radius: 4px;
-    }
+    ::-webkit-scrollbar { width: 7px; height: 7px; }
+    ::-webkit-scrollbar-track { background: #0d0e12; }
+    ::-webkit-scrollbar-thumb { background: #262a36; border-radius: 4px; }
   </style>
 </head>
-<body class="min-h-screen pb-16">
+<body class="min-h-screen pb-16 antialiased">
 
-  <!-- Sticky Header -->
-  <header class="border-b border-slate-800 bg-slate-900/95 sticky top-0 z-40 backdrop-blur">
-    <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-      <div class="flex items-center gap-3">
-        <div class="w-10 h-10 rounded-xl bg-gradient-to-br from-blue-500 to-emerald-400 flex items-center justify-center text-slate-950 font-black text-xl shadow-lg">
-          ₪
+  <!-- ===================================================================== -->
+  <!-- COMMAND HEADER (2-Workspace Navigation + Clean Presets Dropdown)      -->
+  <!-- ===================================================================== -->
+  <header class="border-b border-[#22252f] bg-[#111319]/95 sticky top-0 z-40 backdrop-blur">
+    <div class="max-w-7xl mx-auto px-4 md:px-6 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex flex-wrap items-center gap-5">
+        <!-- Brand Mark -->
+        <div class="flex items-center gap-2.5">
+          <div class="w-7 h-7 rounded-md bg-indigo-500/15 border border-indigo-400/35 text-indigo-300 text-xs font-bold flex items-center justify-center">₪</div>
+          <div class="leading-tight">
+            <div class="text-xs font-bold text-white tracking-wide">RE / EQUITY</div>
+            <div class="text-[10px] text-slate-500">סימולטור נדל"ן מול שוק ההון</div>
+          </div>
         </div>
-        <div>
-          <h1 class="text-lg md:text-xl font-bold text-white leading-tight">סימולטור נדל"ן ממונף מול שוק ההון</h1>
-          <p class="text-xs text-slate-400">בחר תרחיש ממפת החום או כוונן את הפרמטרים בזמן אמת</p>
-        </div>
+
+        <!-- Primary 2-Workspace Switcher -->
+        <nav class="inline-flex bg-[#0a0b0f] p-0.5 rounded-lg border border-[#22252f] text-xs" aria-label="סביבות עבודה">
+          <button id="ws-tab-simulator" type="button" onclick="switchWorkspace('simulator')" class="px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition">
+            1. סימולטור השקעה
+          </button>
+          <button id="ws-tab-market" type="button" onclick="switchWorkspace('market')" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">
+            2. מחקר שוק ו-GIS
+          </button>
+        </nav>
       </div>
 
-      <!-- Preset / Test Cases Bar -->
-      <div class="flex flex-wrap items-center gap-1.5">
-        <span class="text-xs text-slate-400 ml-1">תרחישים מובנים:</span>
-        <button onclick="loadPreset('sheet')" class="text-xs px-2.5 py-1.5 rounded-lg bg-blue-600/20 text-blue-300 border border-blue-500/30 hover:bg-blue-600/40 transition font-medium">
-          📊 נתוני הגיליון (2.4M)
-        </button>
-        <button onclick="loadPreset('test1')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
-          טסט 1: אפס חיכוך
-        </button>
-        <button onclick="loadPreset('test2')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
-          טסט 2: מינוף + אבא 0%
-        </button>
-        <button onclick="loadPreset('test3')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
-          טסט 3: קבלן 10/90
-        </button>
-        <button onclick="loadPreset('test4')" class="text-xs px-2.5 py-1.5 rounded-lg bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700 transition">
-          טסט 4: מינוף שלילי (6%)
-        </button>
-        <label class="text-[11px] text-blue-300 flex items-center gap-1.5 cursor-pointer bg-blue-950/60 px-2.5 py-1.5 rounded-lg border border-blue-500/30 mr-1" title="הצג מפת תרחישים שקופה למחצה בזמן גרירת פרמטרים">
-          <input id="chk-floating-hud" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-blue-500" />
-          👁️ מפה צפה בגרירה
-        </label>
-        <button onclick="resetSavedState()" class="text-xs px-2.5 py-1.5 rounded-lg bg-rose-950/50 text-rose-300 border border-rose-500/30 hover:bg-rose-900/60 transition" title="אפס את כל הנתונים השמורים לברירת המחדל">
-          ↺ איפוס
-        </button>
+      <!-- Compact Utilities: Active Deal Pill + Presets Dropdown -->
+      <div class="flex items-center gap-2 text-xs">
+        <span id="hdr-active-summary" class="hidden sm:inline-block px-2.5 py-1 rounded-md bg-[#181b24] border border-[#272b38] text-slate-300 tnum text-[11px]">
+          ₪2,400,000 · פ"ב +30%
+        </span>
+
+        <div class="relative">
+          <button id="btn-presets-menu" type="button" onclick="togglePresetsMenu()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium flex items-center gap-1.5 transition">
+            <span>תרחישים</span>
+            <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+          </button>
+
+          <div id="presets-menu" class="hidden absolute left-0 mt-1.5 w-56 rounded-xl bg-[#13151c] border border-[#272b38] shadow-2xl p-1.5 z-50 space-y-0.5 text-xs">
+            <div class="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold">תרחישים מובנים</div>
+            <button type="button" onclick="loadPreset('sheet'); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] text-slate-200 transition">נתוני ברירת מחדל (2.4M)</button>
+            <button type="button" onclick="loadPreset('test1'); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] text-slate-300 transition">בדיקה 1: אפס חיכוך</button>
+            <button type="button" onclick="loadPreset('test2'); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] text-slate-300 transition">בדיקה 2: מינוף + הלוואה 0%</button>
+            <button type="button" onclick="loadPreset('test3'); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] text-slate-300 transition">בדיקה 3: קבלן 10/90</button>
+            <button type="button" onclick="loadPreset('test4'); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-white/[0.06] text-slate-300 transition">בדיקה 4: מינוף שלילי (6%)</button>
+            <div class="border-t border-[#22252f] my-1 pt-1 space-y-1">
+              <label class="px-2.5 py-1.5 rounded-lg hover:bg-white/[0.04] text-slate-300 flex items-center justify-between cursor-pointer">
+                <span>מפה צפה בגרירה</span>
+                <input id="chk-floating-hud" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+              </label>
+              <button type="button" onclick="resetSavedState(); togglePresetsMenu(false)" class="w-full text-right px-2.5 py-1.5 rounded-lg hover:bg-rose-500/10 text-rose-400 font-medium transition">
+                איפוס לברירת מחדל
+              </button>
+            </div>
+          </div>
+        </div>
       </div>
     </div>
   </header>
 
+  <!-- Subtle Injection Toast -->
+  <div id="sim-toast" class="hidden fixed bottom-5 left-5 z-50 px-4 py-2.5 rounded-lg bg-[#181b24] border border-emerald-500/40 text-emerald-300 text-xs font-medium shadow-2xl"></div>
+
   <!-- Floating Translucent Heatmap HUD Overlay (appears while dragging parameters) -->
-  <div id="floating-heatmap-hud" class="fixed inset-x-3 md:inset-x-8 bottom-3 top-[210px] z-40 pointer-events-none opacity-0 translate-y-2 transition-all duration-200 hidden">
-    <div class="h-full w-full rounded-2xl bg-slate-950/75 backdrop-blur-md border-2 border-blue-400/50 shadow-[0_0_50px_rgba(30,64,175,0.5)] p-3 md:p-5 flex flex-col justify-between overflow-hidden">
-      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
+  <div id="floating-heatmap-hud" class="fixed inset-x-4 md:inset-x-8 bottom-4 top-[195px] z-40 pointer-events-none opacity-0 translate-y-2 transition-all duration-200 hidden">
+    <div class="h-full w-full rounded-xl bg-[#0d0e12]/90 backdrop-blur-md border border-indigo-500/40 shadow-2xl p-4 flex flex-col justify-between overflow-hidden">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2">
         <div class="flex items-center gap-2">
-          <span class="text-base">🔥</span>
-          <span class="text-xs md:text-sm font-extrabold text-white">תצוגה חיה בזמן כוונון — מפת תרחישים (Heatmap)</span>
-          <span id="hud-active-pill" class="text-[11px] px-2.5 py-0.5 rounded-full bg-amber-500/25 text-amber-300 border border-amber-400/50 font-bold"></span>
+          <span class="w-1.5 h-1.5 rounded-full bg-indigo-400"></span>
+          <span class="text-xs font-semibold text-white">תצוגה חיה בזמן כוונון — מפת רגישות</span>
+          <span id="hud-active-pill" class="text-[11px] px-2 py-0.5 rounded bg-[#181b24] text-slate-300 border border-[#272b38] tnum"></span>
         </div>
-        <span class="text-[11px] text-blue-300 font-medium bg-blue-950/80 px-2.5 py-0.5 rounded-full border border-blue-500/30">
-          שחרר את העכבר לסגירת התצוגה הצפה
-        </span>
+        <span class="text-[11px] text-slate-400">שחרר את העכבר לסגירה</span>
       </div>
       <div class="overflow-auto my-auto py-1">
-        <table class="w-full text-center border-collapse text-xs">
+        <table class="w-full text-center border-separate border-spacing-1 text-xs">
           <thead id="hud-heatmap-head"></thead>
           <tbody id="hud-heatmap-body"></tbody>
         </table>
@@ -116,150 +140,136 @@
     </div>
   </div>
 
-  <main class="max-w-7xl mx-auto px-4 mt-3 space-y-4">
+  <!-- ===================================================================== -->
+  <!-- WORKSPACE 1: INVESTMENT SIMULATOR                                     -->
+  <!-- ===================================================================== -->
+  <main id="workspace-simulator" class="max-w-7xl mx-auto px-4 md:px-6 mt-4 space-y-4">
 
-    <!-- ===================================================================== -->
-    <!-- SECTION 1: ULTRA-COMPACT 2-ROW STICKY PARAMETER STRIP                 -->
-    <!-- ===================================================================== -->
-    <section id="params-strip" class="glass-card rounded-2xl p-3 md:px-4 md:py-2.5 shadow-xl sticky top-[61px] z-30 space-y-2 border border-slate-700/70">
+    <!-- Compact Monochrome Parameter Ribbon -->
+    <section id="params-strip" class="terminal-card rounded-xl p-3 md:px-4 md:py-3 sticky top-[53px] z-30 space-y-2.5 shadow-xl">
+      <div class="grid grid-cols-2 md:grid-cols-6 lg:grid-cols-12 gap-x-3 gap-y-2 items-center">
 
-      <!-- 12-Column Dense 2-Row Grid -->
-      <div class="grid grid-cols-2 md:grid-cols-6 lg:grid-cols-12 gap-x-3.5 gap-y-2 items-center">
-
-        <!-- ROW 1: Mode + Property Price (wide, 5 cols) | Monthly Rent (3 cols) | Mortgage Rate (2 cols) | Equity % (2 cols) -->
-
-        <!-- 1. Mode Switch + Property Price (Wide Scroll: 5 cols) -->
-        <div class="col-span-2 md:col-span-6 lg:col-span-5 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex flex-wrap justify-between items-center gap-1.5 mb-0.5">
-            <div class="flex items-center gap-1.5">
-              <div class="inline-flex rounded-lg bg-slate-950 p-0.5 border border-slate-800">
-                <button id="btn-mode-yad2" onclick="setMode('yad2')" class="px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-blue-600 text-white shadow">
-                  יד 2
-                </button>
-                <button id="btn-mode-kablan" onclick="setMode('kablan')" class="px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-400 hover:text-white">
-                  קבלן
-                </button>
+        <!-- 1. Mode Switch + Property Price (5 cols) -->
+        <div class="col-span-2 md:col-span-6 lg:col-span-5 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex flex-wrap justify-between items-center gap-1.5 mb-1">
+            <div class="flex items-center gap-2">
+              <div class="inline-flex rounded-md bg-[#13151c] p-0.5 border border-[#22252f]">
+                <button id="btn-mode-yad2" type="button" onclick="setMode('yad2')" class="px-2 py-0.5 rounded text-[11px] font-semibold transition bg-[#232735] text-white">יד 2</button>
+                <button id="btn-mode-kablan" type="button" onclick="setMode('kablan')" class="px-2 py-0.5 rounded text-[11px] font-medium transition text-slate-400 hover:text-white">קבלן</button>
               </div>
-              <label class="text-slate-200 font-bold text-xs">שווי הנכס</label>
+              <label class="text-slate-400 font-medium text-[11px]">שווי נכס</label>
             </div>
             <div class="flex items-center gap-1">
               <input id="num-property-price" type="number" step="50000" value="2400000" oninput="syncFromNumber('propertyPrice', this.value)"
-                class="w-24 bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 text-left font-bold text-blue-400 text-xs" />
-              <span class="text-[11px] text-slate-400">₪</span>
+                class="w-24 bg-[#13151c] border border-[#262a36] rounded px-1.5 py-0.5 text-left font-semibold text-white text-xs tnum" />
+              <span class="text-[11px] text-slate-500">₪</span>
             </div>
           </div>
-          <input id="inp-property-price" type="range" min="1000000" max="6000000" step="50000" value="2400000" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-property-price" type="range" min="1000000" max="6000000" step="50000" value="2400000" oninput="onInputChange()" class="w-full block" />
         </div>
 
         <!-- 2. Monthly Rent (3 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-3 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center gap-1 mb-0.5">
-            <div class="flex items-center gap-1">
-              <label class="text-slate-200 font-semibold text-xs">שכירות</label>
-              <span id="lbl-rent-yield" class="text-[10px] px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">
-                3.25%
-              </span>
+        <div class="col-span-1 md:col-span-2 lg:col-span-3 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center gap-1 mb-1">
+            <div class="flex items-center gap-1.5">
+              <label class="text-slate-400 font-medium text-[11px]">שכירות</label>
+              <span id="lbl-rent-yield" class="text-[10px] px-1.5 py-0 rounded bg-[#181b24] text-slate-300 border border-[#272b38] tnum">3.25%</span>
             </div>
             <div class="flex items-center gap-0.5">
               <input id="num-monthly-rent" type="number" step="100" value="6500" oninput="syncFromNumber('monthlyRent', this.value)"
-                class="w-16 bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 text-left font-bold text-emerald-400 text-xs" />
-              <span class="text-[10px] text-slate-400">₪</span>
+                class="w-16 bg-[#13151c] border border-[#262a36] rounded px-1.5 py-0.5 text-left font-semibold text-white text-xs tnum" />
+              <span class="text-[10px] text-slate-500">₪</span>
             </div>
           </div>
-          <input id="inp-monthly-rent" type="range" min="0" max="20000" step="100" value="6500" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-monthly-rent" type="range" min="0" max="20000" step="100" value="6500" oninput="onInputChange()" class="w-full block" />
         </div>
 
         <!-- 3. Mortgage Rate (2 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center text-xs mb-0.5">
-            <label class="text-slate-200 font-semibold">ריבית משכנתא</label>
-            <span id="lbl-mortgage-rate" class="font-bold text-amber-400">3.75%</span>
+        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center text-[11px] mb-1">
+            <label class="text-slate-400 font-medium">ריבית משכנתא</label>
+            <span id="lbl-mortgage-rate" class="font-semibold text-white tnum">3.75%</span>
           </div>
-          <input id="inp-mortgage-rate" type="range" min="1.5" max="8.0" step="0.05" value="3.75" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-mortgage-rate" type="range" min="1.5" max="8.0" step="0.05" value="3.75" oninput="onInputChange()" class="w-full block" />
         </div>
 
         <!-- 4. Equity % (2 cols) -->
-        <div class="col-span-2 md:col-span-2 lg:col-span-2 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center text-xs mb-0.5">
-            <label class="text-slate-200 font-semibold" title="מינימום 25% הון עצמי (עד 75% משכנתא)">% הון עצמי</label>
-            <div class="flex items-center gap-1">
-              <span id="lbl-equity-pct" class="font-bold text-purple-400">25%</span>
-              <span class="text-[10px] text-slate-400">(<span id="lbl-equity-auto" class="text-purple-300 font-semibold">₪600K</span>)</span>
+        <div class="col-span-2 md:col-span-2 lg:col-span-2 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center text-[11px] mb-1">
+            <label class="text-slate-400 font-medium" title="מינימום 25% הון עצמי (עד 75% משכנתא)">הון עצמי</label>
+            <div class="flex items-center gap-1 tnum">
+              <span id="lbl-equity-pct" class="font-semibold text-white">25%</span>
+              <span class="text-[10px] text-slate-500">(<span id="lbl-equity-auto" class="text-slate-300">₪600K</span>)</span>
               <span id="lbl-mortgage-auto" class="hidden">₪1,800,000</span>
             </div>
           </div>
-          <input id="inp-equity-pct" type="range" min="25" max="100" step="5" value="25" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-equity-pct" type="range" min="25" max="100" step="5" value="25" oninput="onInputChange()" class="w-full block" />
         </div>
 
-        <!-- ROW 2: Appreciation (2 cols) | Stock Return (2 cols) | PB Year + Uplift OR Kablan Key + Plan (4 cols) | Horizon (2 cols) | Drawers (2 cols) -->
-
+        <!-- ROW 2 -->
         <!-- 5. Property Appreciation (2 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center text-xs mb-0.5">
-            <label class="text-slate-300 font-semibold">עליית ערך</label>
-            <span id="lbl-appreciation" class="font-bold text-blue-400">2.0%</span>
+        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center text-[11px] mb-1">
+            <label class="text-slate-400 font-medium">עליית ערך</label>
+            <span id="lbl-appreciation" class="font-semibold text-white tnum">2.00%</span>
           </div>
-          <input id="inp-appreciation" type="range" min="-2.0" max="10.0" step="0.25" value="2.0" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-appreciation" type="range" min="-2.0" max="10.0" step="0.25" value="2.0" oninput="onInputChange()" class="w-full block" />
         </div>
 
         <!-- 6. Stock Return (2 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center text-xs mb-0.5">
-            <label class="text-slate-300 font-semibold">תשואת שוק</label>
-            <span id="lbl-stock-return" class="font-bold text-emerald-400">10.0%</span>
+        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center text-[11px] mb-1">
+            <label class="text-slate-400 font-medium">שוק ההון</label>
+            <span id="lbl-stock-return" class="font-semibold text-emerald-400 tnum">10.00%</span>
           </div>
-          <input id="inp-stock-return" type="range" min="2.0" max="15.0" step="0.25" value="10.0" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-stock-return" type="range" min="2.0" max="15.0" step="0.25" value="10.0" oninput="onInputChange()" class="w-full block" />
         </div>
 
-        <!-- 7. Combined Mode Cell: Yad2 (PB Year + No PB + Uplift %) OR Kablan (Key Years + Plan + Idle) (4 cols) -->
-        <div class="col-span-2 md:col-span-4 lg:col-span-4 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <!-- Yad 2 Inline Controls (PB Year + Uplift % in the same compact cell!) -->
+        <!-- 7. Combined Mode Cell: Yad2 PB OR Kablan (4 cols) -->
+        <div class="col-span-2 md:col-span-4 lg:col-span-4 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
           <div id="param-yad2-cell" class="grid grid-cols-12 gap-2 items-center">
             <div class="col-span-7">
-              <div class="flex justify-between items-center text-xs mb-0.5">
-                <label class="text-slate-200 font-semibold">פינוי-בינוי</label>
+              <div class="flex justify-between items-center text-[11px] mb-1">
+                <label class="text-slate-400 font-medium">פינוי-בינוי</label>
                 <div class="flex items-center gap-1.5">
                   <label class="text-[10px] text-slate-400 flex items-center gap-0.5 cursor-pointer">
-                    <input id="chk-no-pb" type="checkbox" onchange="onInputChange()" class="rounded bg-slate-800 border-slate-600 text-blue-500" />
+                    <input id="chk-no-pb" type="checkbox" onchange="onInputChange()" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
                     ללא
                   </label>
-                  <span id="lbl-pb-year" class="font-bold text-emerald-400">שנה 5</span>
+                  <span id="lbl-pb-year" class="font-semibold text-indigo-300 tnum">שנה 5</span>
                 </div>
               </div>
-              <input id="inp-pb-year" type="range" min="1" max="20" step="1" value="5" oninput="onInputChange()" class="w-full h-1.5 block" />
+              <input id="inp-pb-year" type="range" min="1" max="20" step="1" value="5" oninput="onInputChange()" class="w-full block" />
             </div>
-            <div id="panel-yad2" class="col-span-5 border-r border-slate-800 pr-2 flex flex-col justify-center">
-              <span class="text-[10px] text-slate-400 leading-tight mb-0.5">קפיצת שווי בפ"ב</span>
-              <div class="flex items-center gap-0.5">
+            <div id="panel-yad2" class="col-span-5 border-r border-[#22252f] pr-2.5 flex flex-col justify-center">
+              <span class="text-[10px] text-slate-500 leading-tight mb-0.5">קפיצת פ"ב</span>
+              <div class="flex items-center gap-1">
                 <input id="adv-pb-uplift" type="number" step="5" value="30" oninput="onInputChange()"
-                  class="w-14 bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 text-center font-bold text-emerald-300 text-xs" />
-                <span class="text-xs text-slate-400">%</span>
+                  class="w-14 bg-[#13151c] border border-[#262a36] rounded px-1.5 py-0.5 text-center font-semibold text-indigo-300 text-xs tnum" />
+                <span class="text-[11px] text-slate-500">%</span>
               </div>
             </div>
           </div>
 
-          <!-- Kablan Inline Controls -->
           <div id="param-kablan-cell" class="hidden grid grid-cols-12 gap-2 items-center">
             <div class="col-span-5">
-              <div class="flex justify-between items-center text-xs mb-0.5">
-                <label class="text-slate-200 font-semibold">מפתח</label>
-                <span id="lbl-key-years" class="font-bold text-purple-400">2 שנים</span>
+              <div class="flex justify-between items-center text-[11px] mb-1">
+                <label class="text-slate-400 font-medium">מפתח</label>
+                <span id="lbl-key-years" class="font-semibold text-indigo-300 tnum">2 שנים</span>
               </div>
-              <input id="inp-key-years" type="range" min="1" max="6" step="1" value="2" oninput="onInputChange()" class="w-full h-1.5 block" />
+              <input id="inp-key-years" type="range" min="1" max="6" step="1" value="2" oninput="onInputChange()" class="w-full block" />
             </div>
-            <div id="panel-kablan" class="col-span-7 border-r border-slate-800 pr-2 flex flex-col justify-center">
-              <div class="flex items-center justify-between gap-1 mb-0.5">
-                <div class="grid grid-cols-4 gap-0.5 flex-1">
-                  <button onclick="setPaymentPlan(0.10)" id="btn-plan-10" class="py-0.5 rounded text-[10px] font-bold border border-purple-500 bg-purple-600/30 text-white">10/90</button>
-                  <button onclick="setPaymentPlan(0.15)" id="btn-plan-15" class="py-0.5 rounded text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300">15/85</button>
-                  <button onclick="setPaymentPlan(0.20)" id="btn-plan-20" class="py-0.5 rounded text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300">20/80</button>
-                  <button onclick="setPaymentPlan(0.50)" id="btn-plan-50" class="py-0.5 rounded text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300">50/50</button>
-                </div>
+            <div id="panel-kablan" class="col-span-7 border-r border-[#22252f] pr-2 flex flex-col justify-center">
+              <div class="grid grid-cols-4 gap-0.5 mb-1">
+                <button type="button" onclick="setPaymentPlan(0.10)" id="btn-plan-10" class="py-0.5 rounded text-[10px] font-semibold border border-indigo-500/60 bg-indigo-500/20 text-indigo-200 tnum">10/90</button>
+                <button type="button" onclick="setPaymentPlan(0.15)" id="btn-plan-15" class="py-0.5 rounded text-[10px] font-medium border border-[#262a36] bg-[#0a0b0f] text-slate-400 tnum">15/85</button>
+                <button type="button" onclick="setPaymentPlan(0.20)" id="btn-plan-20" class="py-0.5 rounded text-[10px] font-medium border border-[#262a36] bg-[#0a0b0f] text-slate-400 tnum">20/80</button>
+                <button type="button" onclick="setPaymentPlan(0.50)" id="btn-plan-50" class="py-0.5 rounded text-[10px] font-medium border border-[#262a36] bg-[#0a0b0f] text-slate-400 tnum">50/50</button>
               </div>
-              <div class="flex items-center justify-between text-[10px] text-purple-200">
-                <span>פנוי: <strong id="lbl-kablan-idle" class="text-emerald-300">₪240K</strong> <span id="lbl-kablan-upfront" class="hidden"></span></span>
+              <div class="flex items-center justify-between text-[10px] text-slate-400 tnum">
+                <span>פנוי: <strong id="lbl-kablan-idle" class="text-slate-200">₪240K</strong> <span id="lbl-kablan-upfront" class="hidden"></span></span>
                 <span class="flex items-center gap-0.5">כספית:
-                  <input id="adv-idle-yield" type="number" step="0.25" value="2.75" oninput="onInputChange()" class="w-11 bg-slate-950 border border-purple-500/40 rounded px-1 py-0 text-center font-bold text-emerald-300 text-[10px]" />%
+                  <input id="adv-idle-yield" type="number" step="0.25" value="2.75" oninput="onInputChange()" class="w-11 bg-[#13151c] border border-[#262a36] rounded px-1 py-0 text-center font-semibold text-white text-[10px] tnum" />%
                 </span>
               </div>
             </div>
@@ -267,163 +277,162 @@
         </div>
 
         <!-- 8. Horizon (2 cols) -->
-        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-slate-900/70 px-2.5 py-1.5 rounded-xl border border-slate-800/90">
-          <div class="flex justify-between items-center text-xs mb-0.5">
-            <label class="text-slate-200 font-semibold">אופק השוואה</label>
-            <span id="lbl-horizon" class="font-bold text-blue-400">10 שנים</span>
+        <div class="col-span-1 md:col-span-2 lg:col-span-2 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex justify-between items-center text-[11px] mb-1">
+            <label class="text-slate-400 font-medium">אופק השוואה</label>
+            <span id="lbl-horizon" class="font-semibold text-white tnum">10 שנים</span>
           </div>
-          <input id="inp-horizon" type="range" min="2" max="25" step="1" value="10" oninput="onInputChange()" class="w-full h-1.5 block" />
+          <input id="inp-horizon" type="range" min="2" max="25" step="1" value="10" oninput="onInputChange()" class="w-full block" />
         </div>
 
-        <!-- 9. Quick Triggers: Capital Sources & Advanced Settings (2 cols) -->
+        <!-- 9. Drawer Triggers: Capital Sources & Advanced/Taxes (2 cols) -->
         <div class="col-span-2 md:col-span-2 lg:col-span-2 flex flex-col gap-1">
-          <button id="btn-drawer-capital" type="button" onclick="toggleDrawer('capital-sources-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-emerald-500/40 text-[11px] flex items-center justify-between transition shadow-sm" title="לחץ לפתיחת/סגירת פירוט מקורות הון עצמי והלוואות">
-            <span class="flex items-center gap-1 font-bold text-slate-200 truncate">
-              <span>💰 הון:</span>
-              <span id="lbl-equity-required-summary" class="text-emerald-400">₪600,000</span>
+          <button id="btn-drawer-capital" type="button" onclick="toggleDrawer('capital-sources-panel')" class="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0b0f] hover:bg-[#181b24] border border-[#262a36] text-[11px] flex items-center justify-between transition">
+            <span class="flex items-center gap-1 font-medium text-slate-300 truncate tnum">
+              <span>הון:</span>
+              <span id="lbl-equity-required-summary" class="text-white font-semibold">₪600,000</span>
             </span>
-            <span class="flex items-center gap-1">
-              <span id="lbl-equity-status-pill" class="text-[10px] px-1.5 py-0 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold">✓ מלא</span>
-              <span id="icn-drawer-capital" class="text-[10px] text-slate-400">▼</span>
+            <span class="flex items-center gap-1.5">
+              <span id="lbl-equity-status-pill" class="text-[10px] px-1.5 py-0 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-medium">מלא</span>
+              <span id="icn-drawer-capital" class="text-[11px] text-slate-500">+</span>
             </span>
             <span id="lbl-equity-entered-summary" class="hidden">₪600,000</span>
           </button>
-          <button id="btn-drawer-advanced" type="button" onclick="toggleDrawer('advanced-settings-panel')" class="w-full px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 border border-slate-700/80 text-[11px] flex items-center justify-between text-slate-300 hover:text-white transition font-semibold" title="לחץ לפתיחת/סגירת הגדרות מתקדמות">
-            <span>⚙️ הגדרות מתקדמות</span>
-            <span id="icn-drawer-advanced" class="text-[10px] text-slate-400">▼</span>
+          <button id="btn-drawer-advanced" type="button" onclick="toggleDrawer('advanced-settings-panel')" class="w-full px-2.5 py-1.5 rounded-lg bg-[#0a0b0f] hover:bg-[#181b24] border border-[#262a36] text-[11px] flex items-center justify-between text-slate-300 hover:text-white transition font-medium">
+            <span>מיסוי, DCA ומתקדם</span>
+            <span id="icn-drawer-advanced" class="text-[11px] text-slate-500">+</span>
           </button>
         </div>
-
       </div>
 
-      <!-- Expandable Drawer A: Capital Sources (Down payment & loans breakdown) -->
-      <div id="capital-sources-panel" class="pt-2.5 border-t border-slate-800/80 hidden">
-        <div class="space-y-2.5 pt-1 text-xs">
+      <!-- Drawer A: Capital Sources -->
+      <div id="capital-sources-panel" class="pt-3 border-t border-[#22252f] hidden">
+        <div class="space-y-2.5 text-xs">
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <span class="font-bold text-white">💰 מקורות הון עצמי ועלות הכסף (Down Payment)</span>
-              <span class="text-slate-400">(הגדר סכום, הון/הלוואה וריבית)</span>
+            <div>
+              <span class="font-semibold text-white">מקורות הון עצמי והלוואות (Down Payment)</span>
+              <span class="text-slate-500 mr-2">סכום, סוג מקור וריבית שנתית</span>
             </div>
             <div class="flex items-center gap-2">
-              <button type="button" onclick="addCapitalSource()" class="text-xs px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
-                + הוסף מקור הון / הלוואה
+              <button type="button" onclick="addCapitalSource()" class="text-xs px-3 py-1 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-semibold transition">
+                + הוסף מקור
               </button>
-              <button type="button" onclick="toggleDrawer('capital-sources-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
+              <button type="button" onclick="toggleDrawer('capital-sources-panel')" class="text-xs px-2.5 py-1 rounded-lg bg-[#181b24] border border-[#272b38] text-slate-400 hover:text-white">סגור</button>
             </div>
           </div>
 
           <div id="capital-sources-list" class="space-y-2"></div>
 
-          <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-center pt-1">
-            <div class="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-              <div class="text-[10px] text-slate-400">סך הוזן</div>
-              <div id="sum-total-capital" class="text-xs font-bold text-emerald-400">₪600,000</div>
+          <div class="grid grid-cols-2 md:grid-cols-5 gap-2 text-center pt-1 tnum">
+            <div class="bg-[#0a0b0f] p-2 rounded-lg border border-[#22252f]">
+              <div class="text-[10px] text-slate-500">סך הוזן</div>
+              <div id="sum-total-capital" class="text-xs font-semibold text-white">₪600,000</div>
             </div>
-            <div class="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-              <div class="text-[10px] text-slate-400">הון עצמי נדרש</div>
-              <div id="lbl-equity-required" class="text-xs font-bold text-blue-400">₪600,000</div>
+            <div class="bg-[#0a0b0f] p-2 rounded-lg border border-[#22252f]">
+              <div class="text-[10px] text-slate-500">הון עצמי נדרש</div>
+              <div id="lbl-equity-required" class="text-xs font-semibold text-slate-200">₪600,000</div>
             </div>
-            <div class="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-              <div class="text-[10px] text-slate-400">חסר / עודף</div>
-              <div id="lbl-equity-missing" class="text-xs font-bold text-slate-400">₪0</div>
+            <div class="bg-[#0a0b0f] p-2 rounded-lg border border-[#22252f]">
+              <div class="text-[10px] text-slate-500">חסר / עודף</div>
+              <div id="lbl-equity-missing" class="text-xs font-semibold text-slate-400">₪0</div>
             </div>
-            <div class="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-              <div class="text-[10px] text-slate-400">משכנתא מהבנק</div>
-              <div id="sum-mortgage-needed" class="text-xs font-bold text-amber-400">₪1,800,000</div>
+            <div class="bg-[#0a0b0f] p-2 rounded-lg border border-[#22252f]">
+              <div class="text-[10px] text-slate-500">משכנתא מהבנק</div>
+              <div id="sum-mortgage-needed" class="text-xs font-semibold text-slate-200">₪1,800,000</div>
             </div>
-            <div class="bg-slate-900/70 p-2 rounded-xl border border-slate-800">
-              <div class="text-[10px] text-slate-400">מימון / עלות הון</div>
-              <div id="sum-ltv-wacc" class="text-xs font-bold text-blue-400">75% | 0.0%</div>
+            <div class="bg-[#0a0b0f] p-2 rounded-lg border border-[#22252f]">
+              <div class="text-[10px] text-slate-500">מינוף | עלות הון</div>
+              <div id="sum-ltv-wacc" class="text-xs font-semibold text-indigo-300">75% | 0.0%</div>
             </div>
           </div>
 
-          <div id="equity-gap-actions" class="hidden p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
-            <span class="text-xs text-amber-200">⚠️ סך המקורות שונה מההון העצמי הנדרש — השלם את הסכום או:</span>
-            <button type="button" onclick="recalcPriceFromEquity()" class="text-xs px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition whitespace-nowrap">
+          <div id="equity-gap-actions" class="hidden p-2.5 rounded-lg bg-amber-500/[0.08] border border-amber-500/30 flex flex-wrap items-center justify-between gap-2">
+            <span class="text-xs text-amber-200">סך המקורות שונה מההון העצמי הנדרש — ניתן להשלים ידנית או להתאים את מחיר הנכס:</span>
+            <button type="button" onclick="recalcPriceFromEquity()" class="text-xs px-3 py-1 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-semibold transition whitespace-nowrap">
               התאם שווי נכס להון שהוזן
             </button>
           </div>
         </div>
       </div>
 
-      <!-- Expandable Drawer B: Advanced Settings -->
-      <div id="advanced-settings-panel" class="pt-2.5 border-t border-slate-800/80 hidden">
-        <div class="space-y-2 pt-1 text-xs">
+      <!-- Drawer B: Advanced Settings & Conservative Underwriting Taxes -->
+      <div id="advanced-settings-panel" class="pt-3 border-t border-[#22252f] hidden">
+        <div class="space-y-2.5 text-xs">
           <div class="flex items-center justify-between">
-            <span class="font-bold text-white">⚙️ הגדרות מתקדמות (עלויות רכישה, פחת, מס ושיטת משכנתא)</span>
-            <button type="button" onclick="toggleDrawer('advanced-settings-panel')" class="text-xs px-2 py-1 rounded-lg bg-slate-800 text-slate-400 hover:text-white">✕ סגור</button>
+            <span class="font-semibold text-white">הגדרות מיסוי, תזרים (DCA), עלויות עסקה ומשכנתא</span>
+            <button type="button" onclick="toggleDrawer('advanced-settings-panel')" class="text-xs px-2.5 py-1 rounded-lg bg-[#181b24] border border-[#272b38] text-slate-400 hover:text-white">סגור</button>
           </div>
           <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">סוג רכישה (פרופיל מס)</label>
-              <select id="adv-tax-profile" onchange="onTaxProfileChange()" class="w-full bg-slate-900 border border-blue-500/40 rounded-lg px-1.5 py-1 text-blue-300 font-bold">
+              <label class="block text-slate-400 mb-1 text-[11px]">סוג רכישה (פרופיל מס)</label>
+              <select id="adv-tax-profile" onchange="onTaxProfileChange()" class="w-full bg-[#0a0b0f] border border-indigo-500/40 rounded-lg px-2 py-1.5 text-indigo-300 font-semibold">
                 <option value="single" selected>דירה יחידה (ברירת מחדל)</option>
                 <option value="investor">דירה נוספת (להשקעה)</option>
               </select>
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">מס שבח במכירה (%)</label>
-              <select id="adv-re-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+              <label class="block text-slate-400 mb-1 text-[11px]">מס שבח במכירה (%)</label>
+              <select id="adv-re-tax" onchange="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium">
                 <option value="0" selected>0% (פטור דירה יחידה)</option>
                 <option value="25">25% (מס שבח)</option>
               </select>
             </div>
             <div>
-              <div class="flex items-center justify-between mb-0.5">
+              <div class="flex items-center justify-between mb-1">
                 <label class="text-slate-400 text-[11px]">הוצאות רכישה (₪)</label>
-                <button type="button" onclick="applyAutoBuyCosts()" class="text-[10px] text-blue-400 hover:text-blue-300 underline" title="חשב אוטומטית מס רכישה ישראלי + ₪35K עו״ד/שמאי">🧮 חשב מס</button>
+                <button type="button" onclick="applyAutoBuyCosts()" class="text-[10px] text-indigo-400 hover:text-indigo-300 underline" title="חשב אוטומטית מס רכישה ישראלי + ₪35K עו״ד/שמאי">חשב מס רכישה</button>
               </div>
-              <input id="adv-buy-costs" type="number" step="5000" value="120000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <input id="adv-buy-costs" type="number" step="5000" value="120000" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]" title="תיווך + עו״ד כאחוז ממחיר המכירה">עלויות מכירה (%)</label>
-              <input id="adv-selling-cost-pct" type="number" step="0.25" min="0" max="10" value="2.0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <label class="block text-slate-400 mb-1 text-[11px]" title="תיווך + עו״ד כאחוז ממחיר המכירה">עלויות מכירה (%)</label>
+              <input id="adv-selling-cost-pct" type="number" step="0.25" min="0" max="10" value="2.0" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">קנס יציאה משכנתא (₪)</label>
-              <input id="adv-exit-fee" type="number" step="1000" value="18000" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <label class="block text-slate-400 mb-1 text-[11px]">קנס יציאה משכנתא (₪)</label>
+              <input id="adv-exit-fee" type="number" step="1000" value="18000" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">מס שוק ההון</label>
-              <select id="adv-stock-tax" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+              <label class="block text-slate-400 mb-1 text-[11px]">מס שוק ההון</label>
+              <select id="adv-stock-tax" onchange="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium">
                 <option value="0">0% (ברוטו)</option>
-                <option value="25" selected>25% (מס)</option>
+                <option value="25" selected>25% (מס רווחי הון)</option>
               </select>
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">צמיחת שכירות (%)</label>
-              <input id="adv-rent-growth" type="number" step="0.25" value="2.0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <label class="block text-slate-400 mb-1 text-[11px]">צמיחת שכירות (%)</label>
+              <input id="adv-rent-growth" type="number" step="0.25" value="2.0" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">פחת ותחזוקה (%)</label>
-              <input id="adv-maintenance" type="number" step="1" value="0" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <label class="block text-slate-400 mb-1 text-[11px]">פחת ותחזוקה (%)</label>
+              <input id="adv-maintenance" type="number" step="1" value="0" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">שנות משכנתא</label>
-              <input id="adv-mortgage-years" type="number" step="1" min="5" max="30" value="25" oninput="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1 text-white font-semibold" />
+              <label class="block text-slate-400 mb-1 text-[11px]">שנות משכנתא</label>
+              <input id="adv-mortgage-years" type="number" step="1" min="5" max="30" value="25" oninput="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium tnum" />
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">שיטת משכנתא</label>
-              <select id="adv-mortgage-method" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+              <label class="block text-slate-400 mb-1 text-[11px]">שיטת משכנתא</label>
+              <select id="adv-mortgage-method" onchange="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium">
                 <option value="spitzer">שפיצר</option>
                 <option value="interest_only">ריבית בלבד</option>
               </select>
             </div>
             <div>
-              <label class="block text-slate-400 mb-0.5 text-[11px]">פ"ב מחליפה צמיחה?</label>
-              <select id="adv-pb-replace" onchange="onInputChange()" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-1.5 py-1 text-white font-semibold">
+              <label class="block text-slate-400 mb-1 text-[11px]">פ"ב מחליפה צמיחה?</label>
+              <select id="adv-pb-replace" onchange="onInputChange()" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-medium">
                 <option value="replace">כן (במקום)</option>
                 <option value="compound">לא (מצטבר)</option>
               </select>
             </div>
-            <div class="flex flex-col justify-center gap-1 bg-slate-900/70 px-2 py-1 rounded-lg border border-slate-800">
-              <label class="flex items-center gap-1.5 text-[11px] text-emerald-300 cursor-pointer" title="תזרים שלילי חודשי בנדל״ן מושקע חודשית בשוק ההון (DCA) להשוואה הוגנת + חישוב IRR מדויק">
-                <input id="adv-cashflow-dca" type="checkbox" checked onchange="onInputChange()" class="rounded bg-slate-950 border-slate-600 text-emerald-500" />
+            <div class="flex flex-col justify-center gap-1.5 bg-[#0a0b0f] px-2.5 py-1.5 rounded-lg border border-[#22252f]">
+              <label class="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer" title="תזרים שלילי חודשי בנדל״ן מושקע חודשית בשוק ההון (DCA) להשוואה הוגנת + חישוב IRR מדויק">
+                <input id="adv-cashflow-dca" type="checkbox" checked onchange="onInputChange()" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
                 תזרים חודשי DCA
               </label>
-              <label class="flex items-center gap-1.5 text-[11px] text-blue-300 cursor-pointer" title="לאחר שנת הפינוי-בינוי, השכירות עולה בהתאם להשבחת הדירה (רלוונטי אם מחזיקים מעבר לשנת פ״ב)">
-                <input id="adv-pb-rent-stepup" type="checkbox" checked onchange="onInputChange()" class="rounded bg-slate-950 border-slate-600 text-blue-500" />
-                קפיצת שכירות בפ&quot;ב
+              <label class="flex items-center gap-1.5 text-[11px] text-slate-200 cursor-pointer" title="לאחר שנת הפינוי-בינוי, השכירות עולה בהתאם להשבחת הדירה">
+                <input id="adv-pb-rent-stepup" type="checkbox" checked onchange="onInputChange()" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+                קפיצת שכירות בפ"ב
               </label>
             </div>
           </div>
@@ -431,424 +440,73 @@
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- SECTION 3: KPI SUMMARY CARDS                                          -->
-    <!-- ===================================================================== -->
-    <div class="grid grid-cols-2 md:grid-cols-4 gap-3">
-      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-blue-500">
-        <div class="text-xs text-slate-400">תשואה שנתית בנדל"ן (CAGR)</div>
-        <div id="kpi-re-cagr" class="text-2xl font-black text-blue-400 mt-1">—</div>
-        <div id="kpi-re-networth" class="text-xs text-slate-300 mt-0.5">הון נטו: —</div>
+    <!-- 4 Minimalist Executive KPI Tiles -->
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+      <div class="terminal-card rounded-xl p-4">
+        <div class="text-[11px] text-slate-500 font-medium">תשואה שנתית בנדל"ן (IRR)</div>
+        <div id="kpi-re-cagr" class="text-2xl font-bold text-white mt-1 tnum">—</div>
+        <div id="kpi-re-networth" class="text-[11px] text-slate-400 mt-1 tnum">הון נטו: —</div>
       </div>
-      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-emerald-500">
-        <div class="text-xs text-slate-400">תשואה שנתית בשוק ההון</div>
-        <div id="kpi-stock-cagr" class="text-2xl font-black text-emerald-400 mt-1">—</div>
-        <div id="kpi-stock-networth" class="text-xs text-slate-300 mt-0.5">הון נטו: —</div>
+      <div class="terminal-card rounded-xl p-4">
+        <div class="text-[11px] text-slate-500 font-medium">תשואה בשוק ההון (IRR)</div>
+        <div id="kpi-stock-cagr" class="text-2xl font-bold text-emerald-400 mt-1 tnum">—</div>
+        <div id="kpi-stock-networth" class="text-[11px] text-slate-400 mt-1 tnum">הון נטו: —</div>
       </div>
-      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-amber-500">
-        <div class="text-xs text-slate-400">פער רווח נקי (נדל"ן מול שוק)</div>
-        <div id="kpi-diff-shekel" class="text-2xl font-black text-amber-400 mt-1">—</div>
-        <div id="kpi-winner-badge" class="text-xs font-bold text-emerald-300 mt-0.5">—</div>
+      <div id="kpi-verdict-card" class="terminal-card rounded-xl p-4">
+        <div class="text-[11px] text-slate-500 font-medium">פער הון נקי באופק שנבחר</div>
+        <div id="kpi-diff-shekel" class="text-2xl font-bold text-white mt-1 tnum">—</div>
+        <div id="kpi-winner-badge" class="text-[11px] font-medium text-slate-400 mt-1">—</div>
       </div>
-      <div class="glass-card rounded-2xl p-4 border-r-4 border-r-purple-500">
-        <div class="text-xs text-slate-400">תזרים חודשי התחלתי (שכירות-משכנתא)</div>
-        <div id="kpi-monthly-cf" class="text-2xl font-black text-purple-400 mt-1">—</div>
-        <div id="kpi-monthly-pmt" class="text-xs text-slate-300 mt-0.5">—</div>
-      </div>
-    </div>
-
-    <!-- ===================================================================== -->
-    <!-- SECTION 3.5: REAL MARKET EXPLORER (over.org.il + Offline CSV)         -->
-    <!-- ===================================================================== -->
-    <section class="glass-card rounded-2xl shadow-xl border border-emerald-500/30 overflow-hidden">
-      <div class="p-3.5 md:px-6 bg-gradient-to-l from-slate-900 via-slate-900 to-emerald-950/50 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex items-center gap-3">
-          <span class="text-xl">🔎</span>
-          <div>
-            <h2 class="text-sm md:text-base font-extrabold text-white">חוקר שוק אמת (רשות המסים · over.org.il)</h2>
-            <p class="text-xs text-slate-300">חציוני אמת של דירות ישנות מול חדשות, קפיצת פינוי-בינוי אמפירית והזרקה בלחיצה לסימולטור</p>
-          </div>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-          <button type="button" onclick="MarketUI.openInspector()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-blue-300 border border-blue-500/30 font-semibold transition">
-            🏢 בדוק כתובת / פ&quot;ב GIS
-          </button>
-          <button type="button" onclick="MarketUI.openCsvPicker()" class="text-xs px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold transition">
-            📂 טען CSV
-          </button>
-          <button id="btn-toggle-market" type="button" onclick="MarketUI.togglePanel()" class="text-xs md:text-sm px-4 py-1.5 rounded-xl font-bold bg-emerald-600 hover:bg-emerald-500 text-white transition shadow flex items-center gap-1.5">
-            <span id="lbl-toggle-market">פתח חוקר שוק אמת</span>
-            <span id="icn-toggle-market">▼</span>
-          </button>
-        </div>
-      </div>
-
-      <div id="market-explorer-body" class="p-4 md:p-5 border-t border-slate-800/80 space-y-4 hidden">
-        <!-- Source Mode Switch & Main Controls -->
-        <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
-          <div class="inline-flex flex-wrap rounded-xl bg-slate-950 p-1 border border-slate-800 gap-0.5">
-            <button id="me-btn-mode-live" type="button" onclick="MarketUI.setSourceMode('live')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-emerald-600 text-white shadow">
-              🌐 חי אונליין (שכונה)
-            </button>
-            <button id="me-btn-mode-csv" type="button" onclick="MarketUI.setSourceMode('csv')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
-              📂 אופליין (CSV מקומי)
-            </button>
-            <button id="me-btn-mode-inspector" type="button" onclick="MarketUI.setSourceMode('inspector')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">
-              🏢 בדיקת כתובת / גוש-חלקה + פ&quot;ב GIS
-            </button>
-          </div>
-          <div id="me-quality-toggles" class="flex flex-wrap items-center gap-3 text-xs text-slate-300">
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input id="me-chk-exclude-partial" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
-              החרג חלקי עסקאות (&lt;95%)
-            </label>
-            <label class="flex items-center gap-1.5 cursor-pointer">
-              <input id="me-chk-legacy" type="checkbox" class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
-              כלול &quot;ד. מגורים&quot;
-            </label>
-          </div>
-        </div>
-
-        <!-- Live Mode Controls (City + Neighbourhood + Fetch) -->
-        <div id="me-live-controls" class="grid grid-cols-1 md:grid-cols-3 gap-2.5 items-end text-xs">
-          <div>
-            <label class="block text-slate-400 mb-1">עיר / יישוב</label>
-            <input id="me-city" list="me-cities-datalist" value="רמת גן" placeholder="בחר עיר..."
-              class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-1.5 text-white font-semibold" />
-            <datalist id="me-cities-datalist"></datalist>
-          </div>
-          <div>
-            <label class="block text-slate-400 mb-1">שכונה</label>
-            <select id="me-neighbourhood" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
-              <option value="">כל העיר</option>
-            </select>
-          </div>
-          <div>
-            <button id="me-btn-analyze" type="button" onclick="MarketUI.runLiveAnalysis()" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
-              🔍 שלוף ונתח שוק
-            </button>
-          </div>
-        </div>
-
-        <!-- Offline CSV Mode Controls -->
-        <div id="me-csv-controls" class="hidden p-3 rounded-xl bg-slate-900/70 border border-amber-500/30 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div class="flex items-center gap-2">
-            <span class="text-amber-300 font-bold">📂 מצב אופליין (CSV של רשות המסים / over.org.il):</span>
-            <span id="me-csv-filename" class="text-slate-300">טרם נטען קובץ</span>
-          </div>
-          <div class="flex items-center gap-2">
-            <input id="me-csv-input" type="file" accept=".csv,text/csv" class="hidden" />
-            <button type="button" onclick="MarketUI.openCsvPicker()" class="px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white font-bold transition">
-              בחר קובץ CSV (למשל 8600.csv)
-            </button>
-          </div>
-        </div>
-
-        <!-- Shared Analysis Filters (apply to both Live & Offline CSV modes) -->
-        <div id="me-shared-filters" class="space-y-2.5 text-xs">
-          <div class="grid grid-cols-3 gap-2.5 items-end">
-            <div>
-              <label class="block text-slate-400 mb-1">חלון זמן</label>
-              <select id="me-years" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold">
-                <option value="2">שנתיים אחרונות</option>
-                <option value="3" selected>3 שנים אחרונות</option>
-                <option value="5">5 שנים אחרונות</option>
-                <option value="all">כל השנים</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-slate-400 mb-1">חדרים (ישן ≤1980)</label>
-              <select id="me-old-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-amber-300 font-bold">
-                <option value="all">הכל</option>
-                <option value="2">2 חד׳</option>
-                <option value="3" selected>3 חד׳</option>
-                <option value="3.5">3.5 חד׳</option>
-                <option value="4">4 חד׳</option>
-                <option value="5+">5+ חד׳</option>
-              </select>
-            </div>
-            <div>
-              <label class="block text-slate-400 mb-1">חדרים (חדש 2015+)</label>
-              <select id="me-new-rooms" class="w-full bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-emerald-300 font-bold">
-                <option value="all">הכל</option>
-                <option value="3">3 חד׳</option>
-                <option value="3.5">3.5 חד׳</option>
-                <option value="4" selected>4 חד׳</option>
-                <option value="4.5">4.5 חד׳</option>
-                <option value="5+">5+ חד׳</option>
-              </select>
-            </div>
-          </div>
-
-          <!-- Standard-21 (תקן 21) Realistic PB Assumptions Bar -->
-          <div class="bg-slate-900/70 p-2.5 rounded-xl border border-blue-500/25 flex flex-wrap items-center justify-between gap-3">
-            <div class="flex flex-wrap items-center gap-2">
-              <span class="font-bold text-blue-300" title="המחיר למ״ר בדירות חדשות ברשות המסים כבר מגלם מרפסת שמש, חניה ומחסן (שאינם נספרים בשטח הפנימי)">📐 תוספת שטח בפ&quot;ב (תקן 21):</span>
-              <input id="me-pb-extra-sqm" type="number" min="0" max="50" step="1" value="12"
-                class="w-16 bg-slate-950 border border-blue-500/40 rounded-md px-2 py-1 text-center font-bold text-white" />
-              <span class="text-slate-400">מ&quot;ר</span>
-              <div class="inline-flex items-center gap-1">
-                <button id="me-btn-sqm-12" type="button" onclick="MarketUI.setExtraSqm(12)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-600 text-white border border-blue-400">+12</button>
-                <button id="me-btn-sqm-20" type="button" onclick="MarketUI.setExtraSqm(20)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700">+20</button>
-                <button id="me-btn-sqm-25" type="button" onclick="MarketUI.setExtraSqm(25)" class="px-2 py-0.5 rounded text-[11px] font-bold bg-slate-800 text-slate-300 border border-slate-700 hover:bg-slate-700">+25</button>
-              </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-3">
-              <label class="flex items-center gap-1.5 text-slate-300" title="הנחת מימון מוערכת על עסקאות קבלן 20/80 (חל רק על חלק עסקאות על-הנייר)">
-                <span>הנחת קבלן 20/80:</span>
-                <input id="me-pb-offplan-discount" type="number" min="0" max="15" step="0.5" value="0"
-                  class="w-14 bg-slate-950 border border-slate-700 rounded-md px-1.5 py-0.5 text-center font-bold text-slate-200" />
-                <span>%</span>
-              </label>
-              <label class="flex items-center gap-1.5 text-slate-300">
-                <span>יעד הזרקה:</span>
-                <select id="me-pb-inject-percentile" class="bg-slate-950 border border-slate-700 rounded-md px-2 py-0.5 text-blue-300 font-bold">
-                  <option value="p50" selected>P50 (חציון ריאלי)</option>
-                  <option value="p25">P25 (שמרני — פ&quot;ב מאושר)</option>
-                </select>
-              </label>
-            </div>
-          </div>
-        </div>
-
-        <!-- Phase 3: Building / Address Inspector & Pinui-Binui GIS Controls -->
-        <div id="me-inspector-controls" class="hidden space-y-3 text-xs">
-          <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
-            <!-- Address Search -->
-            <div class="lg:col-span-7 bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-              <div class="font-bold text-slate-200">📍 חיפוש לפי כתובת</div>
-              <div class="grid grid-cols-3 md:grid-cols-4 gap-2 items-end">
-                <div>
-                  <label class="block text-slate-400 mb-0.5 text-[11px]">עיר</label>
-                  <input id="me-insp-city" list="me-cities-datalist" value="רמת גן" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
-                </div>
-                <div>
-                  <label class="block text-slate-400 mb-0.5 text-[11px]">רחוב</label>
-                  <input id="me-insp-street" type="text" placeholder="למשל ביאליק" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
-                </div>
-                <div>
-                  <label class="block text-slate-400 mb-0.5 text-[11px]">מספר בית</label>
-                  <input id="me-insp-number" type="text" placeholder="10" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
-                </div>
-                <div class="col-span-3 md:col-span-1">
-                  <button id="me-insp-btn-address" type="button" onclick="MarketUI.inspectByAddress()" class="w-full px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold transition shadow">
-                    🔍 חפש כתובת
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <!-- Gush / Helka Search -->
-            <div class="lg:col-span-5 bg-slate-900/70 p-3 rounded-xl border border-slate-800 space-y-2">
-              <div class="font-bold text-slate-200">🗺️ או חיפוש ישיר לפי גוש / חלקה</div>
-              <div class="grid grid-cols-3 gap-2 items-end">
-                <div>
-                  <label class="block text-slate-400 mb-0.5 text-[11px]">גוש</label>
-                  <input id="me-insp-gush" type="text" placeholder="6204" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
-                </div>
-                <div>
-                  <label class="block text-slate-400 mb-0.5 text-[11px]">חלקה</label>
-                  <input id="me-insp-helka" type="text" placeholder="410" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-2 py-1.5 text-white font-semibold" />
-                </div>
-                <div>
-                  <button id="me-insp-btn-parcel" type="button" onclick="MarketUI.inspectByGushHelka()" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition shadow">
-                    🔍 בדוק גוש/חלקה
-                  </button>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- Quick Verified Examples -->
-          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-            <span class="text-slate-400">דוגמאות מאומתות (רמת גן):</span>
-            <button type="button" onclick="MarketUI.runInspectorSample('pb')" class="px-2.5 py-1 rounded-lg bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-500/30 font-semibold transition">
-              🏗️ מתחם פ&quot;ב מוכרז (6204/410)
-            </button>
-            <button type="button" onclick="MarketUI.runInspectorSample('renewed')" class="px-2.5 py-1 rounded-lg bg-purple-950/60 hover:bg-purple-900/60 text-purple-300 border border-purple-500/30 font-semibold transition">
-              🔄 בניין שהתחדש (6203/138)
-            </button>
-            <button type="button" onclick="MarketUI.runInspectorSample('regular')" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 font-semibold transition">
-              🏠 חלקה רגילה (ביאליק 10)
-            </button>
-          </div>
-        </div>
-
-        <!-- Status / Offline Fallback Banner -->
-        <div id="me-status-banner" class="hidden"></div>
-
-        <!-- Phase 3: Parcel Dossier & GIS Results -->
-        <div id="me-inspector-results" class="hidden space-y-3">
-          <div id="me-insp-gis-banner"></div>
-          <div id="me-insp-renewal-signals" class="hidden flex flex-wrap items-center gap-2 text-xs"></div>
-
-          <!-- Dossier KPI Grid -->
-          <div class="grid grid-cols-1 md:grid-cols-4 gap-2.5">
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-              <div class="flex items-center justify-between text-[11px] text-slate-400">
-                <span>זהות חלקה וכתובות</span>
-                <a id="me-insp-govmap-link" href="#" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:underline hidden">GovMap ↗</a>
-              </div>
-              <div id="me-insp-identity-val" class="text-sm font-black text-white mt-0.5">—</div>
-              <div id="me-insp-identity-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-              <div class="text-[11px] text-slate-400">נתוני מבנה (Gazetteer)</div>
-              <div id="me-insp-gaz-val" class="text-sm font-black text-blue-300 mt-0.5">—</div>
-              <div id="me-insp-gaz-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-slate-800">
-              <div class="text-[11px] text-slate-400">אשכול חברתי-כלכלי (למ&quot;ס)</div>
-              <div id="me-insp-socio-val" class="text-sm font-black text-purple-300 mt-0.5">—</div>
-              <div id="me-insp-socio-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-emerald-500/30 flex flex-col justify-between gap-1.5">
-              <div>
-                <div class="text-[11px] text-slate-400">חציון עסקאות אחרונות בחלקה</div>
-                <div id="me-insp-price-val" class="text-sm font-black text-emerald-300 mt-0.5">—</div>
-                <div id="me-insp-price-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-              </div>
-              <button id="me-insp-btn-inject-price" type="button" onclick="MarketUI.injectParcelPrice()" class="hidden w-full py-1 px-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-[11px] transition">
-                ⚡ הזרק מחיר נכס לסימולטור
-              </button>
-            </div>
-          </div>
-
-          <!-- Full Deal Timeline -->
-          <div class="bg-slate-900/50 rounded-xl border border-slate-800 p-2.5 space-y-2">
-            <div class="text-xs font-bold text-slate-200">
-              📜 היסטוריית עסקאות בחלקה <span id="me-insp-deals-count" class="text-slate-400 font-normal"></span>
-            </div>
-            <div class="overflow-x-auto max-h-64 overflow-y-auto">
-              <table class="w-full text-right border-collapse text-xs">
-                <thead class="sticky top-0 bg-slate-900">
-                  <tr class="border-b border-slate-700 text-slate-400">
-                    <th class="py-1.5 px-2">תאריך</th>
-                    <th class="py-1.5 px-2">מהות עסקה</th>
-                    <th class="py-1.5 px-2">חדרים</th>
-                    <th class="py-1.5 px-2">שטח</th>
-                    <th class="py-1.5 px-2">שנת בנייה</th>
-                    <th class="py-1.5 px-2">מחיר</th>
-                    <th class="py-1.5 px-2">₪/מ&quot;ר</th>
-                  </tr>
-                </thead>
-                <tbody id="me-insp-deals-tbody" class="divide-y divide-slate-800/70"></tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-
-        <!-- Results Dashboard -->
-        <div id="me-results-area" class="hidden space-y-4">
-          <!-- Filter Transparency Bar -->
-          <div id="me-transparency-bar" class="flex flex-wrap items-center gap-1.5 text-[11px] bg-slate-950/60 p-2.5 rounded-xl border border-slate-800"></div>
-
-          <!-- Empirical PB Uplift + Injection Bar -->
-          <div class="grid grid-cols-1 md:grid-cols-4 gap-3 items-stretch">
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-amber-500/30">
-              <div class="text-[11px] text-slate-400">מחיר חציוני — דירה ישנה</div>
-              <div id="me-pb-old-price" class="text-xl font-black text-amber-300 mt-0.5">—</div>
-              <div id="me-pb-old-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-emerald-500/30">
-              <div class="text-[11px] text-slate-400">שווי דירת תמורה משוער (תקן 21)</div>
-              <div id="me-pb-new-price" class="text-xl font-black text-emerald-300 mt-0.5">—</div>
-              <div id="me-pb-new-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-slate-900/80 p-3 rounded-xl border border-blue-500/40">
-              <div class="text-[11px] text-slate-400">קפיצת פ&quot;ב ריאלית (P50 · Same-Year)</div>
-              <div id="me-pb-uplift" class="text-xl font-black text-blue-400 mt-0.5">—</div>
-              <div id="me-pb-uplift-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
-            </div>
-            <div class="bg-gradient-to-br from-emerald-950/70 to-blue-950/70 p-3 rounded-xl border border-emerald-400/40 flex flex-col justify-between gap-2">
-              <div class="text-[11px] text-slate-300">
-                עליית ערך היסטורית: <strong id="me-series-cagr" class="text-emerald-300">—</strong>
-              </div>
-              <label class="text-[11px] text-slate-300 flex items-center gap-1.5 cursor-pointer">
-                <input id="me-chk-inject-appreciation" type="checkbox" class="rounded bg-slate-900 border-slate-600 text-emerald-500" />
-                הזרק גם עליית ערך שנתית
-              </label>
-              <button id="me-btn-inject" type="button" onclick="MarketUI.injectCurrentResults()" class="w-full py-1.5 px-3 rounded-lg bg-gradient-to-l from-emerald-500 to-blue-600 hover:from-emerald-400 hover:to-blue-500 text-white font-extrabold text-xs transition shadow-lg">
-                ⚡ הזרק לסימולטור (תקן 21)
-              </button>
-            </div>
-          </div>
-
-          <!-- P25 / P50 / P75 Distribution + Underwriting Guardrails -->
-          <div id="me-pb-percentiles" class="hidden flex flex-wrap items-center gap-2 text-[11px]"></div>
-          <div id="me-pb-warnings" class="hidden flex flex-wrap items-center gap-1.5 text-[11px]"></div>
-
-          <!-- Old / Mid / New / Off-Plan Comparison Table -->
-          <div class="overflow-x-auto bg-slate-900/50 rounded-xl border border-slate-800 p-2">
-            <table class="w-full text-right border-collapse text-xs">
-              <thead>
-                <tr class="border-b border-slate-700 text-slate-400">
-                  <th class="py-2 px-2">קבוצת גיל נכס</th>
-                  <th class="py-2 px-2">עסקאות נקיות</th>
-                  <th class="py-2 px-2">מחיר חציוני</th>
-                  <th class="py-2 px-2">שטח חציוני</th>
-                  <th class="py-2 px-2">מחיר חציוני למ&quot;ר</th>
-                </tr>
-              </thead>
-              <tbody id="me-comparison-tbody" class="divide-y divide-slate-800/70"></tbody>
-            </table>
-          </div>
-        </div>
+      <div class="terminal-card rounded-xl p-4">
+        <div class="text-[11px] text-slate-500 font-medium">תזרים חודשי התחלתי (DCA)</div>
+        <div id="kpi-monthly-cf" class="text-2xl font-bold text-slate-100 mt-1 tnum">—</div>
+        <div id="kpi-monthly-pmt" class="text-[11px] text-slate-400 mt-1 tnum">—</div>
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- SECTION 4: HEATMAP (Collapsible)                                      -->
-    <!-- ===================================================================== -->
-    <section class="glass-card rounded-2xl shadow-2xl border border-blue-500/30 overflow-hidden">
-      <div class="p-4 md:px-6 bg-gradient-to-l from-slate-900 via-slate-900 to-blue-950/60 flex flex-wrap items-center justify-between gap-3">
-        <div class="flex flex-wrap items-center gap-3">
-          <span class="text-xl">🔥</span>
-          <div>
-            <div class="flex flex-wrap items-center gap-2">
-              <h2 class="text-base md:text-lg font-extrabold text-white">מפת תרחישים (Heatmap)</h2>
-              <span id="heatmap-active-pill" class="text-xs px-2.5 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-400/40 font-bold">
-                יד 2 | ריבית 3.75% | פינוי-בינוי שנה 5
-              </span>
-            </div>
-            <p class="text-xs text-slate-300 mt-0.5">
-              לחץ על תא כדי לטעון תרחיש. ירוק = נדל"ן מנצח, אדום = שוק ההון מנצח.
-            </p>
+    <!-- Sensitivity Heatmap -->
+    <section class="terminal-card rounded-xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-[#22252f] flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div class="flex flex-wrap items-center gap-2.5">
+            <h2 class="text-sm font-bold text-white">מפת רגישות (Heatmap) — ריבית מול מועד פינוי-בינוי</h2>
+            <span id="heatmap-active-pill" class="text-[11px] px-2 py-0.5 rounded bg-[#181b24] text-slate-300 border border-[#272b38] tnum"></span>
+          </div>
+          <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-500 mt-1">
+            <span>לחץ על תא לטעינת תרחיש</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-sm bg-emerald-600/60"></span>נדל"ן מנצח</span>
+            <span class="inline-flex items-center gap-1.5"><span class="w-2 h-2 rounded-sm bg-rose-800/60"></span>שוק ההון מנצח</span>
           </div>
         </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <label class="text-xs text-slate-300 flex items-center gap-1.5 cursor-pointer bg-slate-800/80 px-3 py-1.5 rounded-xl border border-slate-700">
-            <input id="chk-auto-close-heatmap" type="checkbox" checked class="rounded bg-slate-900 border-slate-600 text-blue-500" />
-            סגור אוטומטית
+        <div class="flex flex-wrap items-center gap-2.5">
+          <label class="text-[11px] text-slate-400 flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 rounded-lg bg-[#0a0b0f] border border-[#22252f]">
+            <input id="chk-auto-close-heatmap" type="checkbox" checked class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+            סגור אוטומטית בבחירה
           </label>
-          <button id="btn-toggle-heatmap" onclick="toggleHeatmap()" class="text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-blue-600 hover:bg-blue-500 text-white transition shadow-lg flex items-center gap-1.5">
-            <span id="lbl-toggle-heatmap">סגור מפת תרחישים</span>
-            <span id="icn-toggle-heatmap">▲</span>
+          <button id="btn-toggle-heatmap" type="button" onclick="toggleHeatmap()" class="text-xs px-3 py-1.5 rounded-lg font-medium bg-[#181b24] hover:bg-[#222633] text-slate-300 border border-[#272b38] transition flex items-center gap-1.5">
+            <span id="lbl-toggle-heatmap">צמצם מפה</span>
+            <span id="icn-toggle-heatmap">−</span>
           </button>
         </div>
       </div>
-      <div id="heatmap-Collapsible-container" class="p-4 md:p-6 pt-3 border-t border-slate-800/80 space-y-4">
-        <div class="flex flex-wrap items-center justify-between gap-3 bg-slate-900/70 p-3 rounded-xl border border-slate-800">
-          <div class="flex flex-wrap items-center gap-3">
-            <span class="text-xs text-slate-400 font-medium">מסלול:</span>
-            <div class="inline-flex rounded-xl bg-slate-950 p-1 border border-slate-800">
-              <button id="btn-top-yad2" onclick="setMode('yad2')" class="px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white">יד 2 (פב)</button>
-              <button id="btn-top-kablan" onclick="setMode('kablan')" class="px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white">מקבלן</button>
+
+      <div id="heatmap-Collapsible-container" class="p-4 md:p-5 space-y-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
+          <div class="flex items-center gap-2.5">
+            <span class="text-slate-500">מסלול:</span>
+            <div class="inline-flex rounded-lg bg-[#0a0b0f] p-0.5 border border-[#22252f]">
+              <button id="btn-top-yad2" type="button" onclick="setMode('yad2')" class="px-3 py-1 rounded-md text-xs font-semibold transition bg-[#232735] text-white">יד 2 (פ"ב)</button>
+              <button id="btn-top-kablan" type="button" onclick="setMode('kablan')" class="px-3 py-1 rounded-md text-xs font-medium transition text-slate-400 hover:text-white">מקבלן</button>
             </div>
           </div>
-          <div class="flex flex-wrap items-center gap-4 text-xs">
-            <div class="flex items-center gap-1">
-              <span class="text-slate-400">אופק:</span>
-              <span id="heatmap-horizon-lbl" class="font-bold text-blue-400">10 שנים</span>
-            </div>
-            <div class="flex items-center gap-1">
-              <span class="text-slate-400">שוק ההון:</span>
-              <span id="heatmap-stock-lbl" class="font-bold text-emerald-400">10.0%</span>
-            </div>
+          <div class="flex items-center gap-4 text-[11px] text-slate-400 tnum">
+            <span>אופק: <strong id="heatmap-horizon-lbl" class="text-slate-200">10 שנים</strong></span>
+            <span>שוק ההון: <strong id="heatmap-stock-lbl" class="text-emerald-400">10.0%</strong></span>
+            <button type="button" onclick="switchWorkspace('market')" class="text-indigo-400 hover:text-indigo-300 font-medium">יבא נתוני שכונה מהשוק ←</button>
           </div>
         </div>
         <div class="overflow-x-auto">
-          <table class="w-full text-center border-collapse text-xs">
+          <table class="w-full text-center border-separate border-spacing-1 text-xs">
             <thead id="heatmap-head"></thead>
             <tbody id="heatmap-body"></tbody>
           </table>
@@ -856,55 +514,379 @@
       </div>
     </section>
 
-    <!-- ===================================================================== -->
-    <!-- SECTION 5: CHART                                                      -->
-    <!-- ===================================================================== -->
-    <div class="glass-card rounded-2xl p-5 shadow-xl">
+    <!-- Chart Section -->
+    <section class="terminal-card rounded-xl p-5">
       <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
         <div>
-          <h2 class="text-base font-bold text-white">📈 גרף השוואת תשואה ושווי הון לאורך שנים</h2>
-          <p id="chart-subtitle" class="text-xs text-slate-400">תשואה שנתית ממוצעת על ההון (CAGR %) בכל שנת יציאה מול שוק ההון</p>
+          <h2 class="text-sm font-bold text-white">השוואת תשואה ושווי הון לאורך שנים</h2>
+          <p id="chart-subtitle" class="text-[11px] text-slate-500 mt-0.5">תשואה שנתית משוקללת (IRR %) בכל שנת יציאה מול שוק ההון + DCA</p>
         </div>
-        <div class="inline-flex rounded-xl bg-slate-900 p-1 border border-slate-700">
-          <button id="btn-chart-cagr" onclick="setChartMetric('cagr')" class="px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white">% CAGR</button>
-          <button id="btn-chart-networth" onclick="setChartMetric('networth')" class="px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white">₪ הון נטו</button>
-          <button id="btn-chart-profit" onclick="setChartMetric('profit')" class="px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white">₪ רווח נקי</button>
+        <div class="inline-flex rounded-lg bg-[#0a0b0f] p-0.5 border border-[#22252f]">
+          <button id="btn-chart-cagr" type="button" onclick="setChartMetric('cagr')" class="px-3 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white">IRR %</button>
+          <button id="btn-chart-networth" type="button" onclick="setChartMetric('networth')" class="px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white">₪ הון נטו</button>
+          <button id="btn-chart-profit" type="button" onclick="setChartMetric('profit')" class="px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white">₪ רווח נקי</button>
         </div>
       </div>
       <div class="relative h-80 md:h-96 w-full">
         <canvas id="mainChart"></canvas>
       </div>
-    </div>
+    </section>
 
-    <!-- ===================================================================== -->
-    <!-- SECTION 6: TABLE                                                      -->
-    <!-- ===================================================================== -->
-    <details class="glass-card rounded-2xl shadow-xl group" open>
-      <summary class="p-5 cursor-pointer list-none flex items-center justify-between font-bold text-sm text-slate-200 hover:text-white">
-        <span class="flex items-center gap-2">📋 טבלת תזרים ורווח שנתית מפורטת</span>
-        <span class="text-xs text-slate-400 group-open:rotate-180 transition-transform">▼</span>
+    <!-- Yearly Financial Ledger -->
+    <details class="terminal-card rounded-xl group" open>
+      <summary class="px-5 py-4 cursor-pointer list-none flex items-center justify-between text-sm font-bold text-white hover:text-slate-200">
+        <span>לוח תזרים ורווח שנתי מפורט</span>
+        <svg class="w-4 h-4 text-slate-400 group-open:rotate-180 transition-transform" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
       </summary>
-      <div class="px-5 pb-5 pt-2 border-t border-slate-800 overflow-x-auto">
+      <div class="px-5 pb-5 pt-2 border-t border-[#22252f] overflow-x-auto">
         <table class="w-full text-right border-collapse text-xs">
           <thead>
-            <tr class="border-b border-slate-700 text-slate-400">
-              <th class="py-2 px-2">שנה</th>
-              <th class="py-2 px-2">שווי נכס</th>
-              <th class="py-2 px-2">יתרת משכנתא</th>
-              <th class="py-2 px-2">תזרים שכירות-משכנתא מצטבר</th>
-              <th class="py-2 px-2">רווח קרן כספית</th>
-              <th class="py-2 px-2">רווח נקי במכירה</th>
-              <th class="py-2 px-2">הון חוזר לכיס</th>
-              <th class="py-2 px-2">תשואה (CAGR)</th>
-              <th class="py-2 px-2">שוק ההון</th>
+            <tr class="border-b border-[#22252f] text-slate-500 font-medium">
+              <th class="py-2.5 px-2.5">שנה</th>
+              <th class="py-2.5 px-2.5">שווי נכס</th>
+              <th class="py-2.5 px-2.5">יתרת משכנתא</th>
+              <th class="py-2.5 px-2.5">תזרים מצטבר</th>
+              <th class="py-2.5 px-2.5">רווח כספית</th>
+              <th class="py-2.5 px-2.5">רווח נקי</th>
+              <th class="py-2.5 px-2.5">הון חוזר לכיס</th>
+              <th class="py-2.5 px-2.5">IRR נדל"ן</th>
+              <th class="py-2.5 px-2.5">שוק ההון (IRR)</th>
             </tr>
           </thead>
-          <tbody id="yearly-table-body" class="divide-y divide-slate-800/70"></tbody>
+          <tbody id="yearly-table-body" class="divide-y divide-[#1d202a]"></tbody>
         </table>
       </div>
     </details>
-
   </main>
+
+  <!-- ===================================================================== -->
+  <!-- WORKSPACE 2: DEDICATED FULL-SCREEN MARKET RESEARCH & GIS              -->
+  <!-- ===================================================================== -->
+  <section id="workspace-market" class="hidden max-w-7xl mx-auto px-4 md:px-6 mt-5 space-y-5">
+    <!-- Workspace Header + Mode Switcher -->
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <div class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Market Intelligence · רשות המסים + GIS</div>
+        <h1 class="text-xl font-bold text-white mt-0.5">ניתוח שכונה, הערכת תמורת פינוי-בינוי (תקן 21) ובדיקת בניין</h1>
+      </div>
+      <div class="flex flex-wrap items-center gap-3">
+        <div class="inline-flex bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 text-xs">
+          <button id="me-btn-mode-live" type="button" onclick="MarketUI.setSourceMode('live')" class="px-3 py-1.5 rounded-md font-semibold transition bg-[#232735] text-white shadow-sm">
+            ניתוח שכונה (אונליין)
+          </button>
+          <button id="me-btn-mode-inspector" type="button" onclick="MarketUI.setSourceMode('inspector')" class="px-3 py-1.5 rounded-md font-medium transition text-slate-400 hover:text-slate-200">
+            בדיקת כתובת / גוש-חלקה + GIS
+          </button>
+          <button id="me-btn-mode-csv" type="button" onclick="MarketUI.setSourceMode('csv')" class="px-3 py-1.5 rounded-md font-medium transition text-slate-400 hover:text-slate-200">
+            קובץ CSV מקומי
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Controls Card -->
+    <div class="terminal-card rounded-xl p-4 space-y-3.5 text-xs">
+      <!-- Live Query Row -->
+      <div id="me-live-controls" class="grid grid-cols-1 md:grid-cols-12 gap-3 items-end">
+        <div class="md:col-span-4">
+          <label class="block text-slate-400 mb-1 text-[11px]">עיר / יישוב</label>
+          <input id="me-city" list="me-cities-datalist" value="רמת גן" placeholder="בחר עיר..."
+            class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-3 py-2 text-white font-medium" />
+          <datalist id="me-cities-datalist"></datalist>
+        </div>
+        <div class="md:col-span-5">
+          <label class="block text-slate-400 mb-1 text-[11px]">שכונה</label>
+          <select id="me-neighbourhood" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-3 py-2 text-white font-medium">
+            <option value="">כל העיר</option>
+          </select>
+        </div>
+        <div class="md:col-span-3">
+          <button id="me-btn-analyze" type="button" onclick="MarketUI.runLiveAnalysis()" class="w-full px-4 py-2 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-bold transition">
+            נתח עסקאות
+          </button>
+        </div>
+      </div>
+
+      <!-- Offline CSV Controls -->
+      <div id="me-csv-controls" class="hidden p-3 rounded-lg bg-[#0a0b0f] border border-[#262a36] flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2">
+          <span class="text-white font-semibold">מצב אופליין (CSV רשות המסים / over.org.il):</span>
+          <span id="me-csv-filename" class="text-slate-400">טרם נטען קובץ</span>
+        </div>
+        <div>
+          <input id="me-csv-input" type="file" accept=".csv,text/csv" class="hidden" />
+          <button type="button" onclick="MarketUI.openCsvPicker()" class="px-3.5 py-1.5 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-semibold transition">
+            בחר קובץ CSV (למשל 8600.csv)
+          </button>
+        </div>
+      </div>
+
+      <!-- Shared Analysis Filters + Standard-21 Bar -->
+      <div id="me-shared-filters" class="space-y-3 pt-2 border-t border-[#22252f]">
+        <div class="grid grid-cols-2 md:grid-cols-5 gap-3 items-end">
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">חלון זמן</label>
+            <select id="me-years" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium">
+              <option value="2">שנתיים אחרונות</option>
+              <option value="3" selected>3 שנים אחרונות</option>
+              <option value="5">5 שנים אחרונות</option>
+              <option value="all">כל השנים</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">חדרים (ישן ≤1980)</label>
+            <select id="me-old-rooms" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium">
+              <option value="all">הכל</option>
+              <option value="2">2 חד׳</option>
+              <option value="3" selected>3 חד׳</option>
+              <option value="3.5">3.5 חד׳</option>
+              <option value="4">4 חד׳</option>
+              <option value="5+">5+ חד׳</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">חדרים (חדש 2015+)</label>
+            <select id="me-new-rooms" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium">
+              <option value="all">הכל</option>
+              <option value="3">3 חד׳</option>
+              <option value="3.5">3.5 חד׳</option>
+              <option value="4" selected>4 חד׳</option>
+              <option value="4.5">4.5 חד׳</option>
+              <option value="5+">5+ חד׳</option>
+            </select>
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]" title="הנחת מימון על עסקאות קבלן 20/80 (חל רק על החלק של על-הנייר)">הנחת קבלן 20/80 (%)</label>
+            <input id="me-pb-offplan-discount" type="number" min="0" max="15" step="0.5" value="0"
+              class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium tnum" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">יעד הזרקה לסימולטור</label>
+            <select id="me-pb-inject-percentile" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-indigo-300 font-semibold">
+              <option value="p50" selected>P50 (חציון ריאלי)</option>
+              <option value="p25">P25 (שמרני · פ"ב מאושר)</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 bg-[#0a0b0f] px-3 py-2 rounded-lg border border-[#22252f]">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-slate-300 font-medium" title="המחיר למ״ר בדירות חדשות ברשות המסים כבר מגלם מרפסת שמש, חניה ומחסן">תוספת שטח בתמורה (תקן 21):</span>
+            <input id="me-pb-extra-sqm" type="number" min="0" max="50" step="1" value="12"
+              class="w-14 bg-[#13151c] border border-[#262a36] rounded px-1.5 py-0.5 text-center font-semibold text-white tnum" />
+            <span class="text-slate-500">מ"ר</span>
+            <div class="inline-flex items-center gap-1 bg-[#13151c] p-0.5 rounded-md border border-[#22252f]">
+              <button id="me-btn-sqm-12" type="button" onclick="MarketUI.setExtraSqm(12)" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-500 text-white transition tnum">+12</button>
+              <button id="me-btn-sqm-20" type="button" onclick="MarketUI.setExtraSqm(20)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white transition tnum">+20</button>
+              <button id="me-btn-sqm-25" type="button" onclick="MarketUI.setExtraSqm(25)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white transition tnum">+25</button>
+            </div>
+          </div>
+          <div id="me-quality-toggles" class="flex flex-wrap items-center gap-4 text-[11px] text-slate-400">
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="me-chk-exclude-partial" type="checkbox" checked class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+              החרג חלקי עסקאות (&lt;95%)
+            </label>
+            <label class="flex items-center gap-1.5 cursor-pointer">
+              <input id="me-chk-legacy" type="checkbox" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+              כלול "ד. מגורים"
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- Phase 3: Building / Address Inspector Controls -->
+      <div id="me-inspector-controls" class="hidden space-y-3">
+        <div class="grid grid-cols-1 lg:grid-cols-12 gap-3">
+          <div class="lg:col-span-7 bg-[#0a0b0f] p-3.5 rounded-lg border border-[#22252f] space-y-2.5">
+            <div class="text-slate-200 font-semibold">חיפוש לפי כתובת</div>
+            <div class="grid grid-cols-3 md:grid-cols-4 gap-2 items-end">
+              <div>
+                <label class="block text-slate-500 mb-1 text-[11px]">עיר</label>
+                <input id="me-insp-city" list="me-cities-datalist" value="רמת גן" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2.5 py-1.5 text-white font-medium" />
+              </div>
+              <div>
+                <label class="block text-slate-500 mb-1 text-[11px]">רחוב</label>
+                <input id="me-insp-street" type="text" placeholder="למשל ביאליק" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2.5 py-1.5 text-white font-medium" />
+              </div>
+              <div>
+                <label class="block text-slate-500 mb-1 text-[11px]">מספר בית</label>
+                <input id="me-insp-number" type="text" placeholder="10" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2.5 py-1.5 text-white font-medium tnum" />
+              </div>
+              <div class="col-span-3 md:col-span-1">
+                <button id="me-insp-btn-address" type="button" onclick="MarketUI.inspectByAddress()" class="w-full px-3 py-1.5 rounded-md bg-white text-slate-950 hover:bg-slate-200 font-bold transition">
+                  חפש כתובת
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="lg:col-span-5 bg-[#0a0b0f] p-3.5 rounded-lg border border-[#22252f] space-y-2.5">
+            <div class="text-slate-200 font-semibold">או חיפוש לפי גוש / חלקה</div>
+            <div class="grid grid-cols-3 gap-2 items-end">
+              <div>
+                <label class="block text-slate-500 mb-1 text-[11px]">גוש</label>
+                <input id="me-insp-gush" type="text" placeholder="6204" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2.5 py-1.5 text-white font-medium tnum" />
+              </div>
+              <div>
+                <label class="block text-slate-500 mb-1 text-[11px]">חלקה</label>
+                <input id="me-insp-helka" type="text" placeholder="410" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2.5 py-1.5 text-white font-medium tnum" />
+              </div>
+              <div>
+                <button id="me-insp-btn-parcel" type="button" onclick="MarketUI.inspectByGushHelka()" class="w-full px-3 py-1.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition">
+                  בדוק חלקה
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+          <span class="text-slate-500">דוגמאות מאומתות (רמת גן):</span>
+          <button type="button" onclick="MarketUI.runInspectorSample('pb')" class="px-2.5 py-1 rounded-md bg-[#0a0b0f] hover:bg-[#1a1d27] text-emerald-300 border border-[#262a36] font-medium transition">מתחם פ"ב מוכרז (6204/410)</button>
+          <button type="button" onclick="MarketUI.runInspectorSample('renewed')" class="px-2.5 py-1 rounded-md bg-[#0a0b0f] hover:bg-[#1a1d27] text-indigo-300 border border-[#262a36] font-medium transition">בניין שהתחדש (6203/138)</button>
+          <button type="button" onclick="MarketUI.runInspectorSample('regular')" class="px-2.5 py-1 rounded-md bg-[#0a0b0f] hover:bg-[#1a1d27] text-slate-300 border border-[#262a36] font-medium transition">חלקה רגילה (ביאליק 10)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Status Banner -->
+    <div id="me-status-banner" class="hidden"></div>
+
+    <!-- Neighborhood Market Results (Mock C 2-Column Layout) -->
+    <div id="me-results-area" class="hidden space-y-4">
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <!-- Main P25/P50/P75 Valuation Panel -->
+        <div class="lg:col-span-8 terminal-card rounded-xl p-5 space-y-4">
+          <div class="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div class="text-sm font-bold text-white">טווח השבחה ריאלי (עסקה-עסקה · Same-Year)</div>
+              <div id="me-pb-uplift-meta" class="text-[11px] text-slate-400 mt-0.5">—</div>
+            </div>
+            <div class="text-left tnum">
+              <div class="text-[10px] text-slate-500">קפיצה נבחרת להזרקה</div>
+              <div id="me-pb-uplift" class="text-xl font-bold text-indigo-300">—</div>
+            </div>
+          </div>
+
+          <!-- Old vs Return Value Reference Strip -->
+          <div class="grid grid-cols-2 gap-3 tnum">
+            <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3">
+              <div class="text-[11px] text-slate-500">מחיר חציוני — דירה ישנה</div>
+              <div id="me-pb-old-price" class="text-lg font-bold text-white mt-0.5">—</div>
+              <div id="me-pb-old-meta" class="text-[11px] text-slate-500 mt-0.5">—</div>
+            </div>
+            <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3">
+              <div class="text-[11px] text-slate-500">שווי דירת תמורה משוער (תקן 21)</div>
+              <div id="me-pb-new-price" class="text-lg font-bold text-emerald-400 mt-0.5">—</div>
+              <div id="me-pb-new-meta" class="text-[11px] text-slate-500 mt-0.5">—</div>
+            </div>
+          </div>
+
+          <!-- Clickable P25 / P50 / P75 Distribution Cards -->
+          <div id="me-pb-percentiles" class="hidden grid grid-cols-1 md:grid-cols-3 gap-3"></div>
+
+          <!-- Quiet Underwriting Guardrails -->
+          <div id="me-pb-warnings" class="hidden pt-3 border-t border-[#22252f] flex flex-wrap gap-x-5 gap-y-1.5 text-[11px]"></div>
+        </div>
+
+        <!-- Right Sidebar: Data Transparency + Transfer to Simulator -->
+        <div class="lg:col-span-4 terminal-card rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div class="space-y-3">
+            <div class="text-xs font-semibold text-slate-300">שקיפות ניקוי דאטה</div>
+            <div id="me-transparency-bar" class="grid grid-cols-2 gap-2 text-xs"></div>
+            <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 text-xs space-y-2">
+              <div class="text-slate-400">עליית ערך היסטורית (סדרה שנתית): <strong id="me-series-cagr" class="text-emerald-400 tnum">—</strong></div>
+              <label class="text-[11px] text-slate-400 flex items-center gap-1.5 cursor-pointer">
+                <input id="me-chk-inject-appreciation" type="checkbox" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+                הזרק גם עליית ערך שנתית (ברירת מחדל: השאר ידני)
+              </label>
+            </div>
+          </div>
+          <button id="me-btn-inject" type="button" onclick="MarketUI.injectCurrentResults()" class="w-full py-2.5 px-4 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-xs transition">
+            העבר לסימולטור (תקן 21)
+          </button>
+        </div>
+      </div>
+
+      <!-- Old / Mid / New / Off-Plan Comparison Table -->
+      <div class="terminal-card rounded-xl overflow-hidden">
+        <div class="px-5 py-3 border-b border-[#22252f] text-xs font-semibold text-slate-300">פילוח עסקאות נקיות לפי שנת בנייה</div>
+        <div class="overflow-x-auto">
+          <table class="w-full text-right border-collapse text-xs">
+            <thead>
+              <tr class="border-b border-[#22252f] text-slate-500 font-medium">
+                <th class="py-2.5 px-3">קבוצת גיל נכס</th>
+                <th class="py-2.5 px-3">עסקאות נקיות</th>
+                <th class="py-2.5 px-3">מחיר חציוני</th>
+                <th class="py-2.5 px-3">שטח חציוני</th>
+                <th class="py-2.5 px-3">מחיר חציוני למ"ר</th>
+              </tr>
+            </thead>
+            <tbody id="me-comparison-tbody" class="divide-y divide-[#1d202a]"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Parcel Dossier & GIS Results -->
+    <div id="me-inspector-results" class="hidden space-y-4">
+      <div id="me-insp-gis-banner"></div>
+      <div id="me-insp-renewal-signals" class="hidden flex flex-wrap items-center gap-2 text-xs"></div>
+
+      <div class="grid grid-cols-1 md:grid-cols-4 gap-3.5">
+        <div class="terminal-card p-4 rounded-xl">
+          <div class="flex items-center justify-between text-[11px] text-slate-500">
+            <span>זהות חלקה וכתובות</span>
+            <a id="me-insp-govmap-link" href="#" target="_blank" rel="noopener noreferrer" class="text-indigo-400 hover:underline hidden">GovMap ↗</a>
+          </div>
+          <div id="me-insp-identity-val" class="text-sm font-bold text-white mt-1 tnum">—</div>
+          <div id="me-insp-identity-meta" class="text-[11px] text-slate-400 mt-1">—</div>
+        </div>
+        <div class="terminal-card p-4 rounded-xl">
+          <div class="text-[11px] text-slate-500">נתוני מבנה (Gazetteer)</div>
+          <div id="me-insp-gaz-val" class="text-sm font-bold text-white mt-1 tnum">—</div>
+          <div id="me-insp-gaz-meta" class="text-[11px] text-slate-400 mt-1">—</div>
+        </div>
+        <div class="terminal-card p-4 rounded-xl">
+          <div class="text-[11px] text-slate-500">אשכול חברתי-כלכלי (למ"ס)</div>
+          <div id="me-insp-socio-val" class="text-sm font-bold text-white mt-1 tnum">—</div>
+          <div id="me-insp-socio-meta" class="text-[11px] text-slate-400 mt-1">—</div>
+        </div>
+        <div class="terminal-card p-4 rounded-xl flex flex-col justify-between gap-2">
+          <div>
+            <div class="text-[11px] text-slate-500">חציון עסקאות אחרונות בחלקה</div>
+            <div id="me-insp-price-val" class="text-sm font-bold text-emerald-400 mt-1 tnum">—</div>
+            <div id="me-insp-price-meta" class="text-[11px] text-slate-400 mt-1">—</div>
+          </div>
+          <button id="me-insp-btn-inject-price" type="button" onclick="MarketUI.injectParcelPrice()" class="hidden w-full py-1.5 px-2.5 rounded-md bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-[11px] transition">
+            העבר שווי לסימולטור
+          </button>
+        </div>
+      </div>
+
+      <div class="terminal-card rounded-xl overflow-hidden">
+        <div class="px-5 py-3 border-b border-[#22252f] text-xs font-semibold text-slate-200">
+          היסטוריית עסקאות בחלקה <span id="me-insp-deals-count" class="text-slate-500 font-normal tnum"></span>
+        </div>
+        <div class="overflow-x-auto max-h-80 overflow-y-auto">
+          <table class="w-full text-right border-collapse text-xs">
+            <thead class="sticky top-0 bg-[#13151c]">
+              <tr class="border-b border-[#22252f] text-slate-500 font-medium">
+                <th class="py-2 px-2.5">תאריך</th>
+                <th class="py-2 px-2.5">מהות עסקה</th>
+                <th class="py-2 px-2.5">חדרים</th>
+                <th class="py-2 px-2.5">שטח</th>
+                <th class="py-2 px-2.5">שנת בנייה</th>
+                <th class="py-2 px-2.5">מחיר</th>
+                <th class="py-2 px-2.5">₪/מ"ר</th>
+              </tr>
+            </thead>
+            <tbody id="me-insp-deals-tbody" class="divide-y divide-[#1d202a]"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
 
   <script>
     // --- Application State ---
@@ -955,6 +937,49 @@
     };
     const fmtPct = (val) => val.toFixed(2) + '%';
 
+    // --- Quant Terminal Workspace Switcher, Presets Dropdown & Toast ---
+    function switchWorkspace(ws) {
+      const target = ws === 'market' ? 'market' : 'simulator';
+      const simEl = document.getElementById('workspace-simulator');
+      const mktEl = document.getElementById('workspace-market');
+      const tabSim = document.getElementById('ws-tab-simulator');
+      const tabMkt = document.getElementById('ws-tab-market');
+      if (simEl) simEl.classList.toggle('hidden', target !== 'simulator');
+      if (mktEl) mktEl.classList.toggle('hidden', target !== 'market');
+
+      const activeTabCls = 'px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition';
+      const idleTabCls = 'px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition';
+      if (tabSim) tabSim.className = target === 'simulator' ? activeTabCls : idleTabCls;
+      if (tabMkt) tabMkt.className = target === 'market' ? activeTabCls : idleTabCls;
+
+      if (target === 'market' && window.MarketUI && typeof window.MarketUI.setSourceMode === 'function') {
+        window.MarketUI.setSourceMode(window.MarketUI.uiState.sourceMode || 'live');
+      }
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function togglePresetsMenu(forceOpen) {
+      const menu = document.getElementById('presets-menu');
+      if (!menu) return;
+      if (typeof forceOpen === 'boolean') {
+        menu.classList.toggle('hidden', !forceOpen);
+      } else {
+        menu.classList.toggle('hidden');
+      }
+    }
+
+    let simToastTimer = null;
+    function showSimToast(msg) {
+      const el = document.getElementById('sim-toast');
+      if (!el) return;
+      el.textContent = msg;
+      el.classList.remove('hidden');
+      if (simToastTimer) clearTimeout(simToastTimer);
+      simToastTimer = setTimeout(() => {
+        el.classList.add('hidden');
+      }, 4500);
+    }
+
     // --- Heatmap Collapse / Expand Logic ---
     function toggleHeatmap(forceState) {
       if (typeof forceState === 'boolean') {
@@ -970,14 +995,14 @@
 
       if (state.heatmapOpen) {
         container.classList.remove('hidden');
-        lbl.textContent = 'סגור מפת תרחישים';
-        icn.textContent = '▲';
-        btn.className = 'text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 transition flex items-center gap-1.5';
+        lbl.textContent = 'צמצם מפה';
+        icn.textContent = '−';
+        btn.className = 'text-xs px-3 py-1.5 rounded-lg font-medium bg-[#181b24] hover:bg-[#222633] text-slate-300 border border-[#272b38] transition flex items-center gap-1.5';
       } else {
         container.classList.add('hidden');
-        lbl.textContent = 'פתח מחדש את מפת התרחישים';
-        icn.textContent = '▼';
-        btn.className = 'text-xs md:text-sm px-4 py-2 rounded-xl font-bold bg-blue-600 hover:bg-blue-500 text-white transition shadow-lg flex items-center gap-1.5';
+        lbl.textContent = 'הרחב מפת רגישות';
+        icn.textContent = '+';
+        btn.className = 'text-xs px-3 py-1.5 rounded-lg font-semibold bg-indigo-500 hover:bg-indigo-400 text-white transition flex items-center gap-1.5';
       }
       if (typeof saveStateToStorage === 'function') saveStateToStorage();
     }
@@ -1024,30 +1049,30 @@
 
       state.capitalSources.forEach((src) => {
         const row = document.createElement('div');
-        row.className = 'grid grid-cols-12 gap-2 items-center bg-slate-900/80 p-2.5 rounded-xl border border-slate-800 text-xs';
+        row.className = 'grid grid-cols-12 gap-2 items-center bg-[#0a0b0f] p-2.5 rounded-lg border border-[#22252f] text-xs';
         row.innerHTML = `
           <div class="col-span-4">
             <input type="text" value="${src.name}" onchange="updateCapitalSource(${src.id}, 'name', this.value)"
-              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-white font-medium" placeholder="שם מקור" />
+              class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-white font-medium" placeholder="שם מקור" />
           </div>
           <div class="col-span-3">
             <input type="number" step="10000" value="${src.amount}" oninput="updateCapitalSource(${src.id}, 'amount', Number(this.value))"
-              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-2 py-1 text-emerald-300 font-bold" title="סכום בש״ח" />
+              class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-white font-semibold tnum" title="סכום בש״ח" />
           </div>
           <div class="col-span-2">
             <select onchange="updateCapitalSource(${src.id}, 'type', this.value)"
-              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-1.5 py-1 text-slate-200">
+              class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-1.5 py-1 text-slate-200">
               <option value="equity" ${src.type === 'equity' ? 'selected' : ''}>הון עצמי</option>
               <option value="loan" ${src.type === 'loan' ? 'selected' : ''}>הלוואה</option>
             </select>
           </div>
           <div class="col-span-2 flex items-center gap-1">
             <input type="number" step="0.25" value="${src.costRate}" oninput="updateCapitalSource(${src.id}, 'costRate', Number(this.value))"
-              class="w-full bg-slate-800 border border-slate-700 rounded-lg px-1.5 py-1 text-amber-300 font-bold" title="עלות אלטרנטיבית / ריבית שנתית (%)" />
-            <span class="text-slate-400">%</span>
+              class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-1.5 py-1 text-slate-200 font-semibold tnum" title="עלות אלטרנטיבית / ריבית שנתית (%)" />
+            <span class="text-slate-500">%</span>
           </div>
           <div class="col-span-1 text-left">
-            ${state.capitalSources.length > 1 ? `<button onclick="removeCapitalSource(${src.id})" class="text-rose-400 hover:text-rose-300 font-bold px-1" title="הסר">✕</button>` : ''}
+            ${state.capitalSources.length > 1 ? `<button onclick="removeCapitalSource(${src.id})" class="text-slate-400 hover:text-rose-400 font-medium px-1.5 py-0.5 rounded" title="הסר">הסר</button>` : ''}
           </div>
         `;
         container.appendChild(row);
@@ -1470,19 +1495,19 @@
       const paramKablanCell = document.getElementById('param-kablan-cell');
 
       if (mode === 'yad2') {
-        btnYad2.className = 'px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-blue-600 text-white shadow';
-        btnKablan.className = 'px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-400 hover:text-white';
-        btnTopYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-blue-600 text-white';
-        btnTopKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        btnYad2.className = 'px-2 py-0.5 rounded text-[11px] font-semibold transition bg-[#232735] text-white';
+        btnKablan.className = 'px-2 py-0.5 rounded text-[11px] font-medium transition text-slate-400 hover:text-white';
+        btnTopYad2.className = 'px-3 py-1 rounded-md text-xs font-semibold transition bg-[#232735] text-white';
+        btnTopKablan.className = 'px-3 py-1 rounded-md text-xs font-medium transition text-slate-400 hover:text-white';
         panelYad2.classList.remove('hidden');
         panelKablan.classList.add('hidden');
         if (paramYad2Cell) paramYad2Cell.classList.remove('hidden');
         if (paramKablanCell) paramKablanCell.classList.add('hidden');
       } else {
-        btnKablan.className = 'px-2 py-0.5 rounded-md text-[11px] font-bold transition bg-purple-600 text-white shadow';
-        btnYad2.className = 'px-2 py-0.5 rounded-md text-[11px] font-bold transition text-slate-400 hover:text-white';
-        btnTopKablan.className = 'px-3 py-1 rounded-lg text-xs font-bold transition bg-purple-600 text-white';
-        btnTopYad2.className = 'px-3 py-1 rounded-lg text-xs font-bold transition text-slate-400 hover:text-white';
+        btnKablan.className = 'px-2 py-0.5 rounded text-[11px] font-semibold transition bg-[#232735] text-white';
+        btnYad2.className = 'px-2 py-0.5 rounded text-[11px] font-medium transition text-slate-400 hover:text-white';
+        btnTopKablan.className = 'px-3 py-1 rounded-md text-xs font-semibold transition bg-[#232735] text-white';
+        btnTopYad2.className = 'px-3 py-1 rounded-md text-xs font-medium transition text-slate-400 hover:text-white';
         panelKablan.classList.remove('hidden');
         panelYad2.classList.add('hidden');
         if (paramKablanCell) paramKablanCell.classList.remove('hidden');
@@ -1498,9 +1523,9 @@
         const el = document.getElementById(id);
         if (!el) return;
         if (Math.abs(r - upfrontRatio) < 0.001) {
-          el.className = 'py-0.5 rounded text-[10px] font-bold border border-purple-500 bg-purple-600/30 text-white';
+          el.className = 'py-0.5 rounded text-[10px] font-semibold border border-indigo-500/60 bg-indigo-500/20 text-indigo-200 tnum';
         } else {
-          el.className = 'py-0.5 rounded text-[10px] font-bold border border-slate-700 bg-slate-800 text-slate-300';
+          el.className = 'py-0.5 rounded text-[10px] font-medium border border-[#262a36] bg-[#0a0b0f] text-slate-400 hover:text-white tnum';
         }
       });
       if (triggerRender) recalculateAndRender();
@@ -1513,12 +1538,12 @@
       const isCapital = panelId === 'capital-sources-panel';
       const icn = document.getElementById(isCapital ? 'icn-drawer-capital' : 'icn-drawer-advanced');
       const btn = document.getElementById(isCapital ? 'btn-drawer-capital' : 'btn-drawer-advanced');
-      if (icn) icn.textContent = isHidden ? '▼' : '▲';
+      if (icn) icn.textContent = isHidden ? '+' : '−';
       if (btn) {
         if (!isHidden) {
-          btn.classList.add('ring-1', isCapital ? 'ring-emerald-400' : 'ring-blue-400', 'bg-slate-800');
+          btn.classList.add('border-indigo-500/60', 'bg-[#1a1d27]');
         } else {
-          btn.classList.remove('ring-1', 'ring-emerald-400', 'ring-blue-400', 'bg-slate-800');
+          btn.classList.remove('border-indigo-500/60', 'bg-[#1a1d27]');
         }
       }
     }
@@ -1528,9 +1553,9 @@
       ['cagr', 'networth', 'profit'].forEach(m => {
         const btn = document.getElementById('btn-chart-' + m);
         if (m === metric) {
-          btn.className = 'px-3 py-1 rounded-lg text-xs font-bold bg-blue-600 text-white';
+          btn.className = 'px-3 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white';
         } else {
-          btn.className = 'px-3 py-1 rounded-lg text-xs font-bold text-slate-400 hover:text-white';
+          btn.className = 'px-3 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white';
         }
       });
       recalculateAndRender();
@@ -1559,6 +1584,13 @@
       document.getElementById('heatmap-active-pill').textContent = scenarioDesc;
       const hudPill = document.getElementById('hud-active-pill');
       if (hudPill) hudPill.textContent = scenarioDesc;
+      const hdrSum = document.getElementById('hdr-active-summary');
+      if (hdrSum) {
+        const modeTag = state.mode === 'yad2'
+          ? (state.noPb ? 'ללא פ"ב' : `פ"ב +${state.advanced.pbUplift}%`)
+          : `קבלן ${Math.round(state.paymentPlanUpfront * 100)}/${Math.round((1 - state.paymentPlanUpfront) * 100)}`;
+        hdrSum.textContent = `${fmtILS(state.propertyPrice)} · ${modeTag}`;
+      }
 
       document.getElementById('lbl-kablan-upfront').textContent = fmtILS(sim.upfrontPaymentToContractor + state.advanced.buyCosts);
       document.getElementById('lbl-kablan-idle').textContent = fmtILS(sim.idleCashDuringConstruction);
@@ -1581,22 +1613,22 @@
       const gapActionsEl = document.getElementById('equity-gap-actions');
 
       if (Math.abs(missingEquity) < 1) {
-        statusPill.textContent = '✓ מלא';
-        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 font-bold';
+        statusPill.textContent = 'מלא';
+        statusPill.className = 'text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25 font-medium';
         missingEl.textContent = '₪0';
-        missingEl.className = 'text-sm font-bold text-slate-400';
+        missingEl.className = 'text-xs font-semibold text-slate-400 tnum';
         gapActionsEl.classList.add('hidden');
       } else if (missingEquity > 0) {
         statusPill.textContent = `חסר ${fmtILS(missingEquity)}`;
-        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/40 font-bold';
+        statusPill.className = 'text-[10px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium tnum';
         missingEl.textContent = fmtILS(missingEquity);
-        missingEl.className = 'text-sm font-bold text-amber-400';
+        missingEl.className = 'text-xs font-semibold text-amber-400 tnum';
         gapActionsEl.classList.remove('hidden');
       } else {
         statusPill.textContent = `עודף ${fmtILS(Math.abs(missingEquity))}`;
-        statusPill.className = 'text-[11px] px-2 py-0.5 rounded-full bg-blue-500/20 text-blue-300 border border-blue-500/40 font-bold';
+        statusPill.className = 'text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-medium tnum';
         missingEl.textContent = `עודף ${fmtILS(Math.abs(missingEquity))}`;
-        missingEl.className = 'text-sm font-bold text-blue-400';
+        missingEl.className = 'text-xs font-semibold text-indigo-300 tnum';
         gapActionsEl.classList.remove('hidden');
       }
 
@@ -1615,21 +1647,24 @@
       const diffShekel = targetRow.netWorthRealEstate - targetRow.netWorthStock;
       const diffEl = document.getElementById('kpi-diff-shekel');
       const badgeEl = document.getElementById('kpi-winner-badge');
+      const verdictCard = document.getElementById('kpi-verdict-card');
       diffEl.textContent = (diffShekel >= 0 ? '+' : '') + fmtILS(diffShekel);
       if (diffShekel >= 0) {
-        diffEl.className = 'text-2xl font-black text-emerald-400 mt-1';
-        badgeEl.textContent = '🏆 הנדל"ן מנצח באופק זה';
-        badgeEl.className = 'text-xs font-bold text-emerald-300 mt-0.5';
+        diffEl.className = 'text-2xl font-bold text-emerald-400 mt-1 tnum';
+        badgeEl.textContent = 'יתרון לנדל"ן באופק זה';
+        badgeEl.className = 'text-[11px] font-medium text-emerald-400/90 mt-1';
+        if (verdictCard) verdictCard.className = 'bg-[#13151c] border border-emerald-500/35 rounded-xl p-4';
       } else {
-        diffEl.className = 'text-2xl font-black text-rose-400 mt-1';
-        badgeEl.textContent = '📈 שוק ההון מנצח באופק זה';
-        badgeEl.className = 'text-xs font-bold text-rose-300 mt-0.5';
+        diffEl.className = 'text-2xl font-bold text-rose-400 mt-1 tnum';
+        badgeEl.textContent = 'יתרון לשוק ההון באופק זה';
+        badgeEl.className = 'text-[11px] font-medium text-rose-400/90 mt-1';
+        if (verdictCard) verdictCard.className = 'bg-[#13151c] border border-rose-500/35 rounded-xl p-4';
       }
 
       const initialMonthlyCF = (state.advanced.monthlyRent * (1 - state.advanced.maintenance / 100)) - sim.monthlyMortgagePmt;
       const cfEl = document.getElementById('kpi-monthly-cf');
       cfEl.textContent = (initialMonthlyCF >= 0 ? '+' : '') + fmtILS(initialMonthlyCF);
-      cfEl.className = `text-2xl font-black mt-1 ${initialMonthlyCF >= 0 ? 'text-emerald-400' : 'text-amber-400'}`;
+      cfEl.className = `text-2xl font-bold mt-1 tnum ${initialMonthlyCF >= 0 ? 'text-emerald-400' : 'text-slate-100'}`;
       document.getElementById('kpi-monthly-pmt').textContent = `החזר משכנתא: ${fmtILS(sim.monthlyMortgagePmt)}`;
 
       renderChart(sim);
@@ -1667,8 +1702,8 @@
         ? (state.noPb ? null : state.pbYear)
         : state.keyYears;
 
-      const pointRadii = chartRows.map(d => d.year === milestoneYear ? 8 : 3);
-      const pointColors = chartRows.map(d => d.year === milestoneYear ? '#facc15' : '#3b82f6');
+      const pointRadii = chartRows.map(d => d.year === milestoneYear ? 6 : 2.5);
+      const pointColors = chartRows.map(d => d.year === milestoneYear ? '#ffffff' : '#818cf8');
 
       if (mainChartInstance) {
         mainChartInstance.destroy();
@@ -1682,9 +1717,9 @@
             {
               label: state.mode === 'yad2' ? 'נדל"ן (יד 2)' : `נדל"ן מקבלן (${Math.round(state.paymentPlanUpfront*100)}/${Math.round((1-state.paymentPlanUpfront)*100)})`,
               data: reData,
-              borderColor: '#3b82f6',
-              backgroundColor: 'rgba(59, 130, 246, 0.15)',
-              borderWidth: 3,
+              borderColor: '#818cf8',
+              backgroundColor: 'rgba(99, 102, 241, 0.12)',
+              borderWidth: 2.5,
               pointRadius: pointRadii,
               pointBackgroundColor: pointColors,
               fill: true,
@@ -1693,10 +1728,10 @@
             {
               label: `שוק ההון (${state.stockReturn}% שנתי)`,
               data: stockData,
-              borderColor: '#10b981',
-              backgroundColor: 'rgba(16, 185, 129, 0.05)',
-              borderWidth: 2.5,
-              borderDash: [6, 6],
+              borderColor: '#34d399',
+              backgroundColor: 'rgba(16, 185, 129, 0.04)',
+              borderWidth: 2,
+              borderDash: [5, 5],
               pointRadius: 2,
               fill: false,
               tension: 0.2
@@ -1727,7 +1762,7 @@
                   const formatted = ySuffix === '%' ? val.toFixed(2) + '%' : fmtILS(val);
                   let extra = '';
                   if (context.datasetIndex === 0 && context.dataIndex + 1 === milestoneYear) {
-                    extra = state.mode === 'yad2' ? ' ⭐ [שנת פינוי-בינוי!]' : ' 🔑 [שנת קבלת מפתח!]';
+                    extra = state.mode === 'yad2' ? ' [שנת פינוי-בינוי]' : ' [שנת קבלת מפתח]';
                   }
                   return `${context.dataset.label}: ${formatted}${extra}`;
                 }
@@ -1782,19 +1817,18 @@
       }
 
       headEl.innerHTML = `
-        <tr class="border-b border-slate-700 text-slate-300 bg-slate-900/60">
-          <th class="py-2.5 px-2 text-right font-bold">ריבית \ ${state.mode === 'yad2' ? 'תרחיש פב → שנת יציאה' : 'מועד מסירה'}</th>
-          ${cols.map(c => `<th class="py-2.5 px-2 font-bold">${c.label}</th>`).join('')}
+        <tr class="text-slate-400">
+          <th class="py-2 px-2 text-right font-medium">ריבית \ ${state.mode === 'yad2' ? 'תרחיש פ"ב ← יציאה' : 'מועד מסירה'}</th>
+          ${cols.map(c => `<th class="py-2 px-2 font-medium">${c.label}</th>`).join('')}
         </tr>
       `;
 
       bodyEl.innerHTML = '';
       rates.forEach(r => {
         const tr = document.createElement('tr');
-        tr.className = 'border-b border-slate-800/60';
 
         const rateCell = document.createElement('td');
-        rateCell.className = 'py-2.5 px-2 text-right font-bold text-amber-300 bg-slate-900/40';
+        rateCell.className = 'py-2 px-2 text-right font-semibold text-slate-300 tnum';
         rateCell.textContent = r.toFixed(2) + '%';
         tr.appendChild(rateCell);
 
@@ -1815,13 +1849,13 @@
           let bg = '';
           let textCol = 'text-white';
           if (diff >= 3) {
-            bg = 'bg-emerald-600/75';
+            bg = 'bg-emerald-600/50';
           } else if (diff >= 0) {
-            bg = 'bg-emerald-700/45';
+            bg = 'bg-emerald-700/30';
           } else if (diff >= -2.5) {
-            bg = 'bg-rose-800/45';
+            bg = 'bg-rose-900/35';
           } else {
-            bg = 'bg-rose-600/75';
+            bg = 'bg-rose-800/55';
           }
 
           const isSelected = Math.abs(state.mortgageRate - r) < 0.04 && (
@@ -1831,10 +1865,10 @@
           );
 
           const td = document.createElement('td');
-          td.className = `py-2.5 px-2 rounded-lg m-0.5 heatmap-cell ${bg} ${textCol} ${isSelected ? 'heatmap-active' : ''}`;
+          td.className = `py-2 px-2 rounded-lg heatmap-cell tnum ${bg} ${textCol} ${isSelected ? 'heatmap-active' : ''}`;
           td.innerHTML = `
-            <div class="font-bold text-xs">${reCagr.toFixed(1)}%</div>
-            <div class="text-[10px] opacity-85">${fmtILS(rowH.netWorthRealEstate)}</div>
+            <div class="font-semibold text-xs">${reCagr.toFixed(1)}%</div>
+            <div class="text-[10px] text-white/70">${fmtILS(rowH.netWorthRealEstate)}</div>
           `;
           td.onclick = () => {
             state.mortgageRate = r;
@@ -1958,17 +1992,20 @@
       sim.yearsData.slice(1, maxTableYears).forEach(d => {
         const tr = document.createElement('tr');
         const isHorizon = d.year === state.horizon;
-        tr.className = `${isHorizon ? 'bg-blue-950/60 font-bold' : 'hover:bg-slate-800/40'} ${d.isMilestone ? 'border-r-4 border-r-yellow-400' : ''}`;
+        tr.className = `tnum ${isHorizon ? 'bg-indigo-500/10 font-semibold' : 'hover:bg-white/[0.02]'} ${d.isMilestone ? 'border-r-2 border-r-indigo-400' : ''}`;
+        const milestoneTag = d.isMilestone
+          ? `<span class="mr-1.5 text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 font-medium">${state.mode === 'yad2' ? 'פ"ב' : 'מפתח'}</span>`
+          : '';
         tr.innerHTML = `
-          <td class="py-2 px-2">${d.year} ${d.isMilestone ? (state.mode === 'yad2' ? '⭐' : '🔑') : ''}</td>
-          <td class="py-2 px-2">${fmtILS(d.propertyValue)}</td>
-          <td class="py-2 px-2 text-amber-300">${fmtILS(d.remainingMortgage)}</td>
-          <td class="py-2 px-2 ${d.cumulativeNetRentMinusMortgage >= 0 ? 'text-emerald-300' : 'text-rose-300'}">${fmtILS(d.cumulativeNetRentMinusMortgage)}</td>
-          <td class="py-2 px-2 text-purple-300">${fmtILS(d.cumulativeIdleCashProfit)}</td>
-          <td class="py-2 px-2 ${d.netProfitOnSale >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtILS(d.netProfitOnSale)}</td>
-          <td class="py-2 px-2 text-blue-300 font-semibold">${fmtILS(d.netWorthRealEstate)}</td>
-          <td class="py-2 px-2 font-bold ${d.cagrTotalCapital >= d.cagrStock ? 'text-emerald-400' : 'text-rose-400'}">${fmtPct(d.cagrTotalCapital)}</td>
-          <td class="py-2 px-2 text-slate-300">${fmtILS(d.netWorthStock)} (${fmtPct(d.cagrStock)})</td>
+          <td class="py-2 px-2.5 text-slate-200">${d.year}${milestoneTag}</td>
+          <td class="py-2 px-2.5 text-slate-200">${fmtILS(d.propertyValue)}</td>
+          <td class="py-2 px-2.5 text-slate-400">${fmtILS(d.remainingMortgage)}</td>
+          <td class="py-2 px-2.5 ${d.cumulativeNetRentMinusMortgage >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtILS(d.cumulativeNetRentMinusMortgage)}</td>
+          <td class="py-2 px-2.5 text-slate-400">${fmtILS(d.cumulativeIdleCashProfit)}</td>
+          <td class="py-2 px-2.5 ${d.netProfitOnSale >= 0 ? 'text-emerald-400' : 'text-rose-400'}">${fmtILS(d.netProfitOnSale)}</td>
+          <td class="py-2 px-2.5 text-white font-semibold">${fmtILS(d.netWorthRealEstate)}</td>
+          <td class="py-2 px-2.5 font-semibold ${d.cagrTotalCapital >= d.cagrStock ? 'text-emerald-400' : 'text-rose-400'}">${fmtPct(d.cagrTotalCapital)}</td>
+          <td class="py-2 px-2.5 text-slate-300">${fmtILS(d.netWorthStock)} <span class="text-slate-500">(${fmtPct(d.cagrStock)})</span></td>
         `;
         tbody.appendChild(tr);
       });
@@ -2191,8 +2228,22 @@
       getState: () => state,
       syncDefaultEquityToRequired,
       syncInputsFromState,
-      recalculateAndRender
+      recalculateAndRender,
+      switchWorkspace,
+      showSimToast
     };
+
+    // Close presets dropdown when clicking outside
+    if (typeof document !== 'undefined' && document.addEventListener) {
+      document.addEventListener('click', (e) => {
+        const menu = document.getElementById('presets-menu');
+        const btn = document.getElementById('btn-presets-menu');
+        if (!menu || menu.classList.contains('hidden')) return;
+        if (!menu.contains(e.target) && (!btn || !btn.contains(e.target))) {
+          menu.classList.add('hidden');
+        }
+      });
+    }
 
     // Initialize on load
     window.addEventListener('DOMContentLoaded', () => {
