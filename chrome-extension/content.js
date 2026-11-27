@@ -83,6 +83,29 @@
       .join(',');
   }
 
+  function writeListingsAtomically(parser, incomingListings, extraPayload, onDone) {
+    const targetKeys = incomingListings
+      .map(function (l) { return parser.getListingStorageKey(l); })
+      .filter(Boolean);
+    chrome.storage.local.get(targetKeys, function (existingSubset) {
+      const res = parser.buildAtomicStoragePatch(existingSubset || {}, incomingListings);
+      const payload = Object.assign({}, res.patch, extraPayload || {});
+      chrome.storage.local.set(payload, function () {
+        chrome.storage.local.get(null, function (allData) {
+          const totals = parser.collectListingsFromStorageMap(allData || {}, STORAGE_BATCH_KEY);
+          if (typeof onDone === 'function') {
+            onDone({
+              addedCount: res.addedCount,
+              updatedCount: res.updatedCount,
+              totalCount: totals.listings.length,
+              totalWithDescription: totals.totalWithDescription
+            });
+          }
+        });
+      });
+    });
+  }
+
   function recordCurrentPagePassively(expectNewCards) {
     if (!autoRecordEnabled) {
       updateHud('', false);
@@ -96,42 +119,42 @@
     const nowIso = new Date().toISOString();
     const isSpaNavigated = curUrl !== initialSsrUrl;
 
-    chrome.storage.local.get([STORAGE_BATCH_KEY, STORAGE_SEARCHES_KEY], function (data) {
-      const existing = data && Array.isArray(data[STORAGE_BATCH_KEY]) ? data[STORAGE_BATCH_KEY] : [];
-      const searches = data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : [];
-
-      if (isItemPagePath(path)) {
-        const res = parser.extractAdDetailFromDoc(document, curUrl, nowIso);
-        if (!res || !res.ok || !res.listing) {
-          if (retryCount < 6) {
-            retryCount++;
-            settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 800);
-          }
-          updateHud('הקלטה פעילה · ממתין לטעינת מודעה...', true);
-          return;
+    if (isItemPagePath(path)) {
+      const res = parser.extractAdDetailFromDoc(document, curUrl, nowIso);
+      if (!res || !res.ok || !res.listing) {
+        if (retryCount < 6) {
+          retryCount++;
+          settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 800);
         }
-        const merged = parser.mergeIntoExtensionBatch(existing, [res.listing]);
-        const payload = {};
-        payload[STORAGE_BATCH_KEY] = merged.listings;
-        chrome.storage.local.set(payload, function () {
-          lastRecordedSignature = 'item:' + (res.listing.sourceId || curUrl);
-          updateHud('הקלטה פעילה · נשמר תיאור מלא (סה"כ ' + merged.listings.length + ' · ' + merged.totalWithDescription + ' עם תיאור)', true);
-        });
+        updateHud('הקלטה פעילה · ממתין לטעינת מודעה...', true);
+        return;
+      }
+      writeListingsAtomically(parser, [res.listing], null, function (stats) {
+        lastRecordedSignature = 'item:' + (res.listing.sourceId || curUrl);
+        updateHud('הקלטה פעילה · נשמר תיאור מלא (סה"כ ' + stats.totalCount + ' · ' + stats.totalWithDescription + ' עם תיאור)', true);
+      });
+      return;
+    }
+
+    if (isSearchPagePath(path)) {
+      const res = parser.extractSearchListingsFromDoc(document, curUrl, nowIso, { preferDom: isSpaNavigated });
+      const sig = buildListingsSignature(res && res.listings);
+
+      // After SPA pagination, Next.js may take 0.5-2.5s to swap out old page cards
+      if ((!res || !res.ok || !sig || (expectNewCards && sig === lastRecordedSignature)) && retryCount < 6) {
+        retryCount++;
+        updateHud('הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' נטען...', true);
+        settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 750);
         return;
       }
 
-      if (isSearchPagePath(path)) {
-        const res = parser.extractSearchListingsFromDoc(document, curUrl, nowIso, { preferDom: isSpaNavigated });
-        const sig = buildListingsSignature(res && res.listings);
+      if (!res || !res.ok || !res.listings || res.listings.length === 0) {
+        updateHud('הקלטה פעילה · לא זוהו כרטיסי מודעות בעמוד זה', true);
+        return;
+      }
 
-        // After SPA pagination, Next.js may take 0.5-2.5s to swap out old page cards
-        if ((!res || !res.ok || !sig || (expectNewCards && sig === lastRecordedSignature)) && retryCount < 6) {
-          retryCount++;
-          updateHud('הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' נטען...', true);
-          settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 750);
-          return;
-        }
-
+      chrome.storage.local.get([STORAGE_SEARCHES_KEY], function (data) {
+        const searches = data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : [];
         const parsedUrl = parser.parseSearchUrlParams(curUrl);
         const nextSearches = searches.slice();
         if (parsedUrl) {
@@ -145,26 +168,18 @@
             capturedAt: nowIso
           });
         }
-
-        if (!res || !res.ok || !res.listings || res.listings.length === 0) {
-          updateHud('הקלטה פעילה · לא זוהו כרטיסי מודעות בעמוד זה', true);
-          return;
-        }
-
-        const merged = parser.mergeIntoExtensionBatch(existing, res.listings);
-        const payload = {};
-        payload[STORAGE_BATCH_KEY] = merged.listings;
-        payload[STORAGE_SEARCHES_KEY] = nextSearches.slice(0, 20);
-        chrome.storage.local.set(payload, function () {
+        const extra = {};
+        extra[STORAGE_SEARCHES_KEY] = nextSearches.slice(0, 20);
+        writeListingsAtomically(parser, res.listings, extra, function (stats) {
           lastRecordedSignature = sig;
           updateHud(
-            'הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' · סה"כ ' + merged.listings.length +
-            ' מודעות (+' + merged.addedCount + ' חדשות)',
+            'הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' · סה"כ ' + stats.totalCount +
+            ' מודעות (+' + stats.addedCount + ' חדשות)',
             true
           );
         });
-      }
-    });
+      });
+    }
   }
 
   function schedulePassiveRecord(expectNewCards) {

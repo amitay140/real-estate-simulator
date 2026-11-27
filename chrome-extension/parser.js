@@ -463,6 +463,82 @@
     return { ok: true, source, listing: best };
   }
 
+  const ITEM_KEY_PREFIX = 'yad2_item:';
+
+  function getListingStorageKey(item) {
+    if (!item || typeof item !== 'object') return '';
+    const raw = item.sourceId || item.url || (item.address + '|' + item.price);
+    return raw ? (ITEM_KEY_PREFIX + raw) : '';
+  }
+
+  function mergeSingleItem(prev, next) {
+    if (!prev) return { ...next };
+    if (!next) return { ...prev };
+    return {
+      ...prev,
+      ...next,
+      price: next.price || prev.price,
+      sqm: next.sqm || prev.sqm,
+      rooms: next.rooms || prev.rooms,
+      floor: next.floor !== null && next.floor !== undefined ? next.floor : prev.floor,
+      street: next.street || prev.street,
+      houseNumber: next.houseNumber || prev.houseNumber,
+      city: next.city || prev.city,
+      neighbourhood: next.neighbourhood || prev.neighbourhood,
+      address: next.address || prev.address,
+      description: trimStr(next.description).length >= trimStr(prev.description).length
+        ? trimStr(next.description)
+        : trimStr(prev.description),
+      capturedAt: next.capturedAt || prev.capturedAt
+    };
+  }
+
+  // Atomic per-key storage patch builder: safe for parallel tabs recording simultaneously!
+  function buildAtomicStoragePatch(existingMap, incomingListings) {
+    const patch = {};
+    let addedCount = 0;
+    let updatedCount = 0;
+    const incoming = Array.isArray(incomingListings) ? incomingListings : [];
+    for (let i = 0; i < incoming.length; i++) {
+      const item = incoming[i];
+      const key = getListingStorageKey(item);
+      if (!key) continue;
+      const cur = (existingMap && existingMap[key]) || patch[key] || null;
+      if (!cur) {
+        patch[key] = { ...item };
+        addedCount++;
+      } else {
+        patch[key] = mergeSingleItem(cur, item);
+        updatedCount++;
+      }
+    }
+    return { patch, addedCount, updatedCount };
+  }
+
+  function collectListingsFromStorageMap(storageAll, legacyArrayKey) {
+    const map = new Map();
+    if (storageAll && typeof storageAll === 'object') {
+      // Backwards-compatible read of any legacy array items first
+      const legacy = legacyArrayKey && Array.isArray(storageAll[legacyArrayKey]) ? storageAll[legacyArrayKey] : [];
+      for (let i = 0; i < legacy.length; i++) {
+        const k = getListingStorageKey(legacy[i]);
+        if (k) map.set(k, legacy[i]);
+      }
+      // Atomic per-item keys take precedence and merge cleanly
+      const keys = Object.keys(storageAll);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (!k.startsWith(ITEM_KEY_PREFIX)) continue;
+        const val = storageAll[k];
+        if (!val || typeof val !== 'object') continue;
+        map.set(k, mergeSingleItem(map.get(k), val));
+      }
+    }
+    const listings = Array.from(map.values());
+    const totalWithDescription = listings.filter(l => trimStr(l.description).length >= 10).length;
+    return { listings, totalWithDescription };
+  }
+
   // --- Batch Deduplication & Pass-1 + Pass-2 Merge ---
   function mergeIntoExtensionBatch(existingListings, incomingListings) {
     const map = new Map();
@@ -738,9 +814,13 @@
   }
 
   return {
+    ITEM_KEY_PREFIX,
     extractItemIdFromUrl,
     extractSearchListingsFromDoc,
     extractAdDetailFromDoc,
+    getListingStorageKey,
+    buildAtomicStoragePatch,
+    collectListingsFromStorageMap,
     mergeIntoExtensionBatch,
     parseSearchUrlParams,
     buildFilteredSearchUrl,

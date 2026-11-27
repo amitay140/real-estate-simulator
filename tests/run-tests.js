@@ -1164,6 +1164,19 @@
     // Verify seamless handoff into DealRanker.mergeListingSnapshots
     const dr = DealRanker.mergeListingSnapshots([], batch.listings);
     assert(dr.listings.length === 1 && dr.listings[0].canonicalId === 'yad2:rg1001' && dr.listings[0].hasExactAddress === true, 'Seamless handoff to DealRanker');
+
+    // Parallel-tab atomic storage test: Tab 1 & Tab 2 writing concurrently never overwrite each other
+    const sharedStorage = {};
+    const pTab1 = Yad2PassiveParser.buildAtomicStoragePatch(sharedStorage, [
+      { sourceId: 'tab1_a', price: 1900000, sqm: 62, rooms: 3, description: '' }
+    ]);
+    const pTab2 = Yad2PassiveParser.buildAtomicStoragePatch(sharedStorage, [
+      { sourceId: 'tab2_b', price: 2050000, sqm: 68, rooms: 3, description: 'תיאור מלא מטאב 2' }
+    ]);
+    Object.assign(sharedStorage, pTab1.patch);
+    Object.assign(sharedStorage, pTab2.patch);
+    const collected = Yad2PassiveParser.collectListingsFromStorageMap(sharedStorage);
+    assert(collected.listings.length === 2 && collected.totalWithDescription === 1, 'Parallel tabs preserved both items atomically without clobbering');
   });
 
   test('Yad2PassiveParser records URL params & builds filtered search URLs in both minmax and range syntax', () => {

@@ -420,7 +420,18 @@
       }
     ].concat(presets);
 
-    linksEl.innerHTML = allLinks.map(function (item) {
+    const pageLinksHtml = [1, 2, 3, 4, 5].map(function (p) {
+      const pUrl = p === 1 ? customUrl : parser.buildFilteredSearchUrl(customUrl, { extraParams: { page: p } });
+      return '<a href="' + escapeHtml(pUrl) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-md bg-[#13151c] hover:bg-indigo-500/20 border border-[#262a36] hover:border-indigo-500/40 text-slate-200 text-[11px] font-semibold transition tnum">עמוד ' + p + ' ↗</a>';
+    }).join('');
+
+    const pagesStrip =
+      '<div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-1.5 pt-1">' +
+        '<span class="text-[11px] text-slate-400 ml-1">פתיחה מהירה לפי עמודים (Cmd+Click במקביל — ההקלטה תומכת בטאבים מקביליים):</span>' +
+        pageLinksHtml +
+      '</div>';
+
+    linksEl.innerHTML = pagesStrip + allLinks.map(function (item) {
       const cls = item.highlight
         ? 'block p-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold transition'
         : 'block p-2.5 rounded-lg bg-[#0a0b0f] hover:bg-[#171a24] border border-[#22252f] text-slate-200 font-medium transition';

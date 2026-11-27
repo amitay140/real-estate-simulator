@@ -38,11 +38,16 @@
 
   function loadStore() {
     return new Promise(function (resolve) {
-      chrome.storage.local.get([STORAGE_BATCH_KEY, STORAGE_RECORD_KEY, STORAGE_SEARCHES_KEY], function (data) {
+      chrome.storage.local.get(null, function (data) {
+        const all = data || {};
+        const collected = window.Yad2PassiveParser
+          ? window.Yad2PassiveParser.collectListingsFromStorageMap(all, STORAGE_BATCH_KEY)
+          : { listings: Array.isArray(all[STORAGE_BATCH_KEY]) ? all[STORAGE_BATCH_KEY] : [] };
         resolve({
-          listings: data && Array.isArray(data[STORAGE_BATCH_KEY]) ? data[STORAGE_BATCH_KEY] : [],
-          recording: Boolean(data && data[STORAGE_RECORD_KEY]),
-          searches: data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : []
+          listings: collected.listings,
+          recording: Boolean(all[STORAGE_RECORD_KEY]),
+          searches: Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [],
+          rawAll: all
         });
       });
     });
@@ -51,6 +56,26 @@
   function saveStore(partial) {
     return new Promise(function (resolve) {
       chrome.storage.local.set(partial, resolve);
+    });
+  }
+
+  function saveListingsAtomically(incomingListings, extraPayload) {
+    return new Promise(function (resolve) {
+      const parser = window.Yad2PassiveParser;
+      const targetKeys = incomingListings.map(function (l) { return parser.getListingStorageKey(l); }).filter(Boolean);
+      chrome.storage.local.get(targetKeys, function (existingSubset) {
+        const res = parser.buildAtomicStoragePatch(existingSubset || {}, incomingListings);
+        const payload = Object.assign({}, res.patch, extraPayload || {});
+        chrome.storage.local.set(payload, function () {
+          loadStore().then(function (updatedStore) {
+            resolve({
+              addedCount: res.addedCount,
+              updatedCount: res.updatedCount,
+              store: updatedStore
+            });
+          });
+        });
+      });
     });
   }
 
@@ -170,7 +195,6 @@
     }
 
     const store = await loadStore();
-    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(store.listings, res.listings);
     const searches = store.searches.slice();
     if (res.urlInfo && res.urlInfo.url) {
       const idx = searches.findIndex(function (s) { return s && s.url === res.urlInfo.url; });
@@ -183,14 +207,13 @@
         capturedAt: new Date().toISOString()
       });
     }
-    const payload = {};
-    payload[STORAGE_BATCH_KEY] = merged.listings;
-    payload[STORAGE_SEARCHES_KEY] = searches.slice(0, 20);
-    await saveStore(payload);
-    renderStats(merged.listings, payload[STORAGE_SEARCHES_KEY]);
-    if (payload[STORAGE_SEARCHES_KEY][0]) renderUrlBuilder(payload[STORAGE_SEARCHES_KEY][0].url);
+    const extra = {};
+    extra[STORAGE_SEARCHES_KEY] = searches.slice(0, 20);
+    const saved = await saveListingsAtomically(res.listings, extra);
+    renderStats(saved.store.listings, saved.store.searches);
+    if (saved.store.searches[0]) renderUrlBuilder(saved.store.searches[0].url);
     setStatus(
-      'נאספו ' + res.listings.length + ' מודעות (' + res.source + '): נוספו ' + merged.addedCount + ', עודכנו ' + merged.updatedCount + '.',
+      'נאספו ' + res.listings.length + ' מודעות (' + res.source + '): נוספו ' + saved.addedCount + ', עודכנו ' + saved.updatedCount + '.',
       'ok'
     );
   }
@@ -203,12 +226,8 @@
       return;
     }
 
-    const store = await loadStore();
-    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(store.listings, [res.listing]);
-    const payload = {};
-    payload[STORAGE_BATCH_KEY] = merged.listings;
-    await saveStore(payload);
-    renderStats(merged.listings, store.searches);
+    const saved = await saveListingsAtomically([res.listing], null);
+    renderStats(saved.store.listings, saved.store.searches);
     const hasDesc = res.listing.description && res.listing.description.trim().length >= 10;
     setStatus(
       'נשמרה מודעה (' + (res.listing.address || res.listing.sourceId || 'ללא כתובת') + ')' +
@@ -249,10 +268,14 @@
   }
 
   async function onClearBatch() {
-    const payload = {};
-    payload[STORAGE_BATCH_KEY] = [];
-    payload[STORAGE_SEARCHES_KEY] = [];
-    await saveStore(payload);
+    const store = await loadStore();
+    const keysToRemove = Object.keys(store.rawAll || {}).filter(function (k) {
+      return k.startsWith('yad2_item:') || k === STORAGE_BATCH_KEY || k === STORAGE_SEARCHES_KEY;
+    });
+    await new Promise(function (resolve) {
+      if (keysToRemove.length === 0) return resolve();
+      chrome.storage.local.remove(keysToRemove, resolve);
+    });
     renderStats([], []);
     renderUrlBuilder(null);
     setStatus('האצווה המקומית נוקתה.', '');
