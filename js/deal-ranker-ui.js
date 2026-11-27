@@ -253,19 +253,25 @@
       : '';
 
     if (!meta || !meta.totalPages) {
-      const needsRenovUrl = activeUrl
-        ? parser.buildFilteredSearchUrl(activeUrl, { propertyCondition: '5', sort: 'price-asc', priceOnly: 1 })
-        : '#';
+      const starterPages = parser.pickNextPagesToOpen(0, [], 3);
+      const starterLabel = starterPages.length > 1
+        ? 'פתח עמודים ' + starterPages[0] + '–' + starterPages[starterPages.length - 1] + ' במקביל'
+        : 'פתח עמוד 1';
       progressEl.innerHTML =
         '<div class="flex flex-wrap items-center gap-2 text-slate-400">' +
-          '<span>פתח את עמוד 1 ביד2 (כשהקלטת התוסף על Play) — מספר הדפים והתוצאות ייקלטו אוטומטית.</span>' +
-          '<a href="' + escapeHtml(needsRenovUrl) + '" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline font-medium">דרוש שיפוץ בלבד ↗</a>' +
+          '<button type="button" onclick="DealRankerUI.openNextPagesBatch()" class="px-2.5 py-1 rounded-md bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold transition">' + starterLabel + ' ↗</button>' +
+          '<span>פתח עם Play פעיל בתוסף — מספר הדפים והתוצאות ייקלטו אוטומטית.</span>' +
         '</div>' +
         '<div>' + ceilingHtml + '</div>';
       return;
     }
 
     const capturedSet = new Set(Array.isArray(meta.capturedPages) ? meta.capturedPages : []);
+    const nextPages = parser.pickNextPagesToOpen(meta.totalPages, Array.from(capturedSet), 5);
+    const nextBatchBtn = nextPages.length > 0
+      ? '<button type="button" onclick="DealRankerUI.openNextPagesBatch()" class="px-2.5 py-0.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition tnum">פתח ' + nextPages.length + ' עמודים הבאים (' + nextPages.join(', ') + ') ↗</button>'
+      : '<span class="text-emerald-400 font-semibold">כל העמודים הוקלטו</span>';
+
     const visiblePages = Math.min(Math.max(meta.totalPages, 1), 10);
     const pageChips = [];
     for (let p = 1; p <= visiblePages; p++) {
@@ -290,7 +296,8 @@
 
     progressEl.innerHTML =
       '<div class="flex flex-wrap items-center gap-1.5">' +
-        '<span class="text-slate-300 font-semibold tnum ml-1">' +
+        nextBatchBtn +
+        '<span class="text-slate-300 font-semibold tnum mr-1">' +
           (meta.totalResults ? meta.totalResults + ' תוצאות · ' : '') +
           capturedSet.size + ' / ' + meta.totalPages + ' עמודים:' +
         '</span>' +
@@ -298,6 +305,50 @@
         (meta.totalPages > 10 ? '<span class="text-slate-500 tnum">... (' + meta.totalPages + ')</span>' : '') +
       '</div>' +
       '<div class="flex flex-wrap items-center gap-2">' + (stopBadge || ceilingHtml) + '</div>';
+  }
+
+  function openNextPagesBatch() {
+    const parser = globalRoot.Yad2PassiveParser;
+    if (!parser) return;
+    const activeUrl = getActiveYad2SearchUrl();
+    if (!activeUrl) return;
+
+    const activeKey = parser.normalizeSearchKey(activeUrl);
+    const metaMap = rankerState.searchMeta || {};
+    let meta = activeKey && metaMap[activeKey] ? metaMap[activeKey] : null;
+    if (!meta) {
+      const entries = Object.values(metaMap).filter(Boolean);
+      if (entries.length > 0) {
+        entries.sort(function (a, b) {
+          return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0);
+        });
+        meta = entries[0];
+      }
+    }
+
+    const totalPages = meta && meta.totalPages ? meta.totalPages : 0;
+    const capturedPages = meta && Array.isArray(meta.capturedPages) ? meta.capturedPages : [];
+    const pages = parser.pickNextPagesToOpen(totalPages, capturedPages, totalPages > 0 ? 5 : 3);
+    if (pages.length === 0) {
+      setStatus('כל העמודים בחיפוש זה כבר הוקלטו.', 'info');
+      return;
+    }
+
+    let blocked = 0;
+    pages.forEach(function (p) {
+      const pUrl = p === 1 ? activeUrl : parser.buildFilteredSearchUrl(activeUrl, { extraParams: { page: p } });
+      const win = globalRoot.open(pUrl, '_blank', 'noopener');
+      if (!win) blocked++;
+    });
+
+    if (blocked > 0) {
+      setStatus(
+        'כרום חסם ' + blocked + ' חלונות קופצים — לחץ פעם אחת על אייקון החסימה בשורת הכתובת ובחר "אפשר תמיד חלונות קופצים", ואז לחץ שוב.',
+        'warn'
+      );
+    } else {
+      setStatus('נפתחו ' + pages.length + ' עמודים (' + pages.join(', ') + ') — ההקלטה הפסיבית תקלוט אותם במקביל ותסנכרן אוטומטית לטבלה.', 'info');
+    }
   }
 
   async function fetchNeighborhoodBenchmark() {
@@ -826,6 +877,7 @@
     toggleUnderwritingDrawer,
     toggleLlmDrawer,
     renderSearchProgress,
+    openNextPagesBatch,
     fetchNeighborhoodBenchmark,
     importRawListings,
     clearAllListings,

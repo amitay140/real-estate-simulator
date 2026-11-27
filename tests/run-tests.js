@@ -1222,6 +1222,11 @@
     const ceil = Yad2PassiveParser.computeSearchBreakEvenCeiling(36000, { refSqm: 68, extraInteriorSqm: 12, minUpliftPct: 25 });
     // (68 + 12) * 36000 = 2,880,000 -> / 1.25 = 2,304,000 -> rounded to 2,300,000
     assert(ceil && ceil.maxAskingPrice === 2300000, 'Break-even max asking price = 2.30M, got ' + (ceil && ceil.maxAskingPrice));
+
+    // Dynamic next-pages batch picker (bookmark-folder style, capped at 5)
+    assert(Yad2PassiveParser.pickNextPagesToOpen(0, [], 3).join(',') === '1,2,3', 'Starter batch opens 1,2,3');
+    assert(Yad2PassiveParser.pickNextPagesToOpen(10, [1], 5).join(',') === '2,3,4,5', 'After page 1 of 10, picks pages 2..5 (up to 50%)');
+    assert(Yad2PassiveParser.pickNextPagesToOpen(10, [1, 2, 3, 4, 5], 5).join(',') === '6,7,8,9,10', 'Next batch picks remaining 6..10');
   });
 
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');

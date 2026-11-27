@@ -933,6 +933,35 @@
     };
   }
 
+  // Pick the next small batch of uncaptured pages (up to 50% of totalPages, capped at maxBatch=5)
+  function pickNextPagesToOpen(totalPages, capturedPages, maxBatch) {
+    const cap = Math.max(1, Math.min(5, Number(maxBatch) || 5));
+    const captured = new Set(Array.isArray(capturedPages) ? capturedPages.map(Number) : []);
+    const knownTotal = Number(totalPages) > 0 ? Math.round(Number(totalPages)) : 0;
+
+    if (knownTotal <= 0) {
+      // Before Page 1 is visited, open a small starter batch (1..3)
+      const starter = [];
+      for (let p = 1; p <= Math.min(3, cap); p++) {
+        if (!captured.has(p)) starter.push(p);
+      }
+      return starter;
+    }
+
+    const targetLimit = Math.min(knownTotal, Math.max(cap, Math.ceil(knownTotal * 0.5)));
+    const next = [];
+    for (let p = 1; p <= targetLimit && next.length < cap; p++) {
+      if (!captured.has(p)) next.push(p);
+    }
+    // If first half is all captured, pick remaining uncaptured pages up to cap
+    if (next.length === 0) {
+      for (let p = targetLimit + 1; p <= knownTotal && next.length < cap; p++) {
+        if (!captured.has(p)) next.push(p);
+      }
+    }
+    return next;
+  }
+
   return {
     ITEM_KEY_PREFIX,
     extractItemIdFromUrl,
@@ -946,6 +975,7 @@
     normalizeSearchKey,
     extractSearchPaginationMeta,
     computeSearchBreakEvenCeiling,
+    pickNextPagesToOpen,
     buildFilteredSearchUrl,
     generateSearchSliceLinks
   };
