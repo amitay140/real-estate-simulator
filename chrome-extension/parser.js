@@ -582,6 +582,14 @@
         : String(opts.propertyCondition);
     }
 
+    if (opts.priceOnly !== undefined && opts.priceOnly !== null && opts.priceOnly !== '') {
+      if (opts.priceOnly === false || opts.priceOnly === 0 || opts.priceOnly === '0') {
+        delete next.priceOnly;
+      } else {
+        next.priceOnly = '1';
+      }
+    }
+
     if (opts.extraParams && typeof opts.extraParams === 'object') {
       const extraKeys = Object.keys(opts.extraParams);
       for (let i = 0; i < extraKeys.length; i++) {
@@ -604,6 +612,7 @@
             label: 'דרוש שיפוץ בלבד (הנחה מקסימלית) · קומה ≤4 · עד ₪2.7M',
             property: '1',
             propertyCondition: '5',
+            priceOnly: 1,
             minRooms: 2.5,
             maxRooms: 4,
             maxFloor: 4,
@@ -613,6 +622,7 @@
             label: '2.5–3 חד׳ · קומה ≤4 · עד ₪2.3M (יעד פ"ב קלאסי)',
             property: '1',
             propertyCondition: '2,3,5',
+            priceOnly: 1,
             minRooms: 2.5,
             maxRooms: 3,
             maxFloor: 4,
@@ -622,6 +632,7 @@
             label: '3–3.5 חד׳ · קומה ≤4 · ₪2.0M–2.6M',
             property: '1',
             propertyCondition: '2,3,5',
+            priceOnly: 1,
             minRooms: 3,
             maxRooms: 3.5,
             maxFloor: 4,
@@ -632,6 +643,7 @@
             label: '3.5–4 חד׳ · קומה ≤4 · ₪2.3M–2.9M',
             property: '1',
             propertyCondition: '2,3,5',
+            priceOnly: 1,
             minRooms: 3.5,
             maxRooms: 4,
             maxFloor: 4,

@@ -404,6 +404,7 @@
     const customUrl = parser.buildFilteredSearchUrl(templateUrl, {
       property: '1',
       propertyCondition: '2,3,5',
+      priceOnly: 1,
       maxPrice,
       minRooms,
       maxRooms,
