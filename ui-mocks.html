@@ -1,0 +1,717 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>UI Design Mocks — שדרוג עיצוב וארכיטקטורת מידע לסימולטור</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Heebo:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: 'Heebo', system-ui, -apple-system, sans-serif;
+      margin: 0;
+      background: #07090d;
+      color: #f1f5f9;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .mock-panel { display: none; }
+    .mock-panel.active { display: block; }
+    /* Subtle range styling for mocks */
+    input[type="range"].clean-range {
+      -webkit-appearance: none;
+      appearance: none;
+      height: 4px;
+      border-radius: 999px;
+      outline: none;
+    }
+    input[type="range"].clean-range::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      cursor: pointer;
+      border: 2px solid currentColor;
+      background: #fff;
+    }
+    .gold-range { background: rgba(212, 175, 55, 0.25); color: #d4af37; }
+    .swiss-range { background: #e2e8f0; color: #1e40af; }
+    .linear-range { background: #272b36; color: #6366f1; }
+  </style>
+</head>
+<body class="min-h-screen">
+
+  <!-- =================================================================== -->
+  <!-- SHOWCASE SWITCHER BAR (Not part of the app — lets user pick mocks)  -->
+  <!-- =================================================================== -->
+  <nav class="sticky top-0 z-50 bg-[#0b0e14]/95 backdrop-blur border-b border-white/10">
+    <div class="max-w-[1440px] mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
+        <span class="text-xs font-bold tracking-wide text-slate-200">גלריית מוקאפים אינטראקטיבית — בחר כיוון עיצובי או שלב ביניהם</span>
+      </div>
+      <div class="inline-flex flex-wrap gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
+        <button id="tab-audit" onclick="showMock('audit')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-white text-slate-950">
+          0. ביקורת UI והשוואה
+        </button>
+        <button id="tab-mockA" onclick="showMock('mockA')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white">
+          A. Private Banking Dark (סרגל צד)
+        </button>
+        <button id="tab-mockB" onclick="showMock('mockB')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white">
+          B. Swiss Editorial Light (בהיר יוקרתי)
+        </button>
+        <button id="tab-mockC" onclick="showMock('mockC')" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white">
+          C. Quant Terminal (2 סביבות עבודה)
+        </button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- =================================================================== -->
+  <!-- TAB 0: EXPERT UI AUDIT & MIX-AND-MATCH MATRIX                       -->
+  <!-- =================================================================== -->
+  <section id="panel-audit" class="mock-panel active max-w-5xl mx-auto px-5 py-10 space-y-8">
+    <div class="space-y-2 border-b border-white/10 pb-6">
+      <p class="text-xs uppercase tracking-widest text-slate-400 font-semibold">UI / UX Architecture Review</p>
+      <h1 class="text-2xl md:text-3xl font-extrabold text-white">איך הופכים את הסימולטור מכלי עמוס למוצר פיננסי ברמת Private Banking</h1>
+      <p class="text-sm text-slate-400 max-w-3xl">סקירה מקצועית של הקוד הנוכחי (<code>real_estate_vs_stock_simulator-v2.html</code> + <code>market-ui.js</code>) ו-3 כיווני עיצוב וארגון מידע שאפשר לבחור מהם או לשלב ביניהם.</p>
+    </div>
+
+    <!-- 5 Findings Grid -->
+    <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-rose-400">בעיה #1</span>
+          <span class="text-xs font-mono text-slate-400 tnum">73 אימוג׳ים בקוד</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">עודף אימוג׳ים שיוצר תחושה "ילדותית"</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">כמעט כל כפתור, כותרת, תווית ואזהרה כוללים אימוג׳י צבעוני. במערכות פיננסיות פרימיום מחליפים אותם באייקוני SVG דקים (1.5px stroke) בצבע מונוכרומטי, ורק איפה שהם באמת עוזרים לסריקה.</p>
+      </div>
+
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-rose-400">בעיה #2</span>
+          <span class="text-xs font-mono text-slate-400 tnum">6 צבעי ניאון</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">פלטת "קשת בענן" ללא היררכיה</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">כחול, ירוק, צהוב, סגול, ורוד וכתום מתחרים כולם על תשומת הלב בו-זמנית — אפילו בתוך הסליידרים. הפתרון: ממשק ניטרלי רגוע + <strong>2 צבעים סמנטיים בלבד</strong> (נדל"ן מול שוק ההון).</p>
+      </div>
+
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-amber-400">בעיה #3</span>
+          <span class="text-xs font-mono text-slate-400 tnum">~205px דביקים</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">רצועה עליונה כפולה שאוכלת 30% מהמסך</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">גם ההדר וגם 2 שורות הפרמטרים דביקים (sticky), מה שמשאיר חלון צר מאוד לגרפים ולמפת החום. העברה ל<strong>סרגל צד קבוע</strong> (Mock A) או <strong>סרגל תמציתי + טאבים</strong> (Mock C) פותחת את כל שטח העבודה.</p>
+      </div>
+
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-amber-400">בעיה #4</span>
+          <span class="text-xs font-mono text-slate-400">רעש בהדר</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">כפתורי "טסט 1–4" תופסים את הנדל"ן הכי יקר</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">5 כפתורי תרחישי בדיקה יושבים בשורה הראשונה של העמוד. הם צריכים להיכנס לתוך תפריט נפתח נקי (<code>תרחישים שמורים ▾</code>) יחד עם כפתור האיפוס.</p>
+      </div>
+
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-sky-400">בעיה #5</span>
+          <span class="text-xs font-mono text-slate-400">ארכיטקטורת מידע</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">ערבוב "מחקר שוק" ו"סימולציית תשואה"</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">חוקר השוק ובודק הכתובות/GIS דחוסים בתוך קופסה מתקפלת בין ה-KPI למפת החום. הפרדה לטאבים נקיים או למסך מחקר ייעודי נותנת לכל כלי לנשום.</p>
+      </div>
+
+      <div class="bg-[#11151d] border border-white/10 rounded-xl p-5 space-y-2">
+        <div class="flex items-center justify-between">
+          <span class="text-xs font-bold text-emerald-400">שדרוג #6</span>
+          <span class="text-xs font-mono text-slate-400">Typography</span>
+        </div>
+        <h3 class="text-sm font-bold text-white">מספרים בטבלה ובגרירה (`tabular-nums`)</h3>
+        <p class="text-xs text-slate-400 leading-relaxed">שימוש ב-<code>font-variant-numeric: tabular-nums</code>, ריווח נדיב, כותרות משנה מעודנות, וכרטיס "שורה תחתונה" אחד ברור שעונה מיד: מי מנצח ובכמה.</p>
+      </div>
+    </div>
+
+    <!-- Comparison Matrix -->
+    <div class="bg-[#11151d] border border-white/10 rounded-xl overflow-hidden">
+      <div class="px-5 py-3.5 border-b border-white/10 flex items-center justify-between">
+        <h2 class="text-sm font-bold text-white">השוואת 3 הכיוונים (ניתן גם לערבב: למשל עיצוב B עם פריסת A)</h2>
+        <span class="text-xs text-slate-400">לחץ על כל מוקאפ למעלה כדי לראות אותו חי</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-right text-xs">
+          <thead class="bg-white/[0.03] text-slate-400 border-b border-white/10">
+            <tr>
+              <th class="py-3 px-4">כיוון</th>
+              <th class="py-3 px-4">אווירה וצבעוניות</th>
+              <th class="py-3 px-4">פריסה וארגון מידע</th>
+              <th class="py-3 px-4">למי זה הכי מתאים?</th>
+              <th class="py-3 px-4">צפייה</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-white/5 text-slate-300">
+            <tr class="hover:bg-white/[0.02]">
+              <td class="py-3.5 px-4 font-bold text-amber-200">A. Private Banking Dark</td>
+              <td class="py-3.5 px-4">שחור-אובסידיאן עמוק, קווי הפרדה 1px, זהב שמפניה + ירוק מרווה</td>
+              <td class="py-3.5 px-4">סרגל צד ימני קבוע לכל הפרמטרים + טאבים ראשיים נקיים למפת חום / גרף / חוקר שוק / טבלה</td>
+              <td class="py-3.5 px-4">עבודה אינטנסיבית על מחשב — משחקים בסליידרים בצד ורואים את כל המפה בלי לגלול</td>
+              <td class="py-3.5 px-4"><button onclick="showMock('mockA')" class="px-3 py-1 rounded-md bg-amber-500/20 text-amber-200 border border-amber-400/30 hover:bg-amber-500/30 font-semibold">פתח Mock A</button></td>
+            </tr>
+            <tr class="hover:bg-white/[0.02]">
+              <td class="py-3.5 px-4 font-bold text-sky-300">B. Swiss Editorial Light</td>
+              <td class="py-3.5 px-4">בהיר נקי (פורצלן + לבן), כחול נייבי עמוק + ירוק יער (כמו Stripe / FT)</td>
+              <td class="py-3.5 px-4">באנר שורה תחתונה בראש + סרגל פרמטרים נקי + מפת חום וגרף <strong>זה לצד זה</strong> + חוקר שוק כ-Drawer</td>
+              <td class="py-3.5 px-4">קריאות מקסימלית באור יום, תחושה של דו"ח השקעות מוסדי, נוח להראות לבן/בת זוג או יועץ</td>
+              <td class="py-3.5 px-4"><button onclick="showMock('mockB')" class="px-3 py-1 rounded-md bg-sky-500/20 text-sky-200 border border-sky-400/30 hover:bg-sky-500/30 font-semibold">פתח Mock B</button></td>
+            </tr>
+            <tr class="hover:bg-white/[0.02]">
+              <td class="py-3.5 px-4 font-bold text-indigo-300">C. Quant Terminal (Linear)</td>
+              <td class="py-3.5 px-4">גרפיט כהה מט, כרום ניטרלי לגמרי — צבע מופיע <strong>רק בנתונים</strong></td>
+              <td class="py-3.5 px-4">2 סביבות עבודה מופרדות בראש: <strong>1. סימולטור השקעה</strong> | <strong>2. מחקר שוק ו-GIS</strong> (במסך מלא)</td>
+              <td class="py-3.5 px-4">סדר מופתי: מחקר השכונה/בניין מקבל מסך שלם, ואז בלחיצה עוברים לסימולטור נקי</td>
+              <td class="py-3.5 px-4"><button onclick="showMock('mockC')" class="px-3 py-1 rounded-md bg-indigo-500/20 text-indigo-200 border border-indigo-400/30 hover:bg-indigo-500/30 font-semibold">פתח Mock C</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- =================================================================== -->
+  <!-- MOCK A: PRIVATE BANKING DARK (OBSIDIAN + CHAMPAGNE + RIGHT SIDEBAR) -->
+  <!-- =================================================================== -->
+  <section id="panel-mockA" class="mock-panel bg-[#080a0e] text-slate-100 min-h-[calc(100vh-49px)]">
+    <!-- Minimalist Top Bar -->
+    <header class="border-b border-white/[0.08] bg-[#0b0e14] px-6 py-3 flex items-center justify-between">
+      <div class="flex items-center gap-3">
+        <div class="w-8 h-8 rounded-lg border border-[#d4af37]/40 bg-[#d4af37]/10 flex items-center justify-center text-[#e5c96e] font-bold text-sm">₪</div>
+        <div>
+          <div class="text-sm font-bold text-white tracking-tight">נדל"ן ממונף מול שוק ההון</div>
+          <div class="text-[11px] text-slate-500">מודל השקעה שמרני · תקן 21 · נתוני רשות המסים</div>
+        </div>
+      </div>
+      <div class="flex items-center gap-2.5 text-xs">
+        <span class="px-2.5 py-1 rounded-md bg-white/[0.04] border border-white/10 text-slate-300">דירה יחידה · DCA פעיל</span>
+        <button class="px-3 py-1.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.09] border border-white/10 text-slate-200 font-medium flex items-center gap-1.5">
+          <span>תרחישים שמורים</span>
+          <svg class="w-3.5 h-3.5 text-slate-400" fill="none" stroke="currentColor" stroke-width="1.75" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m6 9 6 6 6-6"/></svg>
+        </button>
+        <button class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white border border-transparent hover:border-white/10 transition">איפוס</button>
+      </div>
+    </header>
+
+    <!-- 2-Column App Shell: Fixed Right Sidebar (RTL) + Open Canvas -->
+    <div class="max-w-[1440px] mx-auto grid grid-cols-1 lg:grid-cols-12 min-h-[calc(100vh-110px)]">
+      <!-- Right Sidebar: Clean Grouped Controls -->
+      <aside class="lg:col-span-3 border-l border-white/[0.08] bg-[#0b0e14]/70 p-5 space-y-5">
+        <div class="flex items-center justify-between">
+          <span class="text-[11px] font-semibold uppercase tracking-wider text-slate-400">פרמטרים</span>
+          <div class="inline-flex bg-white/[0.04] p-0.5 rounded-lg border border-white/10 text-[11px]">
+            <button class="px-2.5 py-1 rounded-md bg-[#d4af37]/20 text-[#f3dc8b] font-semibold border border-[#d4af37]/30">יד 2 · פ"ב</button>
+            <button class="px-2.5 py-1 rounded-md text-slate-400 hover:text-white">קבלן</button>
+          </div>
+        </div>
+
+        <!-- Group 1: Asset -->
+        <div class="space-y-3.5 pb-4 border-b border-white/[0.06]">
+          <div class="text-[11px] font-semibold text-slate-400">הנכס וההון</div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">שווי נכס</span>
+              <span class="font-semibold text-white tnum">₪1,650,000</span>
+            </div>
+            <input type="range" value="35" class="w-full clean-range gold-range" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">הון עצמי</span>
+              <span class="font-semibold text-slate-200 tnum">25% <span class="text-slate-500">(₪412,500)</span></span>
+            </div>
+            <input type="range" value="25" class="w-full clean-range gold-range" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">שכירות חודשית</span>
+              <span class="font-semibold text-slate-200 tnum">₪4,300 <span class="text-slate-500">(3.1%)</span></span>
+            </div>
+            <input type="range" value="25" class="w-full clean-range gold-range" />
+          </div>
+        </div>
+
+        <!-- Group 2: Pinui-Binui & Market -->
+        <div class="space-y-3.5 pb-4 border-b border-white/[0.06]">
+          <div class="text-[11px] font-semibold text-slate-400">פינוי-בינוי והנחות שמרניות</div>
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="bg-white/[0.03] border border-white/[0.08] rounded-lg px-3 py-2">
+              <div class="text-[10px] text-slate-500">קפיצת פ"ב (תקן 21)</div>
+              <div class="text-sm font-bold text-[#e5c96e] tnum mt-0.5">+36.7%</div>
+            </div>
+            <div class="bg-white/[0.03] border border-white/[0.08] rounded-lg px-3 py-2">
+              <div class="text-[10px] text-slate-500">שנת השלמה</div>
+              <div class="text-sm font-bold text-white tnum mt-0.5">שנה 7</div>
+            </div>
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">עליית ערך שנתית (שמרני)</span>
+              <span class="font-semibold text-white tnum">0.00%</span>
+            </div>
+            <input type="range" value="18" class="w-full clean-range gold-range" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">ריבית משכנתא</span>
+              <span class="font-semibold text-slate-200 tnum">4.25%</span>
+            </div>
+            <input type="range" value="42" class="w-full clean-range gold-range" />
+          </div>
+          <div>
+            <div class="flex justify-between text-xs mb-1.5">
+              <span class="text-slate-300">תשואת שוק ההון (Benchmark)</span>
+              <span class="font-semibold text-emerald-400 tnum">9.00%</span>
+            </div>
+            <input type="range" value="58" class="w-full clean-range gold-range" />
+          </div>
+        </div>
+
+        <!-- Collapsible Drawers as Clean Accordion Rows -->
+        <div class="space-y-2 text-xs">
+          <button class="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] transition">
+            <span class="text-slate-200 font-medium">מקורות הון והלוואות</span>
+            <span class="text-emerald-400 text-[11px] tnum">מלא · ₪412.5K</span>
+          </button>
+          <button class="w-full flex items-center justify-between px-3 py-2.5 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.08] transition">
+            <span class="text-slate-200 font-medium">מיסוי, עלויות מכירה ו-DCA</span>
+            <span class="text-slate-400 text-[11px]">דירה יחידה · 2%</span>
+          </button>
+        </div>
+      </aside>
+
+      <!-- Main Workspace Canvas -->
+      <main class="lg:col-span-9 p-6 space-y-6">
+        <!-- Executive KPI Strip (No Rainbow Borders) -->
+        <div class="grid grid-cols-2 xl:grid-cols-4 gap-3.5">
+          <div class="bg-[#0f131a] border border-white/[0.08] rounded-xl p-4">
+            <div class="text-[11px] text-slate-400 font-medium">תשואה שנתית בנדל"ן (IRR)</div>
+            <div class="text-2xl font-bold text-[#e5c96e] tnum mt-1.5">7.84%</div>
+            <div class="text-[11px] text-slate-400 tnum mt-1">הון נטו: ₪964,200</div>
+          </div>
+          <div class="bg-[#0f131a] border border-white/[0.08] rounded-xl p-4">
+            <div class="text-[11px] text-slate-400 font-medium">תשואה בשוק ההון (IRR)</div>
+            <div class="text-2xl font-bold text-emerald-400 tnum mt-1.5">7.22%</div>
+            <div class="text-[11px] text-slate-400 tnum mt-1">הון נטו: ₪928,600</div>
+          </div>
+          <div class="bg-[#0f131a] border border-emerald-500/25 rounded-xl p-4">
+            <div class="text-[11px] text-slate-400 font-medium">פער נטו באופק שנבחר</div>
+            <div class="text-2xl font-bold text-emerald-400 tnum mt-1.5">+₪35,600</div>
+            <div class="text-[11px] text-emerald-300/80 mt-1">יתרון לנדל"ן (ב-0% עליית ערך)</div>
+          </div>
+          <div class="bg-[#0f131a] border border-white/[0.08] rounded-xl p-4">
+            <div class="text-[11px] text-slate-400 font-medium">תזרים חודשי (DCA לשוק)</div>
+            <div class="text-2xl font-bold text-slate-100 tnum mt-1.5">-₪2,410</div>
+            <div class="text-[11px] text-slate-400 tnum mt-1">החזר משכנתא: ₪6,710</div>
+          </div>
+        </div>
+
+        <!-- Clean Workspace Tabs -->
+        <div class="border-b border-white/[0.08] flex items-center justify-between">
+          <div class="flex gap-6 text-xs font-semibold">
+            <button class="pb-3 border-b-2 border-[#d4af37] text-white">מפת רגישות (Heatmap)</button>
+            <button class="pb-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200">גרף השוואה לאורך זמן</button>
+            <button class="pb-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200">חוקר שוק ו-GIS (נתניה · קריית נורדאו)</button>
+            <button class="pb-3 border-b-2 border-transparent text-slate-400 hover:text-slate-200">לוח תזרים שנתי</button>
+          </div>
+          <span class="text-[11px] text-slate-500 pb-3">מקור נתונים: קריית נורדאו · תקן 21 (+12 מ"ר)</span>
+        </div>
+
+        <!-- Refined Heatmap (Muted Institutional Palette) -->
+        <div class="bg-[#0f131a] border border-white/[0.08] rounded-xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <h2 class="text-sm font-bold text-white">רגישות תשואה שנתית (IRR) לפי ריבית משכנתא ושנת פינוי-בינוי</h2>
+              <p class="text-xs text-slate-500 mt-0.5">השוואה מול 9.0% שוק ההון (אחרי מס 25% + השקעה חודשית DCA) ב-0% עליית מחירי דירות</p>
+            </div>
+            <div class="flex items-center gap-3 text-[11px] text-slate-400">
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-emerald-600/60"></span>נדל"ן מנצח</span>
+              <span class="flex items-center gap-1.5"><span class="w-2.5 h-2.5 rounded-sm bg-rose-700/50"></span>שוק ההון מנצח</span>
+            </div>
+          </div>
+
+          <table class="w-full text-center text-xs tnum border-separate border-spacing-1">
+            <thead>
+              <tr class="text-slate-400 font-medium">
+                <th class="py-2 px-2 text-right">ריבית \ מועד פ"ב</th>
+                <th class="py-2">שנה 3</th>
+                <th class="py-2">שנה 5</th>
+                <th class="py-2">שנה 7</th>
+                <th class="py-2">שנה 10</th>
+                <th class="py-2">שנה 12</th>
+                <th class="py-2">ללא פ"ב (10 ש׳)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="py-2.5 px-2 text-right font-semibold text-slate-300">3.25%</td>
+                <td class="py-2.5 rounded-lg bg-emerald-600/50 text-white font-semibold">19.4%<div class="text-[10px] text-white/70 font-normal">₪890K</div></td>
+                <td class="py-2.5 rounded-lg bg-emerald-600/40 text-white font-semibold">12.1%<div class="text-[10px] text-white/70 font-normal">₪948K</div></td>
+                <td class="py-2.5 rounded-lg bg-emerald-700/30 text-emerald-100 font-semibold">8.9%<div class="text-[10px] text-white/70 font-normal">₪1.01M</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-900/35 text-rose-100">6.1%<div class="text-[10px] text-white/60">₪1.09M</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-900/45 text-rose-100">4.9%<div class="text-[10px] text-white/60">₪1.14M</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/60 text-rose-100">-0.8%<div class="text-[10px] text-white/60">₪618K</div></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-2 text-right font-semibold text-[#e5c96e]">4.25%</td>
+                <td class="py-2.5 rounded-lg bg-emerald-600/45 text-white font-semibold">17.8%<div class="text-[10px] text-white/70 font-normal">₪865K</div></td>
+                <td class="py-2.5 rounded-lg bg-emerald-600/35 text-white font-semibold">10.8%<div class="text-[10px] text-white/70 font-normal">₪912K</div></td>
+                <td class="py-2.5 rounded-lg bg-emerald-700/35 text-white font-bold ring-2 ring-[#d4af37]">7.8%<div class="text-[10px] text-[#f3dc8b] font-normal">₪964K</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-900/45 text-rose-100">5.0%<div class="text-[10px] text-white/60">₪1.02M</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/55 text-rose-100">3.9%<div class="text-[10px] text-white/60">₪1.06M</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/70 text-rose-100">-2.1%<div class="text-[10px] text-white/60">₪542K</div></td>
+              </tr>
+              <tr>
+                <td class="py-2.5 px-2 text-right font-semibold text-slate-300">5.50%</td>
+                <td class="py-2.5 rounded-lg bg-emerald-600/35 text-white font-semibold">15.6%<div class="text-[10px] text-white/70 font-normal">₪832K</div></td>
+                <td class="py-2.5 rounded-lg bg-emerald-700/25 text-emerald-100 font-semibold">9.1%<div class="text-[10px] text-white/70 font-normal">₪868K</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-900/35 text-rose-100">6.3%<div class="text-[10px] text-white/60">₪908K</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/55 text-rose-100">3.7%<div class="text-[10px] text-white/60">₪951K</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/65 text-rose-100">2.6%<div class="text-[10px] text-white/60">₪979K</div></td>
+                <td class="py-2.5 rounded-lg bg-rose-800/80 text-rose-100">-3.9%<div class="text-[10px] text-white/60">₪455K</div></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </main>
+    </div>
+  </section>
+
+  <!-- =================================================================== -->
+  <!-- MOCK B: SWISS EDITORIAL LIGHT (EXECUTIVE WEALTH MANAGEMENT)         -->
+  <!-- =================================================================== -->
+  <section id="panel-mockB" class="mock-panel bg-[#f6f7f9] text-[#0f172a] min-h-[calc(100vh-49px)] pb-14">
+    <!-- Clean White Top Bar -->
+    <header class="bg-white border-b border-slate-200 px-6 py-3.5">
+      <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-3">
+          <div class="w-8 h-8 rounded-lg bg-[#0f172a] text-white flex items-center justify-center font-bold text-sm">₪</div>
+          <div>
+            <div class="text-sm font-extrabold text-[#0f172a] tracking-tight">סימולטור השקעות נדל"ן מול שוק ההון</div>
+            <div class="text-[11px] text-slate-500">בחינת כדאיות פינוי-בינוי · השוואה ריאלית אחרי מס ו-DCA</div>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 text-xs">
+          <button class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold flex items-center gap-1.5 transition">
+            <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            חוקר שוק ו-GIS
+          </button>
+          <button class="px-3 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-700 font-medium">תרחישים שמורים ▾</button>
+          <button class="px-3 py-1.5 rounded-lg text-slate-500 hover:text-slate-900">איפוס</button>
+        </div>
+      </div>
+    </header>
+
+    <main class="max-w-7xl mx-auto px-6 mt-6 space-y-5">
+      <!-- Executive Verdict Banner -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-wrap items-center justify-between gap-4">
+        <div class="space-y-1">
+          <div class="inline-flex items-center gap-2 text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 rounded-full">
+            <span class="w-1.5 h-1.5 rounded-full bg-emerald-600"></span>
+            הכרעת תרחיש · אופק 7 שנים · 0% עליית ערך
+          </div>
+          <h2 class="text-xl font-extrabold text-[#0f172a]">
+            הנדל"ן מנצח בפער נקי של <span class="text-emerald-700 tnum">+₪35,600</span> <span class="text-slate-400 font-normal text-sm">(IRR 7.84% מול 7.22%)</span>
+          </h2>
+          <p class="text-xs text-slate-500">קריית נורדאו · נכס ₪1.65M · קפיצת פ"ב ריאלית +36.7% (תקן 21, +12 מ"ר) · דירה יחידה · תזרים שלילי −₪2,410/חודש מושקע בשוק ההון</p>
+        </div>
+        <div class="flex items-center gap-6 border-r border-slate-200 pr-6 tnum">
+          <div>
+            <div class="text-[11px] text-slate-500">הון חוזר — נדל"ן</div>
+            <div class="text-lg font-extrabold text-[#1e40af]">₪964,200</div>
+          </div>
+          <div>
+            <div class="text-[11px] text-slate-500">הון חוזר — שוק ההון</div>
+            <div class="text-lg font-extrabold text-emerald-700">₪928,600</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Clean Horizontal Parameter Dock (1 Calm White Card, Zero Rainbow Colors) -->
+      <div class="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm">
+        <div class="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-4 text-xs">
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">שווי נכס</span><strong class="tnum text-slate-900">₪1.65M</strong></div>
+            <input type="range" value="35" class="w-full clean-range swiss-range" />
+          </div>
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">שכירות</span><strong class="tnum text-slate-900">₪4,300</strong></div>
+            <input type="range" value="25" class="w-full clean-range swiss-range" />
+          </div>
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">ריבית</span><strong class="tnum text-slate-900">4.25%</strong></div>
+            <input type="range" value="42" class="w-full clean-range swiss-range" />
+          </div>
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">הון עצמי</span><strong class="tnum text-slate-900">25%</strong></div>
+            <input type="range" value="25" class="w-full clean-range swiss-range" />
+          </div>
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">עליית ערך</span><strong class="tnum text-slate-900">0.0%</strong></div>
+            <input type="range" value="18" class="w-full clean-range swiss-range" />
+          </div>
+          <div>
+            <div class="flex justify-between mb-1"><span class="text-slate-500">קפיצת פ"ב</span><strong class="tnum text-[#1e40af]">+36.7%</strong></div>
+            <input type="range" value="37" class="w-full clean-range swiss-range" />
+          </div>
+          <div class="flex items-center gap-1.5">
+            <button class="flex-1 py-1.5 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]">הון (₪412K)</button>
+            <button class="flex-1 py-1.5 px-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold text-[11px]">מיסוי ומתקדם</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 2-Column Side-by-Side Analytics (Heatmap + Chart Visible Together!) -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-5">
+        <!-- Heatmap Card -->
+        <div class="lg:col-span-7 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm space-y-3">
+          <div class="flex items-center justify-between">
+            <h3 class="text-sm font-bold text-[#0f172a]">מפת רגישות — ריבית מול שנת פינוי-בינוי</h3>
+            <span class="text-[11px] text-slate-500">לחץ על תא להשוואה</span>
+          </div>
+          <table class="w-full text-center text-xs tnum border-separate border-spacing-1">
+            <thead>
+              <tr class="text-slate-500 font-medium">
+                <th class="py-1.5 text-right">ריבית</th>
+                <th>פ"ב 3</th><th>פ"ב 5</th><th>פ"ב 7</th><th>פ"ב 10</th><th>ללא פ"ב</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td class="py-2 text-right font-semibold text-slate-600">3.25%</td>
+                <td class="py-2 rounded-lg bg-emerald-100 text-emerald-900 font-bold">19.4%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-900 font-semibold">12.1%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-800 font-semibold">8.9%</td>
+                <td class="py-2 rounded-lg bg-rose-50 text-rose-800">6.1%</td>
+                <td class="py-2 rounded-lg bg-rose-100 text-rose-900">-0.8%</td>
+              </tr>
+              <tr>
+                <td class="py-2 text-right font-bold text-[#1e40af]">4.25%</td>
+                <td class="py-2 rounded-lg bg-emerald-100 text-emerald-900 font-bold">17.8%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-900 font-semibold">10.8%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-950 font-extrabold ring-2 ring-[#1e40af]">7.8%</td>
+                <td class="py-2 rounded-lg bg-rose-50 text-rose-800">5.0%</td>
+                <td class="py-2 rounded-lg bg-rose-100 text-rose-900">-2.1%</td>
+              </tr>
+              <tr>
+                <td class="py-2 text-right font-semibold text-slate-600">5.50%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-900 font-semibold">15.6%</td>
+                <td class="py-2 rounded-lg bg-emerald-50 text-emerald-800 font-semibold">9.1%</td>
+                <td class="py-2 rounded-lg bg-rose-50 text-rose-800">6.3%</td>
+                <td class="py-2 rounded-lg bg-rose-100 text-rose-900">3.7%</td>
+                <td class="py-2 rounded-lg bg-rose-200/80 text-rose-950">-3.9%</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Clean Editorial Chart Card (SVG Preview) -->
+        <div class="lg:col-span-5 bg-white border border-slate-200 rounded-2xl p-5 shadow-sm flex flex-col justify-between">
+          <div class="flex items-center justify-between mb-3">
+            <h3 class="text-sm font-bold text-[#0f172a]">צמיחת הון נטו לאורך שנים</h3>
+            <div class="inline-flex bg-slate-100 p-0.5 rounded-lg text-[11px]">
+              <button class="px-2 py-0.5 rounded bg-white text-slate-900 font-semibold shadow-sm">IRR %</button>
+              <button class="px-2 py-0.5 text-slate-500">₪ הון</button>
+            </div>
+          </div>
+          <svg viewBox="0 0 360 155" class="w-full h-40">
+            <line x1="20" y1="30" x2="345" y2="30" stroke="#e2e8f0" stroke-width="1"/>
+            <line x1="20" y1="75" x2="345" y2="75" stroke="#e2e8f0" stroke-width="1"/>
+            <line x1="20" y1="120" x2="345" y2="120" stroke="#e2e8f0" stroke-width="1"/>
+            <!-- Stock dashed line -->
+            <polyline fill="none" stroke="#047857" stroke-width="2" stroke-dasharray="5 4" points="25,118 85,105 145,92 205,78 265,60 335,38"/>
+            <!-- Real Estate line with PB jump at yr 7 -->
+            <polyline fill="none" stroke="#1e40af" stroke-width="2.5" points="25,126 85,122 145,117 185,112 205,64 265,56 335,44"/>
+            <circle cx="205" cy="64" r="5" fill="#1e40af" stroke="#ffffff" stroke-width="2"/>
+            <text x="205" y="52" text-anchor="middle" font-size="9" fill="#1e40af" font-weight="700">פ"ב שנה 7</text>
+          </svg>
+          <div class="flex items-center justify-between text-[11px] text-slate-500 pt-2 border-t border-slate-100">
+            <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-[#1e40af]"></span>נדל"ן (יד 2 + פ"ב)</span>
+            <span class="flex items-center gap-1.5"><span class="w-3 h-0.5 bg-emerald-700"></span>שוק ההון + DCA</span>
+          </div>
+        </div>
+      </div>
+    </main>
+  </section>
+
+  <!-- =================================================================== -->
+  <!-- MOCK C: QUANT TERMINAL / LINEAR (2 DEDICATED WORKSPACES)            -->
+  <!-- =================================================================== -->
+  <section id="panel-mockC" class="mock-panel bg-[#0d0e12] text-slate-200 min-h-[calc(100vh-49px)] pb-14">
+    <!-- Command Header with 2 Clean Top-Level Workspaces -->
+    <header class="border-b border-[#22252f] bg-[#111319] px-6 py-2.5">
+      <div class="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-6">
+          <div class="flex items-center gap-2">
+            <span class="w-6 h-6 rounded bg-indigo-500/20 border border-indigo-400/30 text-indigo-300 text-xs font-bold flex items-center justify-center">₪</span>
+            <span class="text-xs font-bold text-white tracking-wide">RE / EQUITY</span>
+          </div>
+          <!-- Primary 2-Mode Navigation -->
+          <div class="inline-flex bg-[#0a0b0f] p-0.5 rounded-lg border border-[#22252f] text-xs">
+            <button id="mockC-tab-sim" onclick="toggleMockCView('sim')" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">1. סימולטור השקעה</button>
+            <button id="mockC-tab-mkt" onclick="toggleMockCView('mkt')" class="px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition">2. מחקר שוק ו-GIS (מסך מלא)</button>
+          </div>
+        </div>
+        <div class="flex items-center gap-2 text-[11px]">
+          <span class="px-2 py-1 rounded bg-[#181b24] border border-[#272b38] text-slate-300 tnum">נכס פעיל: ₪1,650,000 · פ"ב +36.7%</span>
+          <button class="px-2.5 py-1 rounded bg-[#181b24] border border-[#272b38] text-slate-400 hover:text-white">תרחישים ▾</button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Mock C — Dedicated Full-Screen Market Research & GIS Workspace (shown by default so user sees how clean Market Explorer becomes!) -->
+    <main id="mockC-view-mkt" class="max-w-7xl mx-auto px-6 mt-6 space-y-5">
+      <div class="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Market Intelligence · רשות המסים + GIS</p>
+          <h2 class="text-xl font-bold text-white mt-0.5">ניתוח שכונה והערכת תמורת פינוי-בינוי (תקן 21)</h2>
+        </div>
+        <div class="inline-flex bg-[#14161e] border border-[#242834] rounded-lg p-0.5 text-xs">
+          <button class="px-3 py-1 rounded-md bg-[#232735] text-white font-semibold">ניתוח שכונה</button>
+          <button class="px-3 py-1 rounded-md text-slate-400 hover:text-white">בדיקת כתובת / גוש-חלקה + GIS</button>
+          <button class="px-3 py-1 rounded-md text-slate-400 hover:text-white">קובץ CSV מקומי</button>
+        </div>
+      </div>
+
+      <!-- Surgical Inline Query Bar -->
+      <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-3.5 flex flex-wrap items-center gap-3 text-xs">
+        <div class="flex items-center gap-2 bg-[#0d0e12] border border-[#262a36] rounded-lg px-3 py-1.5">
+          <span class="text-slate-500">עיר</span>
+          <strong class="text-white">נתניה</strong>
+        </div>
+        <div class="flex items-center gap-2 bg-[#0d0e12] border border-[#262a36] rounded-lg px-3 py-1.5">
+          <span class="text-slate-500">שכונה</span>
+          <strong class="text-white">קריית נורדאו</strong>
+        </div>
+        <div class="flex items-center gap-2 bg-[#0d0e12] border border-[#262a36] rounded-lg px-3 py-1.5">
+          <span class="text-slate-500">השוואה</span>
+          <strong class="text-white">3 חד׳ ישן → 4 חד׳ חדש</strong>
+        </div>
+        <div class="flex items-center gap-1.5 bg-[#0d0e12] border border-[#262a36] rounded-lg px-2.5 py-1">
+          <span class="text-slate-500 ml-1">תוספת תקן 21:</span>
+          <button class="px-2 py-0.5 rounded bg-indigo-500 text-white font-semibold tnum">+12 מ"ר</button>
+          <button class="px-2 py-0.5 rounded text-slate-400 hover:text-white tnum">+20</button>
+          <button class="px-2 py-0.5 rounded text-slate-400 hover:text-white tnum">+25</button>
+        </div>
+        <button class="mr-auto px-4 py-1.5 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-bold transition">נתח עסקאות</button>
+      </div>
+
+      <!-- Clean 3-Card Standard-21 Range + One-Click Action -->
+      <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div class="lg:col-span-8 bg-[#13151c] border border-[#22252f] rounded-xl p-5 space-y-4">
+          <div class="flex items-center justify-between">
+            <div>
+              <div class="text-xs font-semibold text-white">טווח השבחה ריאלי לפי עסקאות אותה שנה (2025–2026)</div>
+              <div class="text-[11px] text-slate-500 mt-0.5">חושב עסקה-עסקה על 22 עסקאות ישנות מול ₪29,507/מ"ר חדש · פער שוק גולמי (לא מנורמל): +76.9%</div>
+            </div>
+            <span class="text-[11px] px-2 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">Same-Year Matched</span>
+          </div>
+
+          <!-- Visual P25 / P50 / P75 Distribution Cards -->
+          <div class="grid grid-cols-3 gap-3 tnum">
+            <div class="bg-[#0d0e12] border border-[#262a36] rounded-lg p-3.5 hover:border-slate-500 transition cursor-pointer">
+              <div class="text-[11px] text-slate-400">P25 · שמרני (פ"ב מאושר)</div>
+              <div class="text-2xl font-bold text-slate-100 mt-1">+19.6%</div>
+              <div class="text-[11px] text-slate-500 mt-1">בניינים שבהם פ"ב כבר מגולם</div>
+            </div>
+            <div class="bg-[#0d0e12] border border-indigo-500/60 rounded-lg p-3.5 ring-1 ring-indigo-500/30 cursor-pointer">
+              <div class="flex items-center justify-between text-[11px]">
+                <span class="text-indigo-300 font-semibold">P50 · חציון השכונה</span>
+                <span class="text-[10px] text-indigo-400">נבחר</span>
+              </div>
+              <div class="text-2xl font-bold text-white mt-1">+36.7%</div>
+              <div class="text-[11px] text-slate-400 mt-1">שווי תמורה: ₪2,209,000 (74 מ"ר)</div>
+            </div>
+            <div class="bg-[#0d0e12] border border-[#262a36] rounded-lg p-3.5 hover:border-slate-500 transition cursor-pointer">
+              <div class="text-[11px] text-slate-400">P75 · שלב מוקדם</div>
+              <div class="text-2xl font-bold text-slate-100 mt-1">+42.1%</div>
+              <div class="text-[11px] text-slate-500 mt-1">שיכונים זולים · סיכון ואופק גבוה</div>
+            </div>
+          </div>
+
+          <!-- Quiet, Crisp Underwriting Notes (Zero Neon Emoji Clutter) -->
+          <div class="border-t border-[#22252f] pt-3 flex flex-wrap gap-4 text-[11px] text-amber-300/90">
+            <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>פער שטח גולמי (+31 מ"ר) נוטרל לחישוב +12 מ"ר</span>
+            <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>96% מהחדשות הן על הנייר</span>
+            <span class="flex items-center gap-1.5"><span class="w-1.5 h-1.5 rounded-full bg-amber-400"></span>פיזור גבוה בישנות (₪23.7K–₪31.5K/מ"ר)</span>
+          </div>
+        </div>
+
+        <!-- Right Summary & Transfer Card -->
+        <div class="lg:col-span-4 bg-[#13151c] border border-[#22252f] rounded-xl p-5 flex flex-col justify-between gap-4">
+          <div class="space-y-3 text-xs">
+            <div class="text-slate-400 font-semibold">שקיפות ניקוי דאטה</div>
+            <div class="grid grid-cols-2 gap-2 tnum">
+              <div class="bg-[#0d0e12] border border-[#22252f] rounded-lg p-2.5"><div class="text-[10px] text-slate-500">גולמי → נקי</div><div class="font-bold text-white mt-0.5">600 → 402</div></div>
+              <div class="bg-[#0d0e12] border border-[#22252f] rounded-lg p-2.5"><div class="text-[10px] text-slate-500">קומבינציה (אות פ"ב)</div><div class="font-bold text-indigo-300 mt-0.5">87 עסקאות</div></div>
+              <div class="bg-[#0d0e12] border border-[#22252f] rounded-lg p-2.5"><div class="text-[10px] text-slate-500">חלקיות שנופו</div><div class="font-bold text-slate-300 mt-0.5">55</div></div>
+              <div class="bg-[#0d0e12] border border-[#22252f] rounded-lg p-2.5"><div class="text-[10px] text-slate-500">חריגי IQR</div><div class="font-bold text-slate-300 mt-0.5">39</div></div>
+            </div>
+          </div>
+          <button onclick="toggleMockCView('sim')" class="w-full py-2.5 px-4 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold text-xs transition">
+            העבר לסימולטור (₪1.65M · +36.7%) ←
+          </button>
+        </div>
+      </div>
+    </main>
+
+    <!-- Mock C — Simulator View -->
+    <main id="mockC-view-sim" class="hidden max-w-7xl mx-auto px-6 mt-6 space-y-5">
+      <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-4 grid grid-cols-2 md:grid-cols-6 gap-4 text-xs tnum">
+        <div><div class="text-slate-500 mb-1">שווי נכס</div><div class="font-bold text-white">₪1,650,000</div><input type="range" value="35" class="w-full clean-range linear-range mt-1.5"/></div>
+        <div><div class="text-slate-500 mb-1">שכירות</div><div class="font-bold text-white">₪4,300</div><input type="range" value="25" class="w-full clean-range linear-range mt-1.5"/></div>
+        <div><div class="text-slate-500 mb-1">ריבית משכנתא</div><div class="font-bold text-white">4.25%</div><input type="range" value="42" class="w-full clean-range linear-range mt-1.5"/></div>
+        <div><div class="text-slate-500 mb-1">עליית ערך</div><div class="font-bold text-white">0.00%</div><input type="range" value="18" class="w-full clean-range linear-range mt-1.5"/></div>
+        <div><div class="text-slate-500 mb-1">קפיצת פ"ב (שנה 7)</div><div class="font-bold text-indigo-300">+36.7%</div><input type="range" value="37" class="w-full clean-range linear-range mt-1.5"/></div>
+        <div><div class="text-slate-500 mb-1">שוק ההון</div><div class="font-bold text-emerald-400">9.00%</div><input type="range" value="58" class="w-full clean-range linear-range mt-1.5"/></div>
+      </div>
+      <div class="grid grid-cols-4 gap-3.5 tnum">
+        <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-4"><div class="text-[11px] text-slate-500">IRR נדל"ן</div><div class="text-2xl font-bold text-white mt-1">7.84%</div></div>
+        <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-4"><div class="text-[11px] text-slate-500">IRR שוק ההון</div><div class="text-2xl font-bold text-emerald-400 mt-1">7.22%</div></div>
+        <div class="bg-[#13151c] border border-emerald-500/30 rounded-xl p-4"><div class="text-[11px] text-slate-500">פער נטו</div><div class="text-2xl font-bold text-emerald-400 mt-1">+₪35,600</div></div>
+        <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-4"><div class="text-[11px] text-slate-500">תזרים חודשי</div><div class="text-2xl font-bold text-slate-200 mt-1">-₪2,410</div></div>
+      </div>
+      <div class="bg-[#13151c] border border-[#22252f] rounded-xl p-6 text-center text-xs text-slate-400">
+        כאן מוצגים מפת הרגישות (Heatmap) והגרף במלוא הרוחב — בלי שהחוקר תופס מקום מעליהם.
+        <button onclick="toggleMockCView('mkt')" class="mr-2 text-indigo-400 underline font-semibold">חזור למסך מחקר שוק ←</button>
+      </div>
+    </main>
+  </section>
+
+  <script>
+    function showMock(id) {
+      ['audit', 'mockA', 'mockB', 'mockC'].forEach(k => {
+        document.getElementById('panel-' + k).classList.toggle('active', k === id);
+        const btn = document.getElementById('tab-' + k);
+        if (k === id) {
+          btn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold transition bg-white text-slate-950';
+        } else {
+          btn.className = 'px-3 py-1.5 rounded-lg text-xs font-semibold transition text-slate-300 hover:text-white';
+        }
+      });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+
+    function toggleMockCView(view) {
+      document.getElementById('mockC-view-sim').classList.toggle('hidden', view !== 'sim');
+      document.getElementById('mockC-view-mkt').classList.toggle('hidden', view !== 'mkt');
+      document.getElementById('mockC-tab-sim').className = view === 'sim'
+        ? 'px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition'
+        : 'px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition';
+      document.getElementById('mockC-tab-mkt').className = view === 'mkt'
+        ? 'px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition'
+        : 'px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition';
+    }
+  </script>
+</body>
+</html>
