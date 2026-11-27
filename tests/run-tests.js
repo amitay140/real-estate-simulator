@@ -884,12 +884,31 @@
     assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
-  test('Premium UI Guard: Zero emojis in simulator HTML and js/market-ui.js', () => {
+  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, and js/deal-ranker-ui.js', () => {
+    const dealRankerUiSrc = loadTextFile('js/deal-ranker-ui.js');
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const htmlEmojis = html.match(emojiRe) || [];
     const uiEmojis = marketUiSrc.match(emojiRe) || [];
+    const drEmojis = dealRankerUiSrc.match(emojiRe) || [];
     assert(htmlEmojis.length === 0, 'Found emojis in HTML: ' + [...new Set(htmlEmojis)].join(' '));
     assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
+    assert(drEmojis.length === 0, 'Found emojis in js/deal-ranker-ui.js: ' + [...new Set(drEmojis)].join(' '));
+  });
+
+  test('DOM Integrity (Phase 5B): All getEl(...) IDs in js/deal-ranker-ui.js exist in simulator HTML', () => {
+    const dealRankerUiSrc = loadTextFile('js/deal-ranker-ui.js');
+    const htmlIds = new Set();
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      htmlIds.add(m[1]);
+    }
+    const missing = [];
+    for (const m of dealRankerUiSrc.matchAll(/getEl\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!htmlIds.has(m[1])) missing.push(m[1]);
+    }
+    for (const id of ['dr-btn-sqm-12', 'dr-btn-sqm-20', 'dr-btn-sqm-25', 'dr-flt-all', 'dr-flt-old', 'dr-flt-gis', 'dr-flt-winners', 'dr-flt-drops', 'dr-new-ppsqm', 'dr-extra-sqm', 'dr-conservative-zero']) {
+      if (!htmlIds.has(id)) missing.push(id);
+    }
+    assert(missing.length === 0, 'Missing DealRankerUI HTML IDs: ' + missing.join(', '));
   });
 
   log('\n=== Phase 5A: Deal Ranker, Snapshots & Ground-Truth Enrichment (js/deal-ranker.js) ===');
