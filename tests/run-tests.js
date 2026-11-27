@@ -884,19 +884,22 @@
     assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
-  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, js/deal-ranker-ui.js & chrome-extension popup', () => {
+  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, js/deal-ranker-ui.js, js/llm-ad-parser.js & chrome-extension popup', () => {
     const dealRankerUiSrc = loadTextFile('js/deal-ranker-ui.js');
+    const llmParserSrc = loadTextFile('js/llm-ad-parser.js');
     const extPopupHtml = loadTextFile('chrome-extension/popup.html');
     const extPopupJs = loadTextFile('chrome-extension/popup.js');
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const htmlEmojis = html.match(emojiRe) || [];
     const uiEmojis = marketUiSrc.match(emojiRe) || [];
     const drEmojis = dealRankerUiSrc.match(emojiRe) || [];
+    const llmEmojis = llmParserSrc.match(emojiRe) || [];
     const extHtmlEmojis = extPopupHtml.match(emojiRe) || [];
     const extJsEmojis = extPopupJs.match(emojiRe) || [];
     assert(htmlEmojis.length === 0, 'Found emojis in HTML: ' + [...new Set(htmlEmojis)].join(' '));
     assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
     assert(drEmojis.length === 0, 'Found emojis in js/deal-ranker-ui.js: ' + [...new Set(drEmojis)].join(' '));
+    assert(llmEmojis.length === 0, 'Found emojis in js/llm-ad-parser.js: ' + [...new Set(llmEmojis)].join(' '));
     assert(extHtmlEmojis.length === 0, 'Found emojis in chrome-extension/popup.html: ' + [...new Set(extHtmlEmojis)].join(' '));
     assert(extJsEmojis.length === 0, 'Found emojis in chrome-extension/popup.js: ' + [...new Set(extJsEmojis)].join(' '));
   });
@@ -1138,6 +1141,93 @@
     // Verify seamless handoff into DealRanker.mergeListingSnapshots
     const dr = DealRanker.mergeListingSnapshots([], batch.listings);
     assert(dr.listings.length === 1 && dr.listings[0].canonicalId === 'yad2:rg1001' && dr.listings[0].hasExactAddress === true, 'Seamless handoff to DealRanker');
+  });
+
+  log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');
+
+  const LlmAdParser = loadModule('js/llm-ad-parser.js', 'LlmAdParser');
+
+  test('scripts/ad_schema.json is valid strict JSON Schema matching LlmAdParser enums', () => {
+    const schema = JSON.parse(loadTextFile('scripts/ad_schema.json'));
+    const itemProps = schema.properties.results.items.properties;
+    assert(schema.type === 'object' && schema.additionalProperties === false, 'Top-level strict object schema');
+    assert(itemProps.pb_stage_claimed.enum.join(',') === LlmAdParser.VALID_PB_STAGES.join(','), 'PB stage enum synced with LlmAdParser');
+    assert(itemProps.condition.enum.join(',') === LlmAdParser.VALID_CONDITIONS.join(','), 'Condition enum synced with LlmAdParser');
+  });
+
+  test('LlmAdParser.normalizeLlmResult sanitizes invalid enums & evaluateCredibility flags GIS/age mismatches', () => {
+    const clean = LlmAdParser.normalizeLlmResult({
+      pb_stage_claimed: 'made_up_stage',
+      claimed_extra_sqm: 999,
+      claimed_developer: '  אזורים  ',
+      condition: 'invalid',
+      red_flags: ['מושכרת', '', 'חריגת בנייה'],
+      summary_he: 'דירה ישנה עם פוטנציאל.'
+    });
+    assert(clean.pb_stage_claimed === 'none', 'Unknown stage falls back to none');
+    assert(clean.claimed_extra_sqm === null, 'Absurd extra sqm (>80) rejected');
+    assert(clean.claimed_developer === 'אזורים', 'Developer trimmed');
+    assert(clean.condition === 'unknown', 'Unknown condition falls back');
+    assert(clean.red_flags.length === 2, 'Empty flags stripped');
+
+    const cMismatch = LlmAdParser.evaluateCredibility({
+      gov: { gisStatus: 'outside', ageClass: 'verified_old' },
+      llm: { pb_stage_claimed: 'permit_soon' }
+    });
+    assert(cMismatch.status === 'mismatch' && cMismatch.warning.includes('סתירה'), 'Flags permit_soon claim outside GIS');
+
+    const cOk = LlmAdParser.evaluateCredibility({
+      gov: { gisStatus: 'approved', ageClass: 'verified_old' },
+      llm: { pb_stage_claimed: 'approved' }
+    });
+    assert(cOk.status === 'corroborated' && cOk.warning === null, 'Corroborated GIS-approved claim passes cleanly');
+  });
+
+  test('LlmAdParser.analyzeListingsWithGeminiApi parses structured JSON and handles missing key/HTTP errors', async () => {
+    const noKey = await LlmAdParser.analyzeListingsWithGeminiApi([{ canonicalId: 'yad2:1', description: 'בדיקה ארוכה מספיק' }], { apiKey: '' });
+    assert(noKey.ok === false, 'Rejects missing API key gracefully');
+
+    const mockFetchOk = async (url, init) => {
+      assert(url.includes('gemini-2.5-flash:generateContent'), 'Calls Gemini generateContent endpoint');
+      assert(init.method === 'POST', 'Uses POST');
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  results: [{
+                    canonicalId: 'yad2:rg1',
+                    pb_stage_claimed: 'signatures',
+                    claimed_extra_sqm: 15,
+                    claimed_developer: 'אאורה',
+                    condition: 'livable',
+                    red_flags: ['מושכרת'],
+                    summary_he: 'בבניין יש 80% חתימות עם יזם אאורה.'
+                  }]
+                })
+              }]
+            }
+          }]
+        })
+      };
+    };
+
+    const res = await LlmAdParser.analyzeListingsWithGeminiApi(
+      [{ canonicalId: 'yad2:rg1', address: 'החשמונאים 10, רמת גן', price: 2150000, sqm: 70, rooms: 3, description: '80% חתימות עם אאורה, תוספת 15 מ"ר, מושכרת.' }],
+      { apiKey: 'test-key-only', model: 'gemini-2.5-flash', fetchImpl: mockFetchOk }
+    );
+    assert(res.ok === true && res.matchedCount === 1, 'Matched 1 enriched record');
+    const llm = res.enrichedByCanonicalId['yad2:rg1'];
+    assert(llm.pb_stage_claimed === 'signatures' && llm.claimed_extra_sqm === 15 && llm.claimed_developer === 'אאורה', 'Structured fields exact');
+
+    const resErr = await LlmAdParser.analyzeListingsWithGeminiApi(
+      [{ canonicalId: 'yad2:rg1', description: 'תיאור בדיקה' }],
+      { apiKey: 'test-key', fetchImpl: async () => ({ ok: false, status: 429 }) }
+    );
+    assert(resErr.ok === false && resErr.error.includes('429'), 'Handles HTTP 429 cleanly without throwing');
   });
 
   Promise.all(

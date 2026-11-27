@@ -329,6 +329,87 @@
     }
   }
 
+  function toggleLlmDrawer(forceOpen) {
+    const box = getEl('dr-llm-drawer');
+    if (!box) return;
+    if (typeof forceOpen === 'boolean') {
+      box.classList.toggle('hidden', !forceOpen);
+    } else {
+      box.classList.toggle('hidden');
+    }
+  }
+
+  async function copyAgyCliCommand() {
+    const codeEl = getEl('dr-agy-cmd');
+    const cmdText = codeEl ? codeEl.textContent.trim() : '';
+    if (!cmdText) return;
+    try {
+      await navigator.clipboard.writeText(cmdText);
+      setStatus('פקודת agy CLI הועתקה ללוח. הרץ אותה בטרמינל וטען חזרה את shortlist-enriched.json.', 'success');
+    } catch (err) {
+      setStatus('לא ניתן להעתיק אוטומטית — סמן והעתק את הפקודה מהתיבה.', 'warn');
+    }
+  }
+
+  async function runBrowserGeminiAnalysis() {
+    const parser = globalRoot.LlmAdParser;
+    if (!parser) {
+      setStatus('מודול LlmAdParser לא נטען.', 'error');
+      return;
+    }
+
+    const keyInp = getEl('dr-gemini-key');
+    const modelSel = getEl('dr-gemini-model');
+    const apiKey = keyInp ? keyInp.value.trim() : '';
+    const model = modelSel ? modelSel.value : 'gemini-2.5-flash';
+
+    if (!apiKey) {
+      setStatus('יש להזין מפתח Gemini API (או להשתמש במסלול agy CLI המקומי ללא מפתח).', 'warn');
+      return;
+    }
+    parser.setSessionApiKey(apiKey);
+
+    const targets = rankerState.ranked
+      .filter(r => !r.disqualified && r.description && r.description.trim().length >= 5)
+      .slice(0, 10);
+
+    if (targets.length === 0) {
+      setStatus('אין מודעות פעילות עם טקסט תיאור (Pass 2) לניתוח. אסוף תיאורים או טען דוגמת POC.', 'warn');
+      return;
+    }
+
+    const btn = getEl('dr-btn-run-gemini');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'מנתח תיאורים...';
+    }
+    setStatus('שולח ' + targets.length + ' תיאורי מודעות לניתוח מובנה (' + escapeHtml(model) + ')...', 'info');
+
+    const res = await parser.analyzeListingsWithGeminiApi(targets, { apiKey, model });
+
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = 'נתח תיאורים עכשיו';
+    }
+
+    if (!res.ok) {
+      setStatus(escapeHtml(res.error || 'הניתוח נכשל.'), 'error');
+      return;
+    }
+
+    let updated = 0;
+    rankerState.listings = rankerState.listings.map(function (item) {
+      const llm = res.enrichedByCanonicalId[item.canonicalId];
+      if (!llm) return item;
+      updated++;
+      return { ...item, llm };
+    });
+
+    saveStore();
+    rescoreAndRender();
+    setStatus('הושלם ניתוח LLM עבור ' + updated + ' מודעות והצלבה מול נתוני GIS.', 'success');
+  }
+
   async function enrichAndRankAll() {
     if (!globalRoot.DealRanker || !globalRoot.OverAPI || !globalRoot.MarketEngine) return;
     if (rankerState.listings.length === 0) {
@@ -525,13 +606,35 @@
         gisBadge = '<span class="text-amber-300/80">כתובת חלקית (ללא מס׳ בית)</span>';
       }
 
-      const credWarn = r.credibilityWarning
-        ? '<div class="text-[10px] text-rose-400 mt-0.5">' + escapeHtml(r.credibilityWarning) + '</div>'
+      const parser = globalRoot.LlmAdParser;
+      const credEval = parser ? parser.evaluateCredibility(r) : null;
+      const effectiveCredWarn = r.credibilityWarning || (credEval && credEval.warning) || null;
+      const credWarn = effectiveCredWarn
+        ? '<div class="text-[10px] text-rose-400 mt-0.5">' + escapeHtml(effectiveCredWarn) + '</div>'
         : '';
 
-      const llmTag = r.llm && r.llm.pb_stage_claimed && r.llm.pb_stage_claimed !== 'none'
-        ? '<div class="text-[10px] text-indigo-300 mt-0.5">LLM: ' + escapeHtml(r.llm.pb_stage_claimed) + (r.llm.claimed_developer ? ' (' + escapeHtml(r.llm.claimed_developer) + ')' : '') + '</div>'
-        : '';
+      let llmTag = '';
+      if (r.llm) {
+        const stageLbl = (parser && parser.STAGE_LABELS_HE && parser.STAGE_LABELS_HE[r.llm.pb_stage_claimed]) || r.llm.pb_stage_claimed || '';
+        const condLbl = (parser && parser.CONDITION_LABELS_HE && r.llm.condition && r.llm.condition !== 'unknown' && parser.CONDITION_LABELS_HE[r.llm.condition]) || '';
+        const metaBits = [];
+        if (r.llm.pb_stage_claimed && r.llm.pb_stage_claimed !== 'none') metaBits.push(stageLbl);
+        if (r.llm.claimed_extra_sqm) metaBits.push('+' + r.llm.claimed_extra_sqm + ' מ"ר');
+        if (r.llm.claimed_developer) metaBits.push(r.llm.claimed_developer);
+        if (condLbl) metaBits.push(condLbl);
+        const flagsHtml = Array.isArray(r.llm.red_flags) && r.llm.red_flags.length > 0
+          ? '<div class="text-[10px] text-amber-300/90 mt-0.5">דגלים: ' + escapeHtml(r.llm.red_flags.join(' · ')) + '</div>'
+          : '';
+        const summaryHtml = r.llm.summary_he
+          ? '<div class="text-[10px] text-slate-400 mt-0.5">' + escapeHtml(r.llm.summary_he) + '</div>'
+          : '';
+        if (metaBits.length > 0 || flagsHtml || summaryHtml) {
+          llmTag =
+            (metaBits.length > 0 ? '<div class="text-[10px] text-indigo-300 mt-0.5">LLM: ' + escapeHtml(metaBits.join(' · ')) + '</div>' : '') +
+            flagsHtml +
+            summaryHtml;
+        }
+      }
 
       const upliftCell = r.disqualified
         ? '<span class="text-slate-600">—</span>'
@@ -564,6 +667,11 @@
 
   function init() {
     loadStore();
+    const keyInp = getEl('dr-gemini-key');
+    if (keyInp && globalRoot.LlmAdParser) {
+      const savedSessionKey = globalRoot.LlmAdParser.getSessionApiKey();
+      if (savedSessionKey) keyInp.value = savedSessionKey;
+    }
     const fileInp = getEl('dr-file-input');
     if (fileInp) {
       fileInp.addEventListener('change', function (e) {
@@ -598,6 +706,9 @@
     loadPocSample,
     clearAllListings,
     toggleImportDrawer,
+    toggleLlmDrawer,
+    copyAgyCliCommand,
+    runBrowserGeminiAnalysis,
     enrichAndRankAll,
     rescoreAndRender,
     exportShortlistJson,
