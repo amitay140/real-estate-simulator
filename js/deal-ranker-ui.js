@@ -77,7 +77,8 @@
     ranked: [],
     filter: 'all', // 'all' | 'old' | 'gis' | 'winners' | 'drops'
     neighborhoodNewPpsqm: 36000,
-    neighborhoodOldMedianPpsqm: 31000
+    neighborhoodOldMedianPpsqm: 31000,
+    templateSearchUrl: ''
   };
 
   function getEl(id) {
@@ -128,7 +129,8 @@
       localStorage.setItem(RANKER_STORAGE_KEY, JSON.stringify({
         listings: rankerState.listings,
         neighborhoodNewPpsqm: rankerState.neighborhoodNewPpsqm,
-        neighborhoodOldMedianPpsqm: rankerState.neighborhoodOldMedianPpsqm
+        neighborhoodOldMedianPpsqm: rankerState.neighborhoodOldMedianPpsqm,
+        templateSearchUrl: rankerState.templateSearchUrl
       }));
     } catch (e) {}
   }
@@ -148,6 +150,11 @@
       }
       if (parsed && Number(parsed.neighborhoodOldMedianPpsqm) > 0) {
         rankerState.neighborhoodOldMedianPpsqm = Number(parsed.neighborhoodOldMedianPpsqm);
+      }
+      if (parsed && typeof parsed.templateSearchUrl === 'string' && parsed.templateSearchUrl) {
+        rankerState.templateSearchUrl = parsed.templateSearchUrl;
+        const ubInp = getEl('dr-ub-template-url');
+        if (ubInp) ubInp.value = rankerState.templateSearchUrl;
       }
     } catch (e) {}
   }
@@ -269,6 +276,16 @@
     );
   }
 
+  function captureTemplateFromPayload(parsed) {
+    if (parsed && Array.isArray(parsed.capturedSearches) && parsed.capturedSearches[0] && parsed.capturedSearches[0].url) {
+      rankerState.templateSearchUrl = parsed.capturedSearches[0].url;
+      const ubInp = getEl('dr-ub-template-url');
+      if (ubInp) ubInp.value = rankerState.templateSearchUrl;
+      saveStore();
+      rebuildSearchUrls();
+    }
+  }
+
   function importFromTextarea() {
     const ta = getEl('dr-import-json');
     if (!ta) return;
@@ -279,6 +296,7 @@
     }
     try {
       const parsed = JSON.parse(text);
+      captureTemplateFromPayload(parsed);
       const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.listings) ? parsed.listings : [parsed]);
       importRawListings(list, 'הדבקת JSON');
       ta.value = '';
@@ -294,6 +312,7 @@
     reader.onload = function (ev) {
       try {
         const parsed = JSON.parse(String(ev.target.result || ''));
+        captureTemplateFromPayload(parsed);
         const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.listings) ? parsed.listings : [parsed]);
         importRawListings(list, file.name);
       } catch (err) {
@@ -337,6 +356,64 @@
     } else {
       box.classList.toggle('hidden');
     }
+  }
+
+  function toggleUrlBuilderDrawer(forceOpen) {
+    const box = getEl('dr-url-builder-drawer');
+    if (!box) return;
+    if (typeof forceOpen === 'boolean') {
+      box.classList.toggle('hidden', !forceOpen);
+    } else {
+      box.classList.toggle('hidden');
+    }
+    if (!box.classList.contains('hidden')) {
+      rebuildSearchUrls();
+    }
+  }
+
+  function rebuildSearchUrls() {
+    const parser = globalRoot.Yad2PassiveParser;
+    const urlInp = getEl('dr-ub-template-url');
+    const previewEl = getEl('dr-ub-params-preview');
+    const linksEl = getEl('dr-ub-links');
+    if (!parser || !linksEl) return;
+
+    const templateUrl = (urlInp ? urlInp.value.trim() : '') || rankerState.templateSearchUrl;
+    if (!templateUrl) {
+      if (previewEl) previewEl.classList.add('hidden');
+      linksEl.innerHTML = '<div class="md:col-span-2 lg:col-span-3 text-slate-500 text-[11px]">הדבק URL מעמוד חיפוש ביד2 (למשל רמת גן — מרכז העיר א) כדי לשמור את מזהי השכונה ולייצר קישורי סינון ממוקדים.</div>';
+      return;
+    }
+
+    rankerState.templateSearchUrl = templateUrl;
+    saveStore();
+
+    const info = parser.parseSearchUrlParams(templateUrl);
+    if (previewEl && info) {
+      const pairs = Object.keys(info.params).map(k => k + '=' + info.params[k]);
+      previewEl.textContent = 'Detected params (' + info.paramStyle.price + '): ' + (pairs.join(' & ') || 'none');
+      previewEl.classList.remove('hidden');
+    }
+
+    const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2600000) || 2600000;
+    const minRooms = Number(getEl('dr-ub-min-rooms') ? getEl('dr-ub-min-rooms').value : 2.5) || 2.5;
+    const maxRooms = Number(getEl('dr-ub-max-rooms') ? getEl('dr-ub-max-rooms').value : 4) || 4;
+
+    const customUrl = parser.buildFilteredSearchUrl(templateUrl, { maxPrice, minRooms, maxRooms });
+    const presets = parser.generateSearchSliceLinks(templateUrl);
+    const allLinks = [
+      { label: 'סינון מותאם אישית: ' + minRooms + '–' + maxRooms + ' חד׳ · עד ' + fmtILS(maxPrice), url: customUrl, highlight: true }
+    ].concat(presets);
+
+    linksEl.innerHTML = allLinks.map(function (item) {
+      const cls = item.highlight
+        ? 'block p-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold transition'
+        : 'block p-2.5 rounded-lg bg-[#0a0b0f] hover:bg-[#171a24] border border-[#22252f] text-slate-200 font-medium transition';
+      return '<a href="' + escapeHtml(item.url) + '" target="_blank" rel="noopener noreferrer" class="' + cls + '">' +
+        '<div>' + escapeHtml(item.label) + ' ↗</div>' +
+        '<div class="text-[10px] text-slate-500 truncate mt-0.5 font-mono" dir="ltr">' + escapeHtml(item.url) + '</div>' +
+        '</a>';
+    }).join('');
   }
 
   async function copyAgyCliCommand() {
@@ -707,6 +784,8 @@
     clearAllListings,
     toggleImportDrawer,
     toggleLlmDrawer,
+    toggleUrlBuilderDrawer,
+    rebuildSearchUrls,
     copyAgyCliCommand,
     runBrowserGeminiAnalysis,
     enrichAndRankAll,

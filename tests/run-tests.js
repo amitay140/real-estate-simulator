@@ -884,11 +884,12 @@
     assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
-  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, js/deal-ranker-ui.js, js/llm-ad-parser.js & chrome-extension popup', () => {
+  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, js/deal-ranker-ui.js, js/llm-ad-parser.js & chrome-extension', () => {
     const dealRankerUiSrc = loadTextFile('js/deal-ranker-ui.js');
     const llmParserSrc = loadTextFile('js/llm-ad-parser.js');
     const extPopupHtml = loadTextFile('chrome-extension/popup.html');
     const extPopupJs = loadTextFile('chrome-extension/popup.js');
+    const extContentJs = loadTextFile('chrome-extension/content.js');
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const htmlEmojis = html.match(emojiRe) || [];
     const uiEmojis = marketUiSrc.match(emojiRe) || [];
@@ -896,12 +897,14 @@
     const llmEmojis = llmParserSrc.match(emojiRe) || [];
     const extHtmlEmojis = extPopupHtml.match(emojiRe) || [];
     const extJsEmojis = extPopupJs.match(emojiRe) || [];
+    const extContentEmojis = extContentJs.match(emojiRe) || [];
     assert(htmlEmojis.length === 0, 'Found emojis in HTML: ' + [...new Set(htmlEmojis)].join(' '));
     assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
     assert(drEmojis.length === 0, 'Found emojis in js/deal-ranker-ui.js: ' + [...new Set(drEmojis)].join(' '));
     assert(llmEmojis.length === 0, 'Found emojis in js/llm-ad-parser.js: ' + [...new Set(llmEmojis)].join(' '));
     assert(extHtmlEmojis.length === 0, 'Found emojis in chrome-extension/popup.html: ' + [...new Set(extHtmlEmojis)].join(' '));
     assert(extJsEmojis.length === 0, 'Found emojis in chrome-extension/popup.js: ' + [...new Set(extJsEmojis)].join(' '));
+    assert(extContentEmojis.length === 0, 'Found emojis in chrome-extension/content.js: ' + [...new Set(extContentEmojis)].join(' '));
   });
 
   test('DOM Integrity (Phase 5B): All getEl(...) IDs in js/deal-ranker-ui.js exist in simulator HTML', () => {
@@ -1141,6 +1144,27 @@
     // Verify seamless handoff into DealRanker.mergeListingSnapshots
     const dr = DealRanker.mergeListingSnapshots([], batch.listings);
     assert(dr.listings.length === 1 && dr.listings[0].canonicalId === 'yad2:rg1001' && dr.listings[0].hasExactAddress === true, 'Seamless handoff to DealRanker');
+  });
+
+  test('Yad2PassiveParser records URL params & builds filtered search URLs in both minmax and range syntax', () => {
+    const urlMinMax = 'https://www.yad2.co.il/realestate/forsale?topArea=2&area=1&city=8600&neighborhood=123&minPrice=1500000&page=4';
+    const info1 = Yad2PassiveParser.parseSearchUrlParams(urlMinMax);
+    assert(info1.params.city === '8600' && info1.params.neighborhood === '123', 'Preserved city & neighborhood');
+    assert(info1.paramStyle.price === 'minmax', 'Detected minmax price style');
+
+    const built1 = Yad2PassiveParser.buildFilteredSearchUrl(urlMinMax, { maxPrice: 2400000, minRooms: 2.5, maxRooms: 3.5 });
+    assert(built1.includes('city=8600') && built1.includes('neighborhood=123'), 'Kept location params');
+    assert(!built1.includes('page='), 'Dropped page= so slice starts at page 1');
+    assert(built1.includes('maxPrice=2400000') && built1.includes('minRooms=2.5') && built1.includes('maxRooms=3.5'), 'Applied minmax filters');
+
+    const urlRange = 'https://www.yad2.co.il/realestate/forsale?city=8600&price=1000000-4000000&rooms=2-5&page=2';
+    const info2 = Yad2PassiveParser.parseSearchUrlParams(urlRange);
+    assert(info2.paramStyle.price === 'range' && info2.paramStyle.rooms === 'range', 'Detected range style');
+    const built2 = Yad2PassiveParser.buildFilteredSearchUrl(urlRange, { minPrice: 1800000, maxPrice: 2500000, minRooms: 3, maxRooms: 3.5 });
+    assert(built2.includes('price=1800000-2500000') && built2.includes('rooms=3-3.5') && !built2.includes('page='), 'Applied range syntax cleanly');
+
+    const slices = Yad2PassiveParser.generateSearchSliceLinks(urlMinMax);
+    assert(slices.length === 4 && slices.every(s => s.url.includes('city=8600')), 'Generated 4 slice links preserving city');
   });
 
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');

@@ -1,7 +1,7 @@
 /**
  * chrome-extension/parser.js
- * Pure, strictly passive read-only extractor for Yad2 search pages (Pass 1)
- * and individual ad detail pages (Pass 2).
+ * Pure, strictly passive read-only extractor for Yad2 search pages (Pass 1),
+ * individual ad detail pages (Pass 2), and Search URL Query Parameter Builder.
  *
  * Zero network requests, zero DOM clicks, zero background navigation.
  * UMD/global (window.Yad2PassiveParser / module.exports) for unit testing under jsc/node.
@@ -124,13 +124,11 @@
       ''
     );
 
-    // Build clean address string
     const streetWithNum = [street, houseNumber].filter(Boolean).join(' ').trim();
     const rawAddrText = trimStr(item.title_1 || item.row_1 || item.addressText || '');
     const address = [streetWithNum || rawAddrText, city].filter(Boolean).join(', ');
 
     if (!token && !address && price <= 0) return null;
-    // Skip obvious non-listing feed widgets/banners without price & without rooms/sqm
     if (price <= 0 && sqm <= 0 && rooms <= 0) return null;
 
     return {
@@ -212,7 +210,6 @@
     const sourceId = extractItemIdFromUrl(href);
     const url = buildItemUrl(href || sourceId, origin);
 
-    // Heuristic first segment before price/rooms/floor
     const lines = String(text || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
     const addressLine = lines.find(l => !/₪|חדרים|מ"ר|קומה|תיווך|מודעה/.test(l) && l.length >= 4 && l.length <= 80) || '';
 
@@ -246,7 +243,6 @@
       if (!prev) {
         map.set(key, item);
       } else {
-        // Keep richer entry (prefer non-empty description, exact houseNumber, non-zero sqm)
         map.set(key, {
           ...prev,
           ...item,
@@ -276,7 +272,6 @@
     const ts = trimStr(nowIso) || new Date().toISOString();
     const origin = getOrigin(pageUrl);
 
-    // Strategy A: Next.js __NEXT_DATA__
     const nextData = readNextData(doc);
     if (nextData) {
       const rawCandidates = collectCandidateItemsFromNextData(nextData);
@@ -289,7 +284,6 @@
       }
     }
 
-    // Strategy B: DOM fallback on visible listing cards / item links
     if (doc && typeof doc.querySelectorAll === 'function') {
       const selectors = [
         '[data-testid*="feed-item"]',
@@ -340,14 +334,12 @@
         .filter(Boolean);
 
       if (candidates.length > 0) {
-        // Prefer exact match on current URL item token, otherwise pick candidate with longest description
         best = candidates.find(c => urlItemId && c.sourceId === urlItemId) ||
           candidates.slice().sort((a, b) => b.description.length - a.description.length)[0];
         source = 'next_data';
       }
     }
 
-    // Read DOM description as primary fallback or supplement if __NEXT_DATA__ description was empty
     if (doc && typeof doc.querySelector === 'function') {
       const descSelectors = [
         '[data-testid*="description"]',
@@ -401,7 +393,7 @@
     return { ok: true, source, listing: best };
   }
 
-  // --- Batch Deduplication & Pass-1 + Pass-2 Merge for Extension Local Store ---
+  // --- Batch Deduplication & Pass-1 + Pass-2 Merge ---
   function mergeIntoExtensionBatch(existingListings, incomingListings) {
     const map = new Map();
     const prev = Array.isArray(existingListings) ? existingListings : [];
@@ -456,10 +448,161 @@
     };
   }
 
+  // --- Search URL Parameter Recorder & Filtered URL Builder (pure, no URL class required in jsc) ---
+  function parseQueryString(qs) {
+    const params = {};
+    const order = [];
+    const raw = trimStr(qs).replace(/^\?/, '');
+    if (!raw) return { params, order };
+    const pairs = raw.split('&');
+    for (let i = 0; i < pairs.length; i++) {
+      if (!pairs[i]) continue;
+      const idx = pairs[i].indexOf('=');
+      const k = decodeURIComponent(idx >= 0 ? pairs[i].slice(0, idx) : pairs[i]).trim();
+      const v = decodeURIComponent(idx >= 0 ? pairs[i].slice(idx + 1) : '').trim();
+      if (!k) continue;
+      if (!(k in params)) order.push(k);
+      params[k] = v;
+    }
+    return { params, order };
+  }
+
+  function serializeQueryString(params, preferredOrder) {
+    const seen = new Set();
+    const parts = [];
+    const keys = (Array.isArray(preferredOrder) ? preferredOrder : []).concat(Object.keys(params || {}));
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const v = params[k];
+      if (v === undefined || v === null || v === '') continue;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(v)));
+    }
+    return parts.join('&');
+  }
+
+  function parseSearchUrlParams(pageUrl) {
+    const raw = trimStr(pageUrl);
+    if (!raw) return null;
+    const hashSplit = raw.split('#')[0];
+    const qIdx = hashSplit.indexOf('?');
+    const baseUrl = qIdx >= 0 ? hashSplit.slice(0, qIdx) : hashSplit;
+    const queryStr = qIdx >= 0 ? hashSplit.slice(qIdx + 1) : '';
+    const parsed = parseQueryString(queryStr);
+    const p = parsed.params;
+
+    // Detect observed Yad2 parameter conventions so generated URLs match live site syntax
+    const priceStyle = ('price' in p) ? 'range' : 'minmax';
+    const roomsStyle = ('rooms' in p) ? 'range' : 'minmax';
+    const sqmStyle = ('squaremeter' in p || 'squareMeter' in p) ? 'range' : 'minmax';
+
+    return {
+      url: raw,
+      baseUrl: baseUrl || 'https://www.yad2.co.il/realestate/forsale',
+      params: p,
+      order: parsed.order,
+      paramCount: parsed.order.length,
+      paramStyle: {
+        price: priceStyle,
+        rooms: roomsStyle,
+        sqm: sqmStyle
+      }
+    };
+  }
+
+  function buildFilteredSearchUrl(templateUrl, overrides) {
+    const info = parseSearchUrlParams(templateUrl || 'https://www.yad2.co.il/realestate/forsale');
+    const opts = overrides || {};
+    const next = { ...info.params };
+    const order = info.order.slice();
+
+    // Always drop pagination so a new filter slice starts cleanly at page 1
+    delete next.page;
+
+    const minPrice = opts.minPrice !== undefined && opts.minPrice !== null && opts.minPrice !== '' ? Math.round(Number(opts.minPrice)) : null;
+    const maxPrice = opts.maxPrice !== undefined && opts.maxPrice !== null && opts.maxPrice !== '' ? Math.round(Number(opts.maxPrice)) : null;
+    if (minPrice !== null || maxPrice !== null) {
+      if (info.paramStyle.price === 'range') {
+        delete next.minPrice;
+        delete next.maxPrice;
+        next.price = (minPrice !== null ? minPrice : -1) + '-' + (maxPrice !== null ? maxPrice : -1);
+      } else {
+        delete next.price;
+        if (minPrice !== null) next.minPrice = String(minPrice); else delete next.minPrice;
+        if (maxPrice !== null) next.maxPrice = String(maxPrice); else delete next.maxPrice;
+      }
+    }
+
+    const minRooms = opts.minRooms !== undefined && opts.minRooms !== null && opts.minRooms !== '' ? Number(opts.minRooms) : null;
+    const maxRooms = opts.maxRooms !== undefined && opts.maxRooms !== null && opts.maxRooms !== '' ? Number(opts.maxRooms) : null;
+    if (minRooms !== null || maxRooms !== null) {
+      if (info.paramStyle.rooms === 'range') {
+        delete next.minRooms;
+        delete next.maxRooms;
+        next.rooms = (minRooms !== null ? minRooms : -1) + '-' + (maxRooms !== null ? maxRooms : -1);
+      } else {
+        delete next.rooms;
+        if (minRooms !== null) next.minRooms = String(minRooms); else delete next.minRooms;
+        if (maxRooms !== null) next.maxRooms = String(maxRooms); else delete next.maxRooms;
+      }
+    }
+
+    const minSqm = opts.minSqm !== undefined && opts.minSqm !== null && opts.minSqm !== '' ? Math.round(Number(opts.minSqm)) : null;
+    const maxSqm = opts.maxSqm !== undefined && opts.maxSqm !== null && opts.maxSqm !== '' ? Math.round(Number(opts.maxSqm)) : null;
+    if (minSqm !== null || maxSqm !== null) {
+      if (info.paramStyle.sqm === 'range') {
+        const key = 'squareMeter' in info.params ? 'squareMeter' : 'squaremeter';
+        delete next.minSquaremeter;
+        delete next.maxSquaremeter;
+        next[key] = (minSqm !== null ? minSqm : -1) + '-' + (maxSqm !== null ? maxSqm : -1);
+      } else {
+        delete next.squaremeter;
+        delete next.squareMeter;
+        if (minSqm !== null) next.minSquaremeter = String(minSqm); else delete next.minSquaremeter;
+        if (maxSqm !== null) next.maxSquaremeter = String(maxSqm); else delete next.maxSquaremeter;
+      }
+    }
+
+    if (opts.extraParams && typeof opts.extraParams === 'object') {
+      const extraKeys = Object.keys(opts.extraParams);
+      for (let i = 0; i < extraKeys.length; i++) {
+        const k = extraKeys[i];
+        const v = opts.extraParams[k];
+        if (v === null || v === undefined || v === '') delete next[k];
+        else next[k] = String(v);
+      }
+    }
+
+    const qs = serializeQueryString(next, order);
+    return qs ? (info.baseUrl + '?' + qs) : info.baseUrl;
+  }
+
+  function generateSearchSliceLinks(templateUrl, customSlices) {
+    const slices = Array.isArray(customSlices) && customSlices.length > 0
+      ? customSlices
+      : [
+          { label: '2–3 חד׳ · עד ₪2.3M (יעד פ"ב קלאסי)', minRooms: 2, maxRooms: 3, maxPrice: 2300000 },
+          { label: '3–3.5 חד׳ · ₪2.0M–2.6M', minRooms: 3, maxRooms: 3.5, minPrice: 2000000, maxPrice: 2600000 },
+          { label: '3.5–4 חד׳ · ₪2.3M–3.0M', minRooms: 3.5, maxRooms: 4, minPrice: 2300000, maxPrice: 3000000 },
+          { label: 'הזדמנויות מחיר · עד ₪2.1M', maxPrice: 2100000 }
+        ];
+
+    return slices.map(function (s) {
+      return {
+        label: s.label,
+        url: buildFilteredSearchUrl(templateUrl, s)
+      };
+    });
+  }
+
   return {
     extractItemIdFromUrl,
     extractSearchListingsFromDoc,
     extractAdDetailFromDoc,
-    mergeIntoExtensionBatch
+    mergeIntoExtensionBatch,
+    parseSearchUrlParams,
+    buildFilteredSearchUrl,
+    generateSearchSliceLinks
   };
 });

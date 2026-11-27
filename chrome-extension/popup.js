@@ -1,24 +1,34 @@
 /**
  * chrome-extension/popup.js
- * Controls the passive popup UI and local batch storage (chrome.storage.local).
+ * Controls Passive Auto-Record (Play/Pause), manual Pass 1/2 capture,
+ * Search URL Param Inspector + Slice Link Generator, and JSON export.
  * Zero emojis, zero background crawling.
  */
 (function () {
   'use strict';
 
-  const STORAGE_KEY = 're_sim_yad2_passive_batch_v1';
+  const STORAGE_BATCH_KEY = 're_sim_yad2_passive_batch_v1';
+  const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
+  const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
 
   const els = {
     badge: document.getElementById('ext-page-badge'),
     statTotal: document.getElementById('ext-stat-total'),
     statDesc: document.getElementById('ext-stat-desc'),
+    statSearches: document.getElementById('ext-stat-searches'),
     status: document.getElementById('ext-status'),
+    btnRecord: document.getElementById('btn-toggle-record'),
     btnSearch: document.getElementById('btn-capture-search'),
     btnDetail: document.getElementById('btn-capture-detail'),
     btnCopy: document.getElementById('btn-copy-json'),
     btnDownload: document.getElementById('btn-download-json'),
-    btnClear: document.getElementById('btn-clear-batch')
+    btnClear: document.getElementById('btn-clear-batch'),
+    paramStyle: document.getElementById('ext-param-style'),
+    paramsBox: document.getElementById('ext-params-box'),
+    sliceLinks: document.getElementById('ext-slice-links')
   };
+
+  let isRecording = false;
 
   function setStatus(text, tone) {
     if (!els.status) return;
@@ -26,30 +36,78 @@
     els.status.className = 'status' + (tone ? ' ' + tone : '');
   }
 
-  function loadBatch() {
+  function loadStore() {
     return new Promise(function (resolve) {
-      chrome.storage.local.get([STORAGE_KEY], function (data) {
-        const list = data && Array.isArray(data[STORAGE_KEY]) ? data[STORAGE_KEY] : [];
-        resolve(list);
+      chrome.storage.local.get([STORAGE_BATCH_KEY, STORAGE_RECORD_KEY, STORAGE_SEARCHES_KEY], function (data) {
+        resolve({
+          listings: data && Array.isArray(data[STORAGE_BATCH_KEY]) ? data[STORAGE_BATCH_KEY] : [],
+          recording: Boolean(data && data[STORAGE_RECORD_KEY]),
+          searches: data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : []
+        });
       });
     });
   }
 
-  function saveBatch(listings) {
+  function saveStore(partial) {
     return new Promise(function (resolve) {
-      const payload = {};
-      payload[STORAGE_KEY] = listings;
-      chrome.storage.local.set(payload, resolve);
+      chrome.storage.local.set(partial, resolve);
     });
   }
 
-  function renderStats(listings) {
+  function renderRecordButton(active) {
+    isRecording = Boolean(active);
+    if (!els.btnRecord) return;
+    if (isRecording) {
+      els.btnRecord.className = 'record-on';
+      els.btnRecord.textContent = 'הקלטה פסיבית פעילה — לחץ להשהיה (Pause)';
+    } else {
+      els.btnRecord.className = 'record-off';
+      els.btnRecord.textContent = 'התחל הקלטה אוטומטית (Play)';
+    }
+  }
+
+  function renderStats(listings, searches) {
     const arr = Array.isArray(listings) ? listings : [];
+    const srch = Array.isArray(searches) ? searches : [];
     const withDesc = arr.filter(function (l) {
       return l && typeof l.description === 'string' && l.description.trim().length >= 10;
     }).length;
     if (els.statTotal) els.statTotal.textContent = String(arr.length);
     if (els.statDesc) els.statDesc.textContent = String(withDesc);
+    if (els.statSearches) els.statSearches.textContent = String(srch.length);
+  }
+
+  function renderUrlBuilder(latestSearchUrl) {
+    if (!els.paramsBox || !els.sliceLinks || !window.Yad2PassiveParser) return;
+    if (!latestSearchUrl) {
+      els.paramsBox.textContent = 'פתח עמוד חיפוש ביד2 כדי לקלוט את פרמטרי השכונה והעיר (city / neighborhood).';
+      els.sliceLinks.innerHTML = '';
+      if (els.paramStyle) els.paramStyle.textContent = '—';
+      return;
+    }
+
+    const info = window.Yad2PassiveParser.parseSearchUrlParams(latestSearchUrl);
+    if (!info) return;
+
+    if (els.paramStyle) {
+      els.paramStyle.textContent = info.paramCount + ' פרמטרים (' + info.paramStyle.price + ')';
+    }
+    const paramLines = Object.keys(info.params).map(function (k) {
+      return k + '=' + info.params[k];
+    });
+    els.paramsBox.textContent = paramLines.length > 0 ? paramLines.join(' & ') : info.baseUrl;
+
+    const slices = window.Yad2PassiveParser.generateSearchSliceLinks(latestSearchUrl);
+    els.sliceLinks.innerHTML = '';
+    slices.forEach(function (s) {
+      const a = document.createElement('a');
+      a.className = 'slice-link';
+      a.href = s.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = s.label + ' ↗';
+      els.sliceLinks.appendChild(a);
+    });
   }
 
   function queryActiveTab() {
@@ -80,12 +138,27 @@
     });
   }
 
-  function buildExportPayload(listings) {
+  function buildExportPayload(store) {
     return {
       exportedAt: new Date().toISOString(),
       source: 'yad2-passive-extension',
-      listings: listings
+      capturedSearches: store.searches,
+      listings: store.listings
     };
+  }
+
+  async function onToggleRecord() {
+    const next = !isRecording;
+    const payload = {};
+    payload[STORAGE_RECORD_KEY] = next;
+    await saveStore(payload);
+    renderRecordButton(next);
+    setStatus(
+      next
+        ? 'הקלטה פסיבית מופעלת: דפדף ביד2 כרגיל וכל עמוד/מודעה שתפתח יישמרו אוטומטית.'
+        : 'ההקלטה הושהתה. ניתן להעתיק JSON לסימולטור או להמשיך מאוחר יותר.',
+      next ? 'ok' : ''
+    );
   }
 
   async function onCaptureSearch() {
@@ -96,13 +169,28 @@
       return;
     }
 
-    const existing = await loadBatch();
-    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(existing, res.listings);
-    await saveBatch(merged.listings);
-    renderStats(merged.listings);
+    const store = await loadStore();
+    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(store.listings, res.listings);
+    const searches = store.searches.slice();
+    if (res.urlInfo && res.urlInfo.url) {
+      const idx = searches.findIndex(function (s) { return s && s.url === res.urlInfo.url; });
+      if (idx >= 0) searches.splice(idx, 1);
+      searches.unshift({
+        url: res.urlInfo.url,
+        baseUrl: res.urlInfo.baseUrl,
+        params: res.urlInfo.params,
+        paramStyle: res.urlInfo.paramStyle,
+        capturedAt: new Date().toISOString()
+      });
+    }
+    const payload = {};
+    payload[STORAGE_BATCH_KEY] = merged.listings;
+    payload[STORAGE_SEARCHES_KEY] = searches.slice(0, 20);
+    await saveStore(payload);
+    renderStats(merged.listings, payload[STORAGE_SEARCHES_KEY]);
+    if (payload[STORAGE_SEARCHES_KEY][0]) renderUrlBuilder(payload[STORAGE_SEARCHES_KEY][0].url);
     setStatus(
-      'נאספו ' + res.listings.length + ' מודעות (' + res.source + '): נוספו ' + merged.addedCount +
-      ', עודכנו ' + merged.updatedCount + '. עבור לעמוד הבא ולחץ שוב אם תרצה.',
+      'נאספו ' + res.listings.length + ' מודעות (' + res.source + '): נוספו ' + merged.addedCount + ', עודכנו ' + merged.updatedCount + '.',
       'ok'
     );
   }
@@ -115,10 +203,12 @@
       return;
     }
 
-    const existing = await loadBatch();
-    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(existing, [res.listing]);
-    await saveBatch(merged.listings);
-    renderStats(merged.listings);
+    const store = await loadStore();
+    const merged = window.Yad2PassiveParser.mergeIntoExtensionBatch(store.listings, [res.listing]);
+    const payload = {};
+    payload[STORAGE_BATCH_KEY] = merged.listings;
+    await saveStore(payload);
+    renderStats(merged.listings, store.searches);
     const hasDesc = res.listing.description && res.listing.description.trim().length >= 10;
     setStatus(
       'נשמרה מודעה (' + (res.listing.address || res.listing.sourceId || 'ללא כתובת') + ')' +
@@ -128,55 +218,66 @@
   }
 
   async function onCopyJson() {
-    const listings = await loadBatch();
-    if (listings.length === 0) {
-      setStatus('האצווה ריקה. אסוף קודם מודעות מעמוד חיפוש.', 'warn');
+    const store = await loadStore();
+    if (store.listings.length === 0) {
+      setStatus('האצווה ריקה. הפעל הקלטה או אסוף עמוד חיפוש.', 'warn');
       return;
     }
-    const text = JSON.stringify(buildExportPayload(listings), null, 2);
+    const text = JSON.stringify(buildExportPayload(store), null, 2);
     try {
       await navigator.clipboard.writeText(text);
-      setStatus('הועתקו ' + listings.length + ' מודעות ללוח. הדבק בסימולטור -> סורק עסקאות -> ייבוא JSON.', 'ok');
+      setStatus('הועתקו ' + store.listings.length + ' מודעות + פרמטרי חיפוש ללוח. הדבק בטאב 3 בסימולטור.', 'ok');
     } catch (err) {
       setStatus('לא ניתן להעתיק ללוח (' + err.message + '). השתמש בכפתור "הורד קובץ JSON".', 'err');
     }
   }
 
   async function onDownloadJson() {
-    const listings = await loadBatch();
-    if (listings.length === 0) {
-      setStatus('האצווה ריקה. אסוף קודם מודעות מעמוד חיפוש.', 'warn');
+    const store = await loadStore();
+    if (store.listings.length === 0) {
+      setStatus('האצווה ריקה. הפעל הקלטה או אסוף עמוד חיפוש.', 'warn');
       return;
     }
-    const blob = new Blob([JSON.stringify(buildExportPayload(listings), null, 2)], { type: 'application/json' });
+    const blob = new Blob([JSON.stringify(buildExportPayload(store), null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
     a.download = 'yad2-batch-' + new Date().toISOString().slice(0, 10) + '.json';
     a.click();
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
-    setStatus('הורד קובץ JSON עם ' + listings.length + ' מודעות. טען אותו בטאב "סורק עסקאות".', 'ok');
+    setStatus('הורד קובץ JSON עם ' + store.listings.length + ' מודעות.', 'ok');
   }
 
   async function onClearBatch() {
-    await saveBatch([]);
-    renderStats([]);
+    const payload = {};
+    payload[STORAGE_BATCH_KEY] = [];
+    payload[STORAGE_SEARCHES_KEY] = [];
+    await saveStore(payload);
+    renderStats([], []);
+    renderUrlBuilder(null);
     setStatus('האצווה המקומית נוקתה.', '');
   }
 
   async function init() {
-    const existing = await loadBatch();
-    renderStats(existing);
+    const store = await loadStore();
+    renderRecordButton(store.recording);
+    renderStats(store.listings, store.searches);
 
     const ping = await sendToActiveTab({ type: 'PING' });
+    let activeSearchUrl = store.searches[0] ? store.searches[0].url : null;
     if (els.badge) {
       if (ping && ping.ok) {
         els.badge.textContent = ping.isItemPage ? 'עמוד מודעה (Pass 2)' : 'עמוד חיפוש (Pass 1)';
+        if (ping.isSearchPage && ping.url) {
+          activeSearchUrl = ping.url;
+        }
       } else {
         els.badge.textContent = 'לא ביד2';
       }
     }
+    renderUrlBuilder(activeSearchUrl);
 
+    if (els.btnRecord) els.btnRecord.addEventListener('click', onToggleRecord);
     if (els.btnSearch) els.btnSearch.addEventListener('click', onCaptureSearch);
     if (els.btnDetail) els.btnDetail.addEventListener('click', onCaptureDetail);
     if (els.btnCopy) els.btnCopy.addEventListener('click', onCopyJson);
