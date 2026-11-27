@@ -917,13 +917,24 @@
       </div>
     </div>
 
-    <!-- Step 1: Compact Yad2 Search & Dynamic Pagination / Break-Even Cutoff Bar -->
+    <!-- Step 1: Compact Yad2 Search & Dynamic Pagination / Break-Even Cutoff Bar (Zero Raw URLs!) -->
     <div class="terminal-card rounded-xl p-4 space-y-3 text-xs">
       <div class="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
-        <div class="col-span-2 md:col-span-5">
-          <label class="block text-slate-400 mb-1 text-[11px]">URL בסיס של יד2 (רמת גן — מרכז העיר א · 8600 / 1477,235)</label>
-          <input id="dr-ub-template-url" type="text" dir="ltr" value="https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477%2C235&propertyCondition=2%2C3%2C5&sort=price-asc"
-            class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none" />
+        <div class="col-span-2 md:col-span-3">
+          <label class="block text-slate-400 mb-1 text-[11px]">אזור חיפוש ביד2</label>
+          <select id="dr-search-preset" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium outline-none">
+            <option value="rg_center_plus">רמת גן — מרכז העיר א + סמוכה</option>
+            <option value="rg_center_only">רמת גן — מרכז העיר א בלבד</option>
+            <option value="rg_all">רמת גן — כלל העיר</option>
+            <option value="last_captured">לפי החיפוש האחרון שלך ביד2</option>
+          </select>
+        </div>
+        <div class="md:col-span-2">
+          <label class="block text-slate-400 mb-1 text-[11px]">מצב הנכס</label>
+          <select id="dr-ub-condition" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-xs text-slate-200 font-medium outline-none">
+            <option value="2,3,5">ישנות (שמור / משופץ / לשיפוץ)</option>
+            <option value="5">דרוש שיפוץ בלבד (הנחה מקס׳)</option>
+          </select>
         </div>
         <div class="md:col-span-2">
           <label class="block text-slate-400 mb-1 text-[11px]">מחיר מקס׳ (₪)</label>
@@ -1102,6 +1113,7 @@
   <script>
     // --- Application State ---
     let state = {
+      activeWorkspace: 'simulator', // 'simulator' | 'market' | 'ranker'
       heatmapOpen: true,
       mode: 'yad2', // 'yad2' | 'kablan'
       propertyPrice: 2400000,
@@ -1149,8 +1161,9 @@
     const fmtPct = (val) => val.toFixed(2) + '%';
 
     // --- Quant Terminal Workspace Switcher, Presets Dropdown & Toast ---
-    function switchWorkspace(ws) {
+    function switchWorkspace(ws, opts) {
       const target = ws === 'market' ? 'market' : (ws === 'ranker' ? 'ranker' : 'simulator');
+      state.activeWorkspace = target;
       const simEl = document.getElementById('workspace-simulator');
       const mktEl = document.getElementById('workspace-market');
       const rnkEl = document.getElementById('workspace-ranker');
@@ -1171,7 +1184,12 @@
       if (target === 'market' && window.MarketUI && typeof window.MarketUI.setSourceMode === 'function') {
         window.MarketUI.setSourceMode(window.MarketUI.uiState.sourceMode || 'live');
       }
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (!opts || !opts.skipSave) {
+        saveStateToStorage();
+      }
+      if (!opts || !opts.skipScroll) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
     }
 
     function togglePresetsMenu(forceOpen) {
@@ -2468,6 +2486,7 @@
       loadStateFromStorage();
       syncInputsFromState();
       toggleHeatmap(state.heatmapOpen ?? true);
+      switchWorkspace(state.activeWorkspace || 'simulator', { skipSave: true, skipScroll: true });
       initFloatingHeatmapHUDListeners();
       recalculateAndRender();
     });

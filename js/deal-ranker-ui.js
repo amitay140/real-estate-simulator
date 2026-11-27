@@ -15,13 +15,20 @@
 
   const RANKER_STORAGE_KEY = 're_sim_deal_ranker_store_v1';
 
+  const SEARCH_PRESETS = {
+    rg_center_plus: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc',
+    rg_center_only: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc',
+    rg_all: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&priceOnly=1&sort=price-asc'
+  };
+
   const rankerState = {
     listings: [],
     ranked: [],
     filter: 'all', // 'all' | 'old' | 'gis' | 'winners' | 'drops'
     neighborhoodNewPpsqm: 36000,
     neighborhoodOldMedianPpsqm: 31000,
-    templateSearchUrl: '',
+    searchPreset: 'rg_center_plus',
+    templateSearchUrl: SEARCH_PRESETS.rg_center_plus,
     searchMeta: {} // { [searchKey]: { totalResults, totalPages, capturedPages, highestCapturedPrice, lastPageMaxPrice } }
   };
 
@@ -79,6 +86,7 @@
         listings: rankerState.listings,
         neighborhoodNewPpsqm: rankerState.neighborhoodNewPpsqm,
         neighborhoodOldMedianPpsqm: rankerState.neighborhoodOldMedianPpsqm,
+        searchPreset: rankerState.searchPreset,
         templateSearchUrl: rankerState.templateSearchUrl,
         searchMeta: rankerState.searchMeta
       }));
@@ -101,10 +109,13 @@
       if (parsed && Number(parsed.neighborhoodOldMedianPpsqm) > 0) {
         rankerState.neighborhoodOldMedianPpsqm = Number(parsed.neighborhoodOldMedianPpsqm);
       }
+      if (parsed && typeof parsed.searchPreset === 'string' && parsed.searchPreset) {
+        rankerState.searchPreset = parsed.searchPreset;
+        const pSel = getEl('dr-search-preset');
+        if (pSel) pSel.value = rankerState.searchPreset;
+      }
       if (parsed && typeof parsed.templateSearchUrl === 'string' && parsed.templateSearchUrl) {
         rankerState.templateSearchUrl = parsed.templateSearchUrl;
-        const ubInp = getEl('dr-ub-template-url');
-        if (ubInp) ubInp.value = rankerState.templateSearchUrl;
       }
       if (parsed && parsed.searchMeta && typeof parsed.searchMeta === 'object') {
         rankerState.searchMeta = parsed.searchMeta;
@@ -177,19 +188,24 @@
 
   function getActiveYad2SearchUrl() {
     const parser = globalRoot.Yad2PassiveParser;
-    const urlInp = getEl('dr-ub-template-url');
-    const templateUrl = (urlInp ? urlInp.value.trim() : '') || rankerState.templateSearchUrl;
-    if (!templateUrl || !parser) return templateUrl;
+    const presetSel = getEl('dr-search-preset');
+    const presetKey = presetSel ? presetSel.value : rankerState.searchPreset;
+    const baseTemplate = presetKey === 'last_captured'
+      ? (rankerState.templateSearchUrl || SEARCH_PRESETS.rg_center_plus)
+      : (SEARCH_PRESETS[presetKey] || SEARCH_PRESETS.rg_center_plus);
+    if (!baseTemplate || !parser) return baseTemplate;
 
+    const condSel = getEl('dr-ub-condition');
+    const propertyCondition = condSel ? condSel.value : '2,3,5';
     const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2700000) || 2700000;
     const minRooms = Number(getEl('dr-ub-min-rooms') ? getEl('dr-ub-min-rooms').value : 2.5) || 2.5;
     const maxRooms = Number(getEl('dr-ub-max-rooms') ? getEl('dr-ub-max-rooms').value : 4) || 4;
     const maxFloorVal = getEl('dr-ub-max-floor') ? getEl('dr-ub-max-floor').value : '4';
     const maxFloor = maxFloorVal !== '' ? Number(maxFloorVal) : null;
 
-    return parser.buildFilteredSearchUrl(templateUrl, {
+    return parser.buildFilteredSearchUrl(baseTemplate, {
       property: '1',
-      propertyCondition: '2,3,5',
+      propertyCondition,
       priceOnly: 1,
       sort: 'price-asc',
       maxPrice,
@@ -718,8 +734,6 @@
 
     if (Array.isArray(payload.capturedSearches) && payload.capturedSearches[0] && payload.capturedSearches[0].url) {
       rankerState.templateSearchUrl = payload.capturedSearches[0].url;
-      const ubInp = getEl('dr-ub-template-url');
-      if (ubInp && !ubInp.value.trim()) ubInp.value = rankerState.templateSearchUrl;
     }
 
     if (payload.searchMeta && typeof payload.searchMeta === 'object') {
@@ -780,11 +794,13 @@
       });
     });
 
-    ['dr-ub-template-url', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach(function (id) {
+    ['dr-search-preset', 'dr-ub-condition', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach(function (id) {
       const el = getEl(id);
-      if (el) el.addEventListener('input', function () {
-        if (id === 'dr-ub-template-url') {
-          rankerState.templateSearchUrl = el.value.trim();
+      if (!el) return;
+      const evt = el.tagName === 'SELECT' ? 'change' : 'input';
+      el.addEventListener(evt, function () {
+        if (id === 'dr-search-preset') {
+          rankerState.searchPreset = el.value;
           saveStore();
         }
         renderSearchProgress();
