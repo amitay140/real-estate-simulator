@@ -121,6 +121,11 @@
     street = street.replace(/^(?:רחוב|רח['״׳])\s+/, '').trim();
     houseNumber = houseNumber.replace(/[^\d]/g, '');
 
+    // Guard against Yad2 putting the city name in the title when street is hidden ("רמת גן, רמת עמידר, רמת גן")
+    if (street && city && street === city) {
+      street = '';
+    }
+
     const neighbourhood = trimStr(raw.neighbourhood || raw.neighborhood || opts.defaultNeighbourhood);
     const description = trimStr(raw.description || raw.info_text || raw.notes);
     const url = trimStr(raw.url || raw.link || raw.adUrl);
@@ -327,11 +332,107 @@
     };
   }
 
-  // --- Ground-Truth Government Enricher (over.org.il + MarketEngine) ---
+  // --- Neighborhood Name Normalization & Per-Neighborhood Benchmark Prefetch (Phase 5F) ---
+  function extractNeighborhoodCandidates(rawNb) {
+    const clean = trimStr(rawNb);
+    if (!clean) return [];
+    const parts = clean.split(',').map(function (p) {
+      return p.trim().replace(/['״׳]+$/g, '').trim();
+    }).filter(Boolean);
+    // Prefer more specific CBS-style tail tokens (e.g. "שכונת בן גוריון, מרכז העיר ג'" -> ["מרכז העיר ג", "שכונת בן גוריון"])
+    return [...new Set(parts.slice().reverse())];
+  }
+
+  async function prefetchNeighborhoodBenchmarks(listings, deps) {
+    const overApi = deps.overApi;
+    const marketEngine = deps.marketEngine;
+    const benchmarks = {};
+    if (!overApi || typeof overApi.searchDeals !== 'function' || !marketEngine) {
+      return benchmarks;
+    }
+
+    const uniquePairs = new Map();
+    for (let i = 0; i < listings.length; i++) {
+      const l = listings[i];
+      if (!l || !l.city || !l.neighbourhood) continue;
+      const cands = extractNeighborhoodCandidates(l.neighbourhood);
+      if (cands.length === 0) continue;
+      const key = l.city + '|' + l.neighbourhood;
+      if (!uniquePairs.has(key)) {
+        uniquePairs.set(key, { city: l.city, rawNb: l.neighbourhood, candidates: cands });
+      }
+    }
+
+    const yearFrom = (new Date().getFullYear() - 2) + '-01-01';
+    for (const [key, info] of uniquePairs.entries()) {
+      for (let c = 0; c < info.candidates.length; c++) {
+        const cand = info.candidates[c];
+        try {
+          const res = await overApi.searchDeals({
+            settlement: info.city,
+            neighbourhood: cand,
+            date_from: yearFrom,
+            sort: 'date_desc'
+          }, { maxRows: 200, pageSize: 200 });
+          if (res && res.ok && Array.isArray(res.data) && res.data.length >= 5) {
+            const cleaned = marketEngine.cleanDeals(res.data);
+            const analysis = marketEngine.analyzeMarket(cleaned.deals, { oldRooms: 'all', newRooms: 'all', extraInteriorSqm: 12 });
+            const newPpsqm = analysis.buckets.new_all.medianPricePerSqm || analysis.buckets.all.medianPricePerSqm || null;
+            const oldPpsqm = analysis.buckets.old.medianPricePerSqm || analysis.buckets.all.medianPricePerSqm || null;
+            if (newPpsqm || oldPpsqm) {
+              benchmarks[key] = {
+                matchedName: cand,
+                newPpsqm: newPpsqm ? Math.round(newPpsqm) : null,
+                oldPpsqm: oldPpsqm ? Math.round(oldPpsqm) : null,
+                newCount: analysis.buckets.new_all.count || 0,
+                oldCount: analysis.buckets.old.count || 0
+              };
+              break;
+            }
+          }
+        } catch (e) {}
+      }
+    }
+    return benchmarks;
+  }
+
+  function computeParcelSameRoomMedianSqm(rawDeals, targetRooms) {
+    const list = Array.isArray(rawDeals) ? rawDeals : [];
+    const aptAreas = [];
+    const sameRoomAreas = [];
+    const rTarget = Number(targetRooms) || 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const d = list[i];
+      if (!d) continue;
+      const nat = String(d.nature || d.deal_nature || '');
+      if (!nat.includes('דירה') && !nat.includes('מגורים')) continue;
+      const area = toNum(d.area_sqm ?? d.asset_area ?? d.areaSqm);
+      const amt = toNum(d.amount ?? d.deal_amount);
+      if (area < 20 || area > 240 || amt < 250000) continue;
+      aptAreas.push(area);
+      const rooms = toNum(d.rooms ?? d.room_num);
+      if (rTarget > 0 && rooms > 0 && Math.abs(rooms - rTarget) <= 0.55) {
+        sameRoomAreas.push(area);
+      }
+    }
+
+    const chosen = sameRoomAreas.length > 0 ? sameRoomAreas : aptAreas;
+    if (chosen.length === 0) return null;
+    chosen.sort((a, b) => a - b);
+    const mid = Math.floor(chosen.length / 2);
+    return chosen.length % 2 === 0 ? (chosen[mid - 1] + chosen[mid]) / 2 : chosen[mid];
+  }
+
+  // --- Ground-Truth Government Enricher (over.org.il + MarketEngine, 1-shot City GIS Prefetch) ---
   async function enrichSingleListing(listing, deps) {
     const overApi = deps.overApi;
     const marketEngine = deps.marketEngine;
-    const refOldPpsqm = Number(deps.neighborhoodOldMedianPpsqm) || 0;
+    const nbBench = deps.neighborhoodBenchmarks && listing.city && listing.neighbourhood
+      ? deps.neighborhoodBenchmarks[listing.city + '|' + listing.neighbourhood]
+      : null;
+    const refOldPpsqm = (nbBench && nbBench.oldPpsqm) || Number(deps.neighborhoodOldMedianPpsqm) || 0;
+    const refNewPpsqm = (nbBench && nbBench.newPpsqm) || null;
 
     const baseGov = {
       status: 'unverified_address',
@@ -339,19 +440,26 @@
       helka: '',
       parcelKey: '',
       govMapUrl: '',
+      lat: null,
+      lon: null,
       buildingYearMin: null,
       buildingYearMax: null,
       dwellings: null,
       floorsMax: null,
       eshkol: null,
       ageClass: 'unknown', // 'verified_old' | 'mid_age' | 'already_new_or_renewed' | 'unknown'
-      gisStatus: 'unknown', // 'approved' | 'declared_in_progress' | 'combination_signal' | 'outside' | 'unknown'
+      gisStatus: 'unknown', // 'approved' | 'declared_in_progress' | 'combination_signal' | 'outside' | 'gis_error' | 'unknown'
       gisComplex: null,
       nearbyComplexes: [],
       hasCombinationDeal: false,
       combinationCount: 0,
       isMixedEra: false,
       parcelMedianPpsqm: null,
+      parcelSameRoomMedianSqm: null,
+      sqmInflationPct: null,
+      neighborhoodMatchedName: nbBench ? nbBench.matchedName : null,
+      neighborhoodNewPpsqm: refNewPpsqm,
+      neighborhoodOldPpsqm: refOldPpsqm || null,
       askingVsCompsPct: refOldPpsqm > 0 && listing.askingPpsqm > 0
         ? ((listing.askingPpsqm - refOldPpsqm) / refOldPpsqm) * 100
         : null,
@@ -362,11 +470,20 @@
       return { ...listing, gov: baseGov };
     }
 
-    const addrRes = await overApi.lookupAddress({
-      city: listing.city,
-      street: listing.street,
-      number: listing.houseNumber
-    });
+    const addrCache = deps._addrCache || null;
+    const addrKey = listing.city + '|' + listing.street + '|' + listing.houseNumber;
+    let addrRes;
+    if (addrCache && addrCache.has(addrKey)) {
+      addrRes = await addrCache.get(addrKey);
+    } else {
+      const p = overApi.lookupAddress({
+        city: listing.city,
+        street: listing.street,
+        number: listing.houseNumber
+      });
+      if (addrCache) addrCache.set(addrKey, p);
+      addrRes = await p;
+    }
 
     if (!addrRes || !addrRes.ok || !addrRes.first) {
       return {
@@ -387,20 +504,21 @@
     const lon = Number(pt.lon);
     const lat = Number(pt.lat);
 
-    const [dealsRes, gisRes] = await Promise.all([
-      gush && helka
-        ? overApi.getParcelDeals(gush, helka, { limit: 150 })
-        : Promise.resolve({ ok: false, data: [] }),
-      Number.isFinite(lon) && Number.isFinite(lat)
-        ? overApi.getUrbanRenewalPolygons(lon, lat, { delta: 0.005 })
-        : Promise.resolve({ ok: false, data: null })
-    ]);
+    const parcelDealsCache = deps._parcelDealsCache || null;
+    const parcelKey = gush && helka ? (gush + '/' + helka) : '';
+    let dealsRes = { ok: false, data: [] };
+    if (parcelKey) {
+      if (parcelDealsCache && parcelDealsCache.has(parcelKey)) {
+        dealsRes = await parcelDealsCache.get(parcelKey);
+      } else {
+        const dp = overApi.getParcelDeals(gush, helka, { limit: 150 });
+        if (parcelDealsCache) parcelDealsCache.set(parcelKey, dp);
+        dealsRes = await dp;
+      }
+    }
 
     const rawDeals = dealsRes && dealsRes.ok ? dealsRes.data : [];
     const summary = marketEngine.buildParcelSummary(dossier, rawDeals);
-    const gisMatches = gisRes && gisRes.ok && Number.isFinite(lon) && Number.isFinite(lat)
-      ? marketEngine.findUrbanRenewalMatches(lon, lat, gisRes.data)
-      : { inside: [], nearby: [], totalChecked: 0 };
 
     const minYear = summary.gazetteer.buildingYearMin || summary.renewalSignals.minYearBuilt;
     const maxYear = summary.gazetteer.buildingYearMax || summary.renewalSignals.maxYearBuilt;
@@ -414,18 +532,13 @@
       ageClass = 'mid_age';
     }
 
-    const gisComplex = gisMatches.inside.length > 0 ? gisMatches.inside[0] : null;
-    let gisStatus = 'outside';
-    if (gisComplex && gisComplex.approvalDate) {
-      gisStatus = 'approved';
-    } else if (gisComplex) {
-      gisStatus = 'declared_in_progress';
-    } else if (summary.renewalSignals.hasCombinationDeal) {
-      gisStatus = 'combination_signal';
-    }
-
     const parcelMedianPpsqm = summary.dealsStats.recentPricing && summary.dealsStats.recentPricing.medianPricePerSqm
       ? summary.dealsStats.recentPricing.medianPricePerSqm
+      : null;
+
+    const parcelSameRoomMedianSqm = computeParcelSameRoomMedianSqm(rawDeals, listing.rooms);
+    const sqmInflationPct = parcelSameRoomMedianSqm && listing.sqm > 0
+      ? ((listing.sqm - parcelSameRoomMedianSqm) / parcelSameRoomMedianSqm) * 100
       : null;
 
     const compRefPpsqm = refOldPpsqm || parcelMedianPpsqm || 0;
@@ -441,19 +554,26 @@
         helka: summary.identity.helka,
         parcelKey: summary.identity.parcelKey,
         govMapUrl: summary.identity.govMapUrl,
+        lat: Number.isFinite(lat) ? lat : null,
+        lon: Number.isFinite(lon) ? lon : null,
         buildingYearMin: minYear,
         buildingYearMax: maxYear,
         dwellings: summary.gazetteer.dwellings,
         floorsMax: summary.gazetteer.floorsMax,
         eshkol: summary.socioEconomic.eshkol,
         ageClass,
-        gisStatus,
-        gisComplex,
-        nearbyComplexes: gisMatches.nearby || [],
+        gisStatus: summary.renewalSignals.hasCombinationDeal ? 'combination_signal' : 'unknown',
+        gisComplex: null,
+        nearbyComplexes: [],
         hasCombinationDeal: summary.renewalSignals.hasCombinationDeal,
         combinationCount: summary.renewalSignals.combinationCount,
         isMixedEra: summary.renewalSignals.isMixedEra,
         parcelMedianPpsqm,
+        parcelSameRoomMedianSqm,
+        sqmInflationPct,
+        neighborhoodMatchedName: nbBench ? nbBench.matchedName : null,
+        neighborhoodNewPpsqm: refNewPpsqm,
+        neighborhoodOldPpsqm: compRefPpsqm || null,
         askingVsCompsPct,
         error: null
       }
@@ -463,6 +583,20 @@
   async function enrichListingsWithGovData(listings, deps) {
     const list = Array.isArray(listings) ? listings : [];
     const d = deps || {};
+    const overApi = d.overApi;
+    const marketEngine = d.marketEngine;
+
+    // Step 1: Prefetch per-neighborhood 2024-2026 benchmarks once per unique neighborhood
+    const neighborhoodBenchmarks = d.neighborhoodBenchmarks || await prefetchNeighborhoodBenchmarks(list, d);
+
+    const sharedDeps = {
+      ...d,
+      neighborhoodBenchmarks,
+      _addrCache: new Map(),
+      _parcelDealsCache: new Map()
+    };
+
+    // Step 2: Resolve exact addresses + parcel deals (deduplicated per address/parcel)
     const concurrency = Math.max(1, Math.min(6, Number(d.concurrency) || 3));
     const results = new Array(list.length);
     let nextIdx = 0;
@@ -471,7 +605,7 @@
     async function worker() {
       while (nextIdx < list.length) {
         const idx = nextIdx++;
-        results[idx] = await enrichSingleListing(list[idx], d);
+        results[idx] = await enrichSingleListing(list[idx], sharedDeps);
         doneCount++;
         if (typeof d.onProgress === 'function') {
           try {
@@ -486,6 +620,66 @@
       workers.push(worker());
     }
     await Promise.all(workers);
+
+    // Step 3: 1-Shot City-Wide GIS Urban Renewal Polygon Prefetch (replaces N per-listing GIS calls!)
+    if (overApi && marketEngine) {
+      const coords = results
+        .filter(r => r && r.gov && r.gov.status === 'verified' && Number.isFinite(r.gov.lon) && Number.isFinite(r.gov.lat))
+        .map(r => ({ lon: r.gov.lon, lat: r.gov.lat }));
+
+      if (coords.length > 0) {
+        let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity;
+        for (let i = 0; i < coords.length; i++) {
+          if (coords[i].lon < minLon) minLon = coords[i].lon;
+          if (coords[i].lat < minLat) minLat = coords[i].lat;
+          if (coords[i].lon > maxLon) maxLon = coords[i].lon;
+          if (coords[i].lat > maxLat) maxLat = coords[i].lat;
+        }
+        const pad = 0.008;
+        let gisRes = { ok: false, data: null };
+        try {
+          if (typeof overApi.getUrbanRenewalPolygonsInBbox === 'function') {
+            gisRes = await overApi.getUrbanRenewalPolygonsInBbox(minLon - pad, minLat - pad, maxLon + pad, maxLat + pad);
+          } else if (typeof overApi.getUrbanRenewalPolygons === 'function') {
+            const centerLon = (minLon + maxLon) / 2;
+            const centerLat = (minLat + maxLat) / 2;
+            const delta = Math.max(0.008, (maxLon - minLon) / 2 + pad, (maxLat - minLat) / 2 + pad);
+            gisRes = await overApi.getUrbanRenewalPolygons(centerLon, centerLat, { delta });
+          }
+        } catch (e) {
+          gisRes = { ok: false, data: null };
+        }
+
+        // Apply instant local Point-in-Polygon across all verified listings
+        for (let i = 0; i < results.length; i++) {
+          const item = results[i];
+          if (!item || !item.gov || item.gov.status !== 'verified') continue;
+          if (!Number.isFinite(item.gov.lon) || !Number.isFinite(item.gov.lat)) continue;
+
+          if (!gisRes || !gisRes.ok || !gisRes.data) {
+            // Never silently report a failed GIS fetch as 'outside'!
+            item.gov.gisStatus = item.gov.hasCombinationDeal ? 'combination_signal' : 'gis_error';
+            continue;
+          }
+
+          const gisMatches = marketEngine.findUrbanRenewalMatches(item.gov.lon, item.gov.lat, gisRes.data);
+          const gisComplex = gisMatches.inside.length > 0 ? gisMatches.inside[0] : null;
+          let gisStatus = 'outside';
+          if (gisComplex && gisComplex.approvalDate) {
+            gisStatus = 'approved';
+          } else if (gisComplex) {
+            gisStatus = 'declared_in_progress';
+          } else if (item.gov.hasCombinationDeal) {
+            gisStatus = 'combination_signal';
+          }
+
+          item.gov.gisStatus = gisStatus;
+          item.gov.gisComplex = gisComplex;
+          item.gov.nearbyComplexes = gisMatches.nearby || [];
+        }
+      }
+    }
+
     return results;
   }
 
@@ -538,12 +732,31 @@
     };
 
     const horizons = { ...DEFAULT_WAIT_HORIZONS, ...(cfg.waitHorizons || {}) };
-    const effectiveNewPpsqm = (Number(cfg.neighborhoodNewPpsqm) || 0) * (1 - (Number(cfg.offPlanDiscountPct) || 0) / 100);
+    const discountMult = 1 - (Number(cfg.offPlanDiscountPct) || 0) / 100;
+    const fallbackNewPpsqm = (Number(cfg.neighborhoodNewPpsqm) || 0) * discountMult;
     const list = Array.isArray(enrichedListings) ? enrichedListings : [];
 
-    const scored = list.map(function (item) {
+    // Detect likely broker duplicates sharing (city, neighbourhood, price, sqm, rooms)
+    const dupBestBySig = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const it = list[i];
+      if (!it || !it.price || !it.sqm) continue;
+      const sig = [trimStr(it.city), trimStr(it.neighbourhood), Math.round(it.price), Math.round(it.sqm), Number(it.rooms) || 0].join('|');
+      const prevIdx = dupBestBySig.get(sig);
+      if (prevIdx === undefined) {
+        dupBestBySig.set(sig, i);
+      } else {
+        const prev = list[prevIdx];
+        const prevScore = (prev.hasExactAddress ? 4 : 0) + (prev.street ? 2 : 0) + (trimStr(prev.description).length > 10 ? 1 : 0);
+        const curScore = (it.hasExactAddress ? 4 : 0) + (it.street ? 2 : 0) + (trimStr(it.description).length > 10 ? 1 : 0);
+        if (curScore > prevScore) dupBestBySig.set(sig, i);
+      }
+    }
+
+    const scored = list.map(function (item, idx) {
       const gov = item.gov || { ageClass: 'unknown', gisStatus: 'unknown', askingVsCompsPct: null };
       const reasons = [];
+      const dataQualityWarnings = [];
       let disqualified = false;
       let disqualifyReason = '';
 
@@ -555,6 +768,52 @@
         disqualifyReason = gov.isMixedEra
           ? 'הבניין כבר עבר התחדשות עירונית'
           : 'בניין חדש (2015+) — לא מועמד לפ"ב';
+      }
+
+      // Per-neighborhood new ₪/m² benchmark (prevents outer vs center neighborhood distortion!)
+      const rawNewPpsqm = (gov.neighborhoodNewPpsqm && gov.neighborhoodNewPpsqm > 0)
+        ? gov.neighborhoodNewPpsqm
+        : (Number(cfg.neighborhoodNewPpsqm) || 0);
+      const effectiveNewPpsqm = rawNewPpsqm * discountMult;
+      const refOldPpsqm = (gov.neighborhoodOldPpsqm && gov.neighborhoodOldPpsqm > 0)
+        ? gov.neighborhoodOldPpsqm
+        : ((gov.parcelMedianPpsqm && gov.parcelMedianPpsqm > 0) ? gov.parcelMedianPpsqm : (fallbackNewPpsqm > 0 ? fallbackNewPpsqm * 0.78 : 28000));
+
+      // Guard #1: Suspicious low price outlier (e.g. דייר מוגן / זכות מגורים / דמי מפתח / שותפות)
+      let isSuspiciousPrice = false;
+      if (!disqualified && item.askingPpsqm > 0 && refOldPpsqm > 0 && item.askingPpsqm < refOldPpsqm * 0.55) {
+        isSuspiciousPrice = true;
+        const pctBelow = Math.round(((item.askingPpsqm - refOldPpsqm) / refOldPpsqm) * 100);
+        dataQualityWarnings.push('מחיר חריג (' + pctBelow + '% מול שוק) — בדוק דייר מוגן / זכות מגורים / שותפות');
+      }
+
+      // Guard #2: Broker duplicate detection
+      const dupSig = item.price && item.sqm
+        ? [trimStr(item.city), trimStr(item.neighbourhood), Math.round(item.price), Math.round(item.sqm), Number(item.rooms) || 0].join('|')
+        : '';
+      const isLikelyDuplicate = Boolean(dupSig && dupBestBySig.has(dupSig) && dupBestBySig.get(dupSig) !== idx);
+      if (isLikelyDuplicate) {
+        dataQualityWarnings.push('כפילות מתווך משוערת');
+      }
+
+      // Guard #3: Yad2 sqm inflation vs Tax Authority parcel median (and room-count sanity)
+      let effectiveSqm = item.sqm;
+      let isSqmInflated = false;
+      if (!disqualified && item.sqm > 0) {
+        if (gov.parcelSameRoomMedianSqm && gov.sqmInflationPct !== null && gov.sqmInflationPct >= 25) {
+          isSqmInflated = true;
+          effectiveSqm = Math.round(gov.parcelSameRoomMedianSqm * 1.15);
+          dataQualityWarnings.push(
+            'שטח יד2 מנופח (+' + Math.round(gov.sqmInflationPct) + '% מול רשות המסים: ' +
+            Math.round(gov.parcelSameRoomMedianSqm) + ' מ"ר) — חושב שמרנית לפי ' + effectiveSqm + ' מ"ר'
+          );
+        } else if (item.rooms > 0 && ((item.rooms <= 3 && item.sqm >= 95) || (item.rooms <= 3.5 && item.sqm >= 105))) {
+          isSqmInflated = true;
+          effectiveSqm = Math.round(item.rooms * 24);
+          dataQualityWarnings.push(
+            'שטח חשוד ל-' + item.rooms + ' חד׳ (' + item.sqm + ' מ"ר) — חושב שמרנית לפי ' + effectiveSqm + ' מ"ר'
+          );
+        }
       }
 
       // Use LLM-claimed extra sqm if verified positive, otherwise conservative Standard-21 default (+12m2)
@@ -580,8 +839,8 @@
         reasons.push(gov.ageClass === 'verified_old' ? 'בניין ישן מאומת מחוץ ל-GIS (' + horizons.outsideOld + ' ש׳)' : 'כתובת לא מאומתת — אופק שמרני (' + horizons.outsideOld + ' ש׳)');
       }
 
-      const expectedNewValue = !noPb && effectiveNewPpsqm > 0 && item.sqm > 0
-        ? (item.sqm + usedExtraSqm) * effectiveNewPpsqm
+      const expectedNewValue = !noPb && effectiveNewPpsqm > 0 && effectiveSqm > 0
+        ? (effectiveSqm + usedExtraSqm) * effectiveNewPpsqm
         : null;
       const impliedPbUpliftPct = expectedNewValue && item.price > 0
         ? ((expectedNewValue - item.price) / item.price) * 100
@@ -602,6 +861,8 @@
         inferredPbYear,
         noPb,
         usedExtraSqm,
+        effectiveSqm,
+        usedNewPpsqm: Math.round(effectiveNewPpsqm),
         expectedNewValue,
         impliedPbUpliftPct,
         pbIrrPct: null,
@@ -664,6 +925,8 @@
           evalYear,
           noPb,
           usedExtraSqm,
+          effectiveSqm,
+          usedNewPpsqm: Math.round(effectiveNewPpsqm),
           expectedNewValue,
           impliedPbUpliftPct,
           pbIrrPct: rowPb.cagrTotalCapital,
@@ -676,11 +939,20 @@
         };
       }
 
-      // Transparent Deal Grade
+      // Transparent Deal Grade & Strict 4-Tier Ranking Priority
+      // Tier 0: Verified Clean | Tier 1: Unverified Clean | Tier 2: Flagged Outlier/Duplicate | Tier 3: Disqualified
+      const isVerified = gov.status === 'verified';
+      let rankTier = 0;
+      if (disqualified) rankTier = 3;
+      else if (isSuspiciousPrice || isLikelyDuplicate) rankTier = 2;
+      else if (!isVerified) rankTier = 1;
+
       let dealGrade = 'D';
       const isGisBacked = gov.gisStatus === 'approved' || gov.gisStatus === 'declared_in_progress' || gov.gisStatus === 'combination_signal';
       if (disqualified) {
         dealGrade = 'Disqualified';
+      } else if (isSuspiciousPrice) {
+        dealGrade = 'C'; // Demoted with warning flag rather than fake Grade A
       } else if (simMetrics.irrSpreadPct !== null) {
         if (simMetrics.irrSpreadPct >= 2.0 && isGisBacked) {
           dealGrade = 'A';
@@ -698,19 +970,24 @@
         gov,
         disqualified,
         disqualifyReason,
+        isSuspiciousPrice,
+        isSqmInflated,
+        isLikelyDuplicate,
+        dataQualityWarnings,
         credibilityWarning,
         reasons,
         score: {
           ...simMetrics,
           dealGrade,
-          isGisBacked
+          isGisBacked,
+          rankTier
         }
       };
     });
 
-    // Sort: active deals first -> highest IRR spread -> GIS backed -> cheaper vs comps
+    // Sort: Tier (Verified Clean -> Unverified Clean -> Flagged Outliers/Dups -> Disqualified) -> IRR spread -> GIS backed
     scored.sort(function (a, b) {
-      if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
+      if (a.score.rankTier !== b.score.rankTier) return a.score.rankTier - b.score.rankTier;
       const sa = a.score.irrSpreadPct !== null ? a.score.irrSpreadPct : -999;
       const sb = b.score.irrSpreadPct !== null ? b.score.irrSpreadPct : -999;
       if (Math.abs(sb - sa) > 0.05) return sb - sa;

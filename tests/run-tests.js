@@ -986,8 +986,9 @@
         return { ok: true, first: null };
       },
       getParcelDeals: async () => ({ ok: true, data: [] }),
-      getUrbanRenewalPolygons: async (lon, lat) => {
-        if (Math.abs(lon - 34.8163) < 0.001) {
+      getUrbanRenewalPolygons: async (lon, lat, opts) => {
+        const d = (opts && opts.delta) || 0.005;
+        if (Math.abs(lon - 34.8163) <= d) {
           return {
             ok: true,
             data: {
@@ -1038,6 +1039,110 @@
 
     // #3 is already-new סמדר 3 -> auto-disqualified!
     assert(ranked[2].street === 'סמדר' && ranked[2].disqualified === true && ranked[2].score.dealGrade === 'Disqualified', 'Already-new building disqualified');
+  });
+
+  test('Phase 5F Real-World Audit Regressions: 1-shot city GIS, per-neighborhood benchmarks, sqm cap, suspicious price & duplicate demotion', async () => {
+    let gisCalls = 0;
+    const mockOverApi5F = {
+      searchDeals: async ({ neighbourhood }) => {
+        if (neighbourhood === 'מרכז העיר ג') {
+          return {
+            ok: true,
+            data: [
+              { date: '2025-05-01', amount: 2200000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1965, portion_fraction: 1 },
+              { date: '2025-06-01', amount: 3650000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-07-01', amount: 3700000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-08-01', amount: 2250000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1968, portion_fraction: 1 },
+              { date: '2025-09-01', amount: 3680000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2025, portion_fraction: 1 }
+            ]
+          };
+        }
+        if (neighbourhood === 'רמת עמידר') {
+          return {
+            ok: true,
+            data: [
+              { date: '2025-05-01', amount: 2000000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1960, portion_fraction: 1 },
+              { date: '2025-06-01', amount: 2600000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-07-01', amount: 2650000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-08-01', amount: 2050000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1965, portion_fraction: 1 },
+              { date: '2025-09-01', amount: 2610000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2025, portion_fraction: 1 }
+            ]
+          };
+        }
+        return { ok: true, data: [] };
+      },
+      lookupAddress: async ({ street, number }) => {
+        if (street === 'דרך בן גוריון' && number === '104') {
+          return { ok: true, first: { identity: { gush: 6125, helka: 492, point: { lon: 34.8215, lat: 32.0842 } }, sources: { gazetteer: { fields: { building_year_min: 1950, n_dwellings: 12 } } } } };
+        }
+        if (street === 'שדרות הרב לוין' && number === '16') {
+          return { ok: true, first: { identity: { gush: 6183, helka: 71, point: { lon: 34.8348, lat: 32.0700 } }, sources: { gazetteer: { fields: { building_year_min: 1980, n_dwellings: 16 } } } } };
+        }
+        return { ok: true, first: null };
+      },
+      getParcelDeals: async (gush, helka) => {
+        if (String(gush) === '6125' && String(helka) === '492') {
+          return { ok: true, data: [{ date: '2016-06-20', amount: 600000, nature: 'דירה בבית קומות', area_sqm: 47, rooms: 2.5, year_built: 1950, portion_fraction: 0.5 }] };
+        }
+        return { ok: true, data: [{ date: '2021-07-01', amount: 1800000, nature: 'דירה בבית קומות', area_sqm: 74, rooms: 4, year_built: 1980, portion_fraction: 1 }] };
+      },
+      getUrbanRenewalPolygonsInBbox: async () => {
+        gisCalls++;
+        return {
+          ok: true,
+          data: {
+            type: 'FeatureCollection',
+            features: [{
+              type: 'Feature',
+              properties: { ShemMitcha: 'הרואה הגת רמת גן', TeurMaslul: 'פינוי בינוי', taarichTok: '', yachadKaya: '107', yachadMutz: '326' },
+              geometry: { type: 'Polygon', coordinates: [[[34.820, 32.083], [34.823, 32.083], [34.823, 32.085], [34.820, 32.085], [34.820, 32.083]]] }
+            }]
+          }
+        };
+      }
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: 'levin', address: 'שדרות הרב לוין 16, רמת גן', neighbourhood: 'רמת עמידר', price: 1000000, sqm: 76, rooms: 3 },
+      { id: 'bg104', address: 'דרך בן גוריון 104, רמת גן', neighbourhood: "שכונת בן גוריון, מרכז העיר ג'", price: 1899000, sqm: 95, rooms: 3 },
+      { id: 'unv1', address: 'רמת גן, רמת עמידר, רמת גן', neighbourhood: 'רמת עמידר', price: 1990000, sqm: 110, rooms: 4 },
+      { id: 'unv2', address: 'אריה בן אליעזר, רמת גן', neighbourhood: 'רמת עמידר', price: 1990000, sqm: 110, rooms: 4 }
+    ]).listings;
+
+    // street === city guard
+    const unv1Norm = batch.find(b => b.sourceId === 'unv1');
+    assert(unv1Norm.street === '' && unv1Norm.hasExactAddress === false, 'Blocked city name parsed as street');
+
+    const enriched = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockOverApi5F,
+      marketEngine: MarketEngine
+    });
+    assert(gisCalls === 1, 'Expected exactly 1 city-wide GIS request for whole batch, got ' + gisCalls);
+
+    const sb = createSimulatorSandbox();
+    const ranked = DealRanker.scoreAndRankListings(enriched, {
+      runSimulation: sb.runSimulation,
+      calcIsraeliPurchaseTax: sb.calcIsraeliPurchaseTax,
+      neighborhoodNewPpsqm: 36000,
+      extraInteriorSqm: 12
+    });
+
+    // #1 MUST be verified GIS-backed Ben Gurion 104 (with capped effectiveSqm ~54m2 & neighborhood 40.9k/m2)
+    assert(ranked[0].sourceId === 'bg104', 'Verified GIS-backed Ben Gurion 104 ranked #1, got ' + ranked[0].sourceId);
+    assert(ranked[0].gov.gisStatus === 'declared_in_progress', 'Ben Gurion 104 detected inside GIS polygon');
+    assert(ranked[0].isSqmInflated === true && ranked[0].score.effectiveSqm === 54, 'Inflated 95m2 capped to 54m2 (47*1.15), got ' + ranked[0].score.effectiveSqm);
+    assert(ranked[0].score.usedNewPpsqm > 40000, 'Used real Merkaz HaIr C ~40.9k/m2 benchmark, got ' + ranked[0].score.usedNewPpsqm);
+
+    // Levin 16 (₪1.0M) flagged suspicious price & demoted to Tier 2 (below verified AND unverified clean)
+    const levin = ranked.find(r => r.sourceId === 'levin');
+    assert(levin.isSuspiciousPrice === true && levin.score.rankTier === 2, 'Levin 16 flagged suspicious & demoted to Tier 2');
+    assert(levin.score.usedNewPpsqm < 31000, 'Levin 16 valued at real Ramat Amidar ~29k/m2 (not 36k), got ' + levin.score.usedNewPpsqm);
+
+    // Identical broker duplicate flagged & demoted to Tier 2 while richer copy stays Tier 1
+    const unv1 = ranked.find(r => r.sourceId === 'unv1');
+    const unv2 = ranked.find(r => r.sourceId === 'unv2');
+    assert(unv1.isLikelyDuplicate === true && unv1.score.rankTier === 2, 'Less-complete duplicate demoted');
+    assert(unv2.isLikelyDuplicate === false && unv2.score.rankTier === 1, 'Richer unverified listing kept in Tier 1');
   });
 
   log('\n=== Phase 5C: Passive Chrome Collector Extension (chrome-extension/) ===');

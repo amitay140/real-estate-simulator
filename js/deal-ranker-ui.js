@@ -25,10 +25,10 @@
     listings: [],
     ranked: [],
     filter: 'all', // 'all' | 'old' | 'gis' | 'winners' | 'drops'
-    neighborhoodNewPpsqm: 36000,
-    neighborhoodOldMedianPpsqm: 31000,
-    searchPreset: 'rg_center_plus',
-    templateSearchUrl: SEARCH_PRESETS.rg_center_plus,
+    neighborhoodNewPpsqm: 42000,
+    neighborhoodOldMedianPpsqm: 34000,
+    searchPreset: 'rg_center_only',
+    templateSearchUrl: SEARCH_PRESETS.rg_center_only,
     searchMeta: {} // { [searchKey]: { totalResults, totalPages, capturedPages, highestCapturedPrice, lastPageMaxPrice } }
   };
 
@@ -706,12 +706,20 @@
           gisBadge = '<div class="text-indigo-300 font-semibold">GIS בהליך: ' + escapeHtml(g.gisComplex ? g.gisComplex.name : '') + '</div><div class="text-[10px] text-slate-400 tnum">' + yrTxt + '</div>';
         } else if (g.gisStatus === 'combination_signal') {
           gisBadge = '<div class="text-amber-300 font-semibold">אות קומבינציה (' + g.combinationCount + ')</div><div class="text-[10px] text-slate-400 tnum">' + yrTxt + '</div>';
+        } else if (g.gisStatus === 'gis_error') {
+          gisBadge = '<div class="text-amber-300">' + yrTxt + '</div><div class="text-[10px] text-amber-300/80">שגיאת GIS — לחץ אמת שוב</div>';
         } else {
           gisBadge = '<div class="text-slate-300">' + yrTxt + '</div><div class="text-[10px] text-slate-500">מחוץ לפוליגון GIS</div>';
         }
       } else if (g.status === 'unverified_address') {
         gisBadge = '<span class="text-amber-300/80">כתובת חלקית (ללא מס׳ בית)</span>';
       }
+
+      const dqWarns = Array.isArray(r.dataQualityWarnings) && r.dataQualityWarnings.length > 0
+        ? r.dataQualityWarnings.map(function (w) {
+            return '<div class="text-[10px] text-amber-300 mt-0.5">' + escapeHtml(w) + '</div>';
+          }).join('')
+        : '';
 
       const parser = globalRoot.LlmAdParser;
       const credEval = parser ? parser.evaluateCredibility(r) : null;
@@ -746,7 +754,7 @@
       const upliftCell = r.disqualified
         ? '<span class="text-slate-600">—</span>'
         : '<div class="font-semibold text-white tnum">' + fmtSignPct(sc.impliedPbUpliftPct) + '</div>' +
-          '<div class="text-[10px] text-slate-500 tnum">' + fmtILS(sc.expectedNewValue) + ' (+' + sc.usedExtraSqm + ' מ"ר)</div>';
+          '<div class="text-[10px] text-slate-500 tnum">' + fmtILS(sc.expectedNewValue) + ' (' + (sc.effectiveSqm || r.sqm) + '+' + sc.usedExtraSqm + ' מ"ר @ ' + (sc.usedNewPpsqm ? '₪' + (sc.usedNewPpsqm / 1000).toFixed(1) + 'k' : '—') + ')</div>';
 
       const irrCell = r.disqualified || sc.pbIrrPct === null
         ? '<span class="text-slate-600">—</span>'
@@ -754,12 +762,12 @@
           '<div class="text-[10px] text-slate-500 tnum">אופק ' + (sc.evalYear || '—') + ' ש׳ · ללא פ"ב: ' + (sc.noPbIrrPct !== null ? sc.noPbIrrPct.toFixed(1) + '%' : '—') + '</div>';
 
       return (
-        '<tr class="hover:bg-white/[0.02] tnum ' + (r.disqualified ? 'opacity-55' : '') + '">' +
+        '<tr class="hover:bg-white/[0.02] tnum ' + (r.disqualified ? 'opacity-55' : (r.isSuspiciousPrice || r.isLikelyDuplicate ? 'opacity-75' : '')) + '">' +
           '<td class="py-2.5 px-2.5"><span class="inline-block px-2 py-0.5 rounded border text-[11px] font-bold ' + gCls + '">' + gradeLabel + '</span></td>' +
           '<td class="py-2.5 px-2.5"><div class="font-semibold text-white">' + escapeHtml(r.displayAddress) + adLink + '</div><div class="text-[10px]">' + parcelMeta + '</div>' + snapInfo + '</td>' +
           '<td class="py-2.5 px-2.5"><div class="font-semibold text-white">' + fmtILS(r.price) + '</div>' + priceDropHtml + compsHtml + '</td>' +
           '<td class="py-2.5 px-2.5 text-slate-300">' + (r.sqm ? r.sqm + ' מ"ר' : '—') + '<div class="text-[10px] text-slate-500">' + (r.rooms ? r.rooms + ' חד׳' : '') + (r.floor !== null ? ' · קומה ' + r.floor : '') + '</div></td>' +
-          '<td class="py-2.5 px-2.5 text-xs">' + gisBadge + credWarn + llmTag + '</td>' +
+          '<td class="py-2.5 px-2.5 text-xs">' + gisBadge + dqWarns + credWarn + llmTag + '</td>' +
           '<td class="py-2.5 px-2.5">' + upliftCell + '</td>' +
           '<td class="py-2.5 px-2.5">' + irrCell + '</td>' +
           '<td class="py-2.5 px-2.5">' +

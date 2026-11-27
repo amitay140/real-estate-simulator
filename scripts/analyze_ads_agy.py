@@ -99,7 +99,8 @@ def build_prompt(listings: List[Dict[str, Any]]) -> str:
         "3. If no Pinui-Binui / TAMA renewal is mentioned, set `pb_stage_claimed` to \"none\".\n"
         "4. Extract `claimed_extra_sqm` ONLY if an explicit interior addition in sqm is stated (else null).\n"
         "5. Extract `claimed_developer` ONLY if a developer name is explicitly written (else null).\n"
-        "6. Keep `red_flags` concise in Hebrew (e.g. \"מושכרת\", \"חריגת בנייה\", \"קומת קרקע\", \"ללא מעלית\").\n"
+        "6. Keep `red_flags` concise in Hebrew. ALWAYS explicitly check for & flag special occupancy/ownership risks: "
+        "\"דייר מוגן\", \"זכות מגורים ללא שכירות\", \"דמי מפתח\", \"בעלות חלקית\", \"כונס נכסים\", \"מושכרת לטווח ארוך\", \"חריגת בנייה\", \"קומת קרקע\", \"ללא מעלית\".\n"
         "7. Return strictly valid JSON matching the schema with one entry per input `canonicalId`.\n\n"
         "Input listings:\n"
     )
@@ -214,6 +215,12 @@ def dry_run_extract(listings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         extra_sqm = float(extra_m.group(1)) if extra_m else None
 
         flags = []
+        if any(k in desc for k in ("דייר מוגן", "דמי מפתח", "ללא שכירות", "לכל החיים", "קשיש", "מבוגר")):
+            flags.append("דייר מוגן / זכות מגורים ללא שכירות")
+        if any(k in desc for k in ("בעלות חלקית", "חלק מדירה", "שותפות")):
+            flags.append("בעלות חלקית")
+        if "כונס" in desc:
+            flags.append("כונס נכסים")
         if "מושכרת" in desc:
             flags.append("מושכרת")
         if "תיווך" in desc:

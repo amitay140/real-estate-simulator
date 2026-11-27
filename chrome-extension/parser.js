@@ -148,14 +148,10 @@
       ? parseNumber(floorRaw)
       : null;
 
-    const sqm = parseNumber(
-      details.squareMeter ??
-      details.squareMeterBuild ??
-      item.squareMeter ??
-      item.square_meters ??
-      item.sqm ??
-      item.area
-    );
+    // Prefer built interior area (`squareMeterBuild`) over gross/total lot area (`squareMeter`)
+    const builtSqm = parseNumber(details.squareMeterBuild ?? item.squareMeterBuild);
+    const totalSqm = parseNumber(details.squareMeter ?? item.squareMeter ?? item.square_meters ?? item.sqm ?? item.area);
+    const sqm = builtSqm >= 20 ? builtSqm : totalSqm;
     const rooms = parseNumber(
       details.roomsCount ??
       item.roomsCount ??

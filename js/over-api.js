@@ -362,7 +362,20 @@
       return { ok: true, data: list, total, fromCache: res.fromCache };
     }
 
-    // 8. Declared Urban Renewal GIS GeoJSON Polygons around (lon, lat) (Phase 3)
+    // 8. Declared Urban Renewal GIS GeoJSON Polygons around (lon, lat) or explicit bbox (Phase 3 & 5F)
+    async function getUrbanRenewalPolygonsInBbox(minLon, minLat, maxLon, maxLat, opts) {
+      const a = Number(minLon), b = Number(minLat), c = Number(maxLon), d = Number(maxLat);
+      if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) {
+        return { ok: false, offline: false, status: 400, error: 'Invalid bbox coordinates' };
+      }
+      const bbox = [a.toFixed(5), b.toFixed(5), c.toFixed(5), d.toFixed(5)].join(',');
+      const path = '/tables/append_gis_urban_renewal_fbc765da_a225ac29/features' + buildQueryString({ bbox });
+      const res = await fetchJson(path, opts);
+      if (!res.ok) return res;
+      const fc = res.data && Array.isArray(res.data.features) ? res.data : { type: 'FeatureCollection', features: [] };
+      return { ok: true, data: fc, fromCache: res.fromCache };
+    }
+
     async function getUrbanRenewalPolygons(lon, lat, opts) {
       const numLon = Number(lon);
       const numLat = Number(lat);
@@ -370,17 +383,7 @@
         return { ok: false, offline: false, status: 400, error: 'Invalid lon/lat coordinates' };
       }
       const delta = (opts && Number(opts.delta)) || 0.005;
-      const bbox = [
-        (numLon - delta).toFixed(5),
-        (numLat - delta).toFixed(5),
-        (numLon + delta).toFixed(5),
-        (numLat + delta).toFixed(5)
-      ].join(',');
-      const path = '/tables/append_gis_urban_renewal_fbc765da_a225ac29/features' + buildQueryString({ bbox });
-      const res = await fetchJson(path, opts);
-      if (!res.ok) return res;
-      const fc = res.data && Array.isArray(res.data.features) ? res.data : { type: 'FeatureCollection', features: [] };
-      return { ok: true, data: fc, fromCache: res.fromCache };
+      return getUrbanRenewalPolygonsInBbox(numLon - delta, numLat - delta, numLon + delta, numLat + delta, opts);
     }
 
     return {
@@ -392,6 +395,7 @@
       getParcelDossier,
       getParcelDeals,
       getUrbanRenewalPolygons,
+      getUrbanRenewalPolygonsInBbox,
       clearCache,
       buildQueryString
     };
@@ -411,6 +415,7 @@
     getParcelDossier: defaultClient.getParcelDossier,
     getParcelDeals: defaultClient.getParcelDeals,
     getUrbanRenewalPolygons: defaultClient.getUrbanRenewalPolygons,
+    getUrbanRenewalPolygonsInBbox: defaultClient.getUrbanRenewalPolygonsInBbox,
     clearCache: defaultClient.clearCache
   };
 });

@@ -135,6 +135,7 @@
     return [
       'You are an objective Israeli real-estate underwriting analyst.',
       'Extract ONLY facts explicitly stated in each listing description. Do NOT guess or invent.',
+      'ALWAYS check for and tag special occupancy/ownership risks in `red_flags` in Hebrew: "דייר מוגן", "זכות מגורים ללא שכירות", "דמי מפתח", "בעלות חלקית", "כונס נכסים", "מושכרת לטווח ארוך", "חריגת בנייה".',
       'Return strictly valid JSON with shape: { "results": [ { "canonicalId": string, "pb_stage_claimed": "none"|"early_talk"|"signatures"|"developer_selected"|"deposited"|"approved"|"permit_soon", "claimed_extra_sqm": number|null, "claimed_developer": string|null, "condition": "renovated"|"livable"|"needs_renovation"|"unknown", "red_flags": string[], "summary_he": string } ] }.',
       'Listings:',
       JSON.stringify(compact, null, 2)
