@@ -1165,6 +1165,12 @@
 
     const slices = Yad2PassiveParser.generateSearchSliceLinks(urlMinMax);
     assert(slices.length === 4 && slices.every(s => s.url.includes('city=8600')), 'Generated 4 slice links preserving city');
+
+    // Verify live 2026 Yad2 Ramat Gan URL schema (multiCity=8600, multiNeighborhood=1477, maxFloor=4, propertyCondition=2,3,5)
+    const liveUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&multiCity=8600&multiNeighborhood=1477&propertyCondition=2%2C3%2C5';
+    const liveBuilt = Yad2PassiveParser.buildFilteredSearchUrl(liveUrl, { property: '1', propertyCondition: '5', maxFloor: 4, maxPrice: 2400000 });
+    assert(liveBuilt.includes('multiCity=8600') && liveBuilt.includes('multiNeighborhood=1477'), 'Preserved multiCity & multiNeighborhood');
+    assert(liveBuilt.includes('maxFloor=4') && liveBuilt.includes('property=1') && liveBuilt.includes('propertyCondition=5'), 'Applied floor, property & condition filters');
   });
 
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');

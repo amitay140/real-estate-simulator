@@ -564,6 +564,24 @@
       }
     }
 
+    const minFloor = opts.minFloor !== undefined && opts.minFloor !== null && opts.minFloor !== '' ? Math.round(Number(opts.minFloor)) : null;
+    const maxFloor = opts.maxFloor !== undefined && opts.maxFloor !== null && opts.maxFloor !== '' ? Math.round(Number(opts.maxFloor)) : null;
+    if (minFloor !== null || maxFloor !== null) {
+      delete next.floor;
+      if (minFloor !== null) next.minFloor = String(minFloor); else delete next.minFloor;
+      if (maxFloor !== null) next.maxFloor = String(maxFloor); else delete next.maxFloor;
+    }
+
+    if (opts.property !== undefined && opts.property !== null && opts.property !== '') {
+      next.property = String(opts.property);
+    }
+
+    if (opts.propertyCondition !== undefined && opts.propertyCondition !== null && opts.propertyCondition !== '') {
+      next.propertyCondition = Array.isArray(opts.propertyCondition)
+        ? opts.propertyCondition.join(',')
+        : String(opts.propertyCondition);
+    }
+
     if (opts.extraParams && typeof opts.extraParams === 'object') {
       const extraKeys = Object.keys(opts.extraParams);
       for (let i = 0; i < extraKeys.length; i++) {
@@ -582,10 +600,44 @@
     const slices = Array.isArray(customSlices) && customSlices.length > 0
       ? customSlices
       : [
-          { label: '2–3 חד׳ · עד ₪2.3M (יעד פ"ב קלאסי)', minRooms: 2, maxRooms: 3, maxPrice: 2300000 },
-          { label: '3–3.5 חד׳ · ₪2.0M–2.6M', minRooms: 3, maxRooms: 3.5, minPrice: 2000000, maxPrice: 2600000 },
-          { label: '3.5–4 חד׳ · ₪2.3M–3.0M', minRooms: 3.5, maxRooms: 4, minPrice: 2300000, maxPrice: 3000000 },
-          { label: 'הזדמנויות מחיר · עד ₪2.1M', maxPrice: 2100000 }
+          {
+            label: 'דרוש שיפוץ בלבד (הנחה מקסימלית) · קומה ≤4 · עד ₪2.7M',
+            property: '1',
+            propertyCondition: '5',
+            minRooms: 2.5,
+            maxRooms: 4,
+            maxFloor: 4,
+            maxPrice: 2700000
+          },
+          {
+            label: '2.5–3 חד׳ · קומה ≤4 · עד ₪2.3M (יעד פ"ב קלאסי)',
+            property: '1',
+            propertyCondition: '2,3,5',
+            minRooms: 2.5,
+            maxRooms: 3,
+            maxFloor: 4,
+            maxPrice: 2300000
+          },
+          {
+            label: '3–3.5 חד׳ · קומה ≤4 · ₪2.0M–2.6M',
+            property: '1',
+            propertyCondition: '2,3,5',
+            minRooms: 3,
+            maxRooms: 3.5,
+            maxFloor: 4,
+            minPrice: 2000000,
+            maxPrice: 2600000
+          },
+          {
+            label: '3.5–4 חד׳ · קומה ≤4 · ₪2.3M–2.9M',
+            property: '1',
+            propertyCondition: '2,3,5',
+            minRooms: 3.5,
+            maxRooms: 4,
+            maxFloor: 4,
+            minPrice: 2300000,
+            maxPrice: 2900000
+          }
         ];
 
     return slices.map(function (s) {

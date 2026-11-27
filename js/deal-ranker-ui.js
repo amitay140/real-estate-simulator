@@ -395,14 +395,27 @@
       previewEl.classList.remove('hidden');
     }
 
-    const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2600000) || 2600000;
+    const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2700000) || 2700000;
     const minRooms = Number(getEl('dr-ub-min-rooms') ? getEl('dr-ub-min-rooms').value : 2.5) || 2.5;
     const maxRooms = Number(getEl('dr-ub-max-rooms') ? getEl('dr-ub-max-rooms').value : 4) || 4;
+    const maxFloorVal = getEl('dr-ub-max-floor') ? getEl('dr-ub-max-floor').value : '4';
+    const maxFloor = maxFloorVal !== '' ? Number(maxFloorVal) : null;
 
-    const customUrl = parser.buildFilteredSearchUrl(templateUrl, { maxPrice, minRooms, maxRooms });
+    const customUrl = parser.buildFilteredSearchUrl(templateUrl, {
+      property: '1',
+      propertyCondition: '2,3,5',
+      maxPrice,
+      minRooms,
+      maxRooms,
+      maxFloor
+    });
     const presets = parser.generateSearchSliceLinks(templateUrl);
     const allLinks = [
-      { label: 'סינון מותאם אישית: ' + minRooms + '–' + maxRooms + ' חד׳ · עד ' + fmtILS(maxPrice), url: customUrl, highlight: true }
+      {
+        label: 'סינון מותאם: ' + minRooms + '–' + maxRooms + ' חד׳ · קומה ≤' + (maxFloor !== null ? maxFloor : 'הכל') + ' · עד ' + fmtILS(maxPrice),
+        url: customUrl,
+        highlight: true
+      }
     ].concat(presets);
 
     linksEl.innerHTML = allLinks.map(function (item) {
