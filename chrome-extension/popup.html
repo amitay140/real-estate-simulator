@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <title>איסוף פסיבי מיד2 — סימולטור נדל"ן</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      width: 340px;
+      background: #0d0e12;
+      color: #e2e8f0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+      padding: 14px;
+    }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding-bottom: 10px;
+      border-bottom: 1px solid #22252f;
+      margin-bottom: 12px;
+    }
+    .title { font-size: 13px; font-weight: 700; color: #f8fafc; }
+    .badge {
+      font-size: 10px;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 5px;
+      background: #1a1d27;
+      border: 1px solid #2a2f3d;
+      color: #94a3b8;
+    }
+    .stats {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .stat-card {
+      background: #13151c;
+      border: 1px solid #22252f;
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .stat-label { font-size: 10px; color: #94a3b8; }
+    .stat-val { font-size: 18px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+    .btn-stack { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px; }
+    button {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 7px;
+      border: 1px solid #2a2f3d;
+      background: #171a24;
+      color: #e2e8f0;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    button:hover { background: #202433; border-color: #3b4257; }
+    button.primary {
+      background: #4f46e5;
+      border-color: #6366f1;
+      color: #ffffff;
+    }
+    button.primary:hover { background: #4338ca; }
+    button.secondary {
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(16, 185, 129, 0.35);
+      color: #6ee7b7;
+    }
+    button.secondary:hover { background: rgba(16, 185, 129, 0.2); }
+    button.danger {
+      background: transparent;
+      border-color: #2a2f3d;
+      color: #94a3b8;
+    }
+    button.danger:hover { border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+    .status {
+      min-height: 36px;
+      padding: 8px 10px;
+      border-radius: 7px;
+      background: #13151c;
+      border: 1px solid #22252f;
+      font-size: 11px;
+      color: #cbd5e1;
+      margin-bottom: 10px;
+    }
+    .status.ok { border-color: rgba(16, 185, 129, 0.4); color: #a7f3d0; }
+    .status.warn { border-color: rgba(245, 158, 11, 0.4); color: #fde68a; }
+    .status.err { border-color: rgba(244, 63, 94, 0.4); color: #fecdd3; }
+    .footer {
+      font-size: 10px;
+      color: #64748b;
+      border-top: 1px solid #1d202a;
+      padding-top: 8px;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <div class="title">איסוף פסיבי מיד2</div>
+    <span id="ext-page-badge" class="badge">בודק עמוד...</span>
+  </div>
+
+  <div class="stats">
+    <div class="stat-card">
+      <div class="stat-label">מודעות באצווה</div>
+      <div id="ext-stat-total" class="stat-val tnum">0</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">עם תיאור מלא (Pass 2)</div>
+      <div id="ext-stat-desc" class="stat-val tnum">0</div>
+    </div>
+  </div>
+
+  <div id="ext-status" class="status">פתח תוצאות חיפוש ביד2 ולחץ איסוף. התוסף קורא רק את העמוד הפתוח כרגע.</div>
+
+  <div class="btn-stack">
+    <button id="btn-capture-search" class="primary" type="button">אסוף מודעות מהעמוד (Pass 1)</button>
+    <button id="btn-capture-detail" class="secondary" type="button">שמור תיאור מלא של המודעה (Pass 2)</button>
+    <div class="row-2">
+      <button id="btn-copy-json" type="button">העתק JSON</button>
+      <button id="btn-download-json" type="button">הורד קובץ JSON</button>
+    </div>
+    <button id="btn-clear-batch" class="danger" type="button">נקה אצווה מקומית</button>
+  </div>
+
+  <div class="footer">
+    פסיבי לחלוטין: ללא דפדוף אוטומטי, ללא שליחת נתונים לשרת חיצוני. הכל נשמר מקומית בדפדפן שלך בלבד.
+  </div>
+
+  <script src="parser.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

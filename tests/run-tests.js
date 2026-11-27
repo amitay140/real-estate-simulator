@@ -884,15 +884,21 @@
     assertClose(simStep.yearsData[5].monthlyNetRent, simNoStep.yearsData[5].monthlyNetRent * 1.30, 1e-4, 'Yr 6 rent steps up by +30%');
   });
 
-  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, and js/deal-ranker-ui.js', () => {
+  test('Premium UI Guard: Zero emojis in simulator HTML, js/market-ui.js, js/deal-ranker-ui.js & chrome-extension popup', () => {
     const dealRankerUiSrc = loadTextFile('js/deal-ranker-ui.js');
+    const extPopupHtml = loadTextFile('chrome-extension/popup.html');
+    const extPopupJs = loadTextFile('chrome-extension/popup.js');
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const htmlEmojis = html.match(emojiRe) || [];
     const uiEmojis = marketUiSrc.match(emojiRe) || [];
     const drEmojis = dealRankerUiSrc.match(emojiRe) || [];
+    const extHtmlEmojis = extPopupHtml.match(emojiRe) || [];
+    const extJsEmojis = extPopupJs.match(emojiRe) || [];
     assert(htmlEmojis.length === 0, 'Found emojis in HTML: ' + [...new Set(htmlEmojis)].join(' '));
     assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
     assert(drEmojis.length === 0, 'Found emojis in js/deal-ranker-ui.js: ' + [...new Set(drEmojis)].join(' '));
+    assert(extHtmlEmojis.length === 0, 'Found emojis in chrome-extension/popup.html: ' + [...new Set(extHtmlEmojis)].join(' '));
+    assert(extJsEmojis.length === 0, 'Found emojis in chrome-extension/popup.js: ' + [...new Set(extJsEmojis)].join(' '));
   });
 
   test('DOM Integrity (Phase 5B): All getEl(...) IDs in js/deal-ranker-ui.js exist in simulator HTML', () => {
@@ -1026,6 +1032,112 @@
 
     // #3 is already-new סמדר 3 -> auto-disqualified!
     assert(ranked[2].street === 'סמדר' && ranked[2].disqualified === true && ranked[2].score.dealGrade === 'Disqualified', 'Already-new building disqualified');
+  });
+
+  log('\n=== Phase 5C: Passive Chrome Collector Extension (chrome-extension/) ===');
+
+  const Yad2PassiveParser = loadModule('chrome-extension/parser.js', 'Yad2PassiveParser');
+
+  test('Extension manifest.json is strictly passive Manifest V3 scoped to yad2.co.il', () => {
+    const manifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
+    const contentJs = loadTextFile('chrome-extension/content.js');
+    assert(manifest.manifest_version === 3, 'Must be Manifest V3');
+    assert(!manifest.background, 'Must have no background auto-crawler');
+    assert(!manifest.host_permissions, 'Must not request broad host_permissions');
+    assert(Array.isArray(manifest.permissions) && manifest.permissions.includes('activeTab') && !manifest.permissions.includes('tabs'), 'Only activeTab/storage/clipboardWrite');
+    assert(manifest.content_scripts[0].matches.every(m => m.includes('yad2.co.il')), 'Scoped strictly to yad2.co.il');
+    assert(!contentJs.includes('.click(') && !contentJs.includes('window.open(') && !contentJs.includes('fetch('), 'content.js is strictly read-only passive');
+  });
+
+  test('Yad2PassiveParser extracts Pass 1 listings from __NEXT_DATA__ and DOM fallback', () => {
+    const nextPayload = {
+      props: {
+        pageProps: {
+          dehydratedState: {
+            queries: [{
+              state: {
+                data: {
+                  private: [
+                    {
+                      token: 'rg1001',
+                      price: 2150000,
+                      address: {
+                        city: { text: 'רמת גן' },
+                        neighborhood: { text: 'מרכז העיר א' },
+                        street: { text: 'החשמונאים' },
+                        house: { number: 10, floor: 3 }
+                      },
+                      additionalDetails: { roomsCount: 3, squareMeter: 70 }
+                    },
+                    {
+                      token: 'rg1002',
+                      price: 1950000,
+                      address: {
+                        city: { text: 'רמת גן' },
+                        neighborhood: { text: 'רמת גן' },
+                        street: { text: 'המבדיל' },
+                        house: { number: 22, floor: 2 }
+                      },
+                      additionalDetails: { roomsCount: 3, squareMeter: 64 }
+                    }
+                  ]
+                }
+              }
+            }]
+          }
+        }
+      }
+    };
+
+    const mockNextDoc = {
+      getElementById: (id) => id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPayload) } : null
+    };
+    const rNext = Yad2PassiveParser.extractSearchListingsFromDoc(mockNextDoc, 'https://www.yad2.co.il/realestate/forsale', '2026-11-27T10:00:00Z');
+    assert(rNext.ok && rNext.source === 'next_data' && rNext.count === 2, 'Extracted 2 listings via __NEXT_DATA__');
+    assert(rNext.listings[0].sourceId === 'rg1001' && rNext.listings[0].street === 'החשמונאים' && rNext.listings[0].houseNumber === '10', 'Exact street + houseNumber parsed');
+    assert(rNext.listings[0].price === 2150000 && rNext.listings[0].sqm === 70 && rNext.listings[0].rooms === 3 && rNext.listings[0].floor === 3, 'Numeric specs exact');
+
+    // DOM fallback test (no __NEXT_DATA__)
+    const mockDomDoc = {
+      getElementById: () => null,
+      querySelectorAll: (sel) => sel.includes('feed-item') ? [
+        {
+          tagName: 'DIV',
+          innerText: 'ביאליק 10, רמת גן\n3 חדרים • קומה 1 • 68 מ"ר\n2,290,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/dom999' })
+        }
+      ] : []
+    };
+    const rDom = Yad2PassiveParser.extractSearchListingsFromDoc(mockDomDoc, 'https://www.yad2.co.il/realestate/forsale', '2026-11-27T10:05:00Z');
+    assert(rDom.ok && rDom.source === 'dom' && rDom.count === 1, 'DOM fallback extracted 1 listing');
+    assert(rDom.listings[0].sourceId === 'dom999' && rDom.listings[0].price === 2290000 && rDom.listings[0].sqm === 68 && rDom.listings[0].rooms === 3, 'DOM fallback parsed price/sqm/rooms/id');
+  });
+
+  test('Yad2PassiveParser Pass 2 detail extraction merges cleanly into batch & DealRanker', () => {
+    const detailDoc = {
+      getElementById: () => null,
+      body: { innerText: 'החשמונאים 10, רמת גן\n3 חדרים · 70 מ"ר · קומה 3\n2,100,000 ₪' },
+      querySelector: (sel) => {
+        if (sel === 'h1') return { innerText: 'החשמונאים 10, רמת גן' };
+        if (sel.includes('description')) return { innerText: 'בניין ותיק במתחם פינוי בינוי עם 85% חתימות ויזם נבחר.' };
+        return null;
+      }
+    };
+
+    const p2 = Yad2PassiveParser.extractAdDetailFromDoc(detailDoc, 'https://www.yad2.co.il/realestate/item/rg1001', '2026-11-27T12:00:00Z');
+    assert(p2.ok && p2.listing.sourceId === 'rg1001', 'Pass 2 matched item ID');
+    assert(p2.listing.description.includes('85% חתימות'), 'Pass 2 captured full description');
+
+    const batch = Yad2PassiveParser.mergeIntoExtensionBatch(
+      [{ sourceId: 'rg1001', url: 'https://www.yad2.co.il/realestate/item/rg1001', address: 'החשמונאים 10, רמת גן', street: 'החשמונאים', houseNumber: '10', city: 'רמת גן', price: 2150000, sqm: 70, rooms: 3, floor: 3, description: '', capturedAt: '2026-11-27T10:00:00Z' }],
+      [p2.listing]
+    );
+    assert(batch.listings.length === 1 && batch.totalWithDescription === 1, 'Pass 2 merged into existing Pass 1 listing');
+    assert(batch.listings[0].street === 'החשמונאים' && batch.listings[0].price === 2100000, 'Preserved street while updating latest price');
+
+    // Verify seamless handoff into DealRanker.mergeListingSnapshots
+    const dr = DealRanker.mergeListingSnapshots([], batch.listings);
+    assert(dr.listings.length === 1 && dr.listings[0].canonicalId === 'yad2:rg1001' && dr.listings[0].hasExactAddress === true, 'Seamless handoff to DealRanker');
   });
 
   Promise.all(
