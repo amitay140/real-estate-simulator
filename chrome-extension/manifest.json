@@ -25,7 +25,7 @@
     },
     {
       "matches": [
-        "file:///*real_estate_vs_stock_simulator*.html*"
+        "file:///*"
       ],
       "js": [
         "simulator-bridge.js"

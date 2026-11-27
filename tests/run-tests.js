@@ -1052,7 +1052,9 @@
     assert(!manifest.host_permissions, 'Must not request broad host_permissions');
     assert(Array.isArray(manifest.permissions) && manifest.permissions.includes('activeTab') && !manifest.permissions.includes('tabs') && !manifest.permissions.includes('clipboardWrite'), 'Minimal permissions: activeTab + storage only');
     assert(manifest.content_scripts[0].matches.every(m => m.includes('yad2.co.il')), 'Scoped strictly to yad2.co.il');
-    assert(manifest.content_scripts[1].matches.every(m => m.includes('real_estate_vs_stock_simulator')), 'Bridge scoped strictly to local simulator HTML');
+    assert(manifest.content_scripts[1].matches.every(m => m.startsWith('file://')), 'Bridge scoped strictly to local file:// simulator');
+    const bridgeJs = loadTextFile('chrome-extension/simulator-bridge.js');
+    assert(bridgeJs.includes('real_estate_vs_stock_simulator'), 'Bridge self-guards to simulator filename only');
     assert(!contentJs.includes('.click(') && !contentJs.includes('window.open(') && !contentJs.includes('fetch('), 'content.js is strictly read-only passive');
   });
 

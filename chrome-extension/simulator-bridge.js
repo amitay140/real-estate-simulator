@@ -2,10 +2,16 @@
  * chrome-extension/simulator-bridge.js
  * Zero-click two-way live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
  * and the local Real Estate vs. Stock Simulator HTML page.
- * Safe for parallel-tab recording (debounces burst storage writes cleanly).
+ * Race-free: pushes on load, retries after DOM settle, pushes on tab focus/visibility,
+ * and listens for live storage changes + two-way Clear Batch.
  */
 (function () {
   'use strict';
+
+  // Run ONLY on the Real Estate vs. Stock Simulator HTML file
+  if (!/real_estate_vs_stock_simulator/i.test(window.location.pathname || '')) {
+    return;
+  }
 
   if (typeof chrome === 'undefined' || !chrome.storage || !chrome.storage.local) {
     return;
@@ -78,10 +84,23 @@
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = setTimeout(function () {
       pushBatchToSimulator(reason);
-    }, 250);
+    }, 200);
   }
 
+  // Push immediately + staggered retries so DOMContentLoaded timing never drops initial sync
   pushBatchToSimulator('init');
+  setTimeout(function () { pushBatchToSimulator('init_retry_1'); }, 400);
+  setTimeout(function () { pushBatchToSimulator('init_retry_2'); }, 1200);
+
+  // Re-sync instantly whenever the user switches back to the Simulator tab
+  window.addEventListener('focus', function () {
+    pushBatchToSimulator('focus');
+  });
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible') {
+      pushBatchToSimulator('visible');
+    }
+  });
 
   if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, area) {

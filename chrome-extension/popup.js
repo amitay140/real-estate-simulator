@@ -21,7 +21,11 @@
     btnRecord: document.getElementById('btn-toggle-record'),
     btnSearch: document.getElementById('btn-capture-search'),
     btnDetail: document.getElementById('btn-capture-detail'),
-    btnClear: document.getElementById('btn-clear-batch')
+    btnClear: document.getElementById('btn-clear-batch'),
+    syncPill: document.getElementById('ext-sync-pill'),
+    syncDot: document.getElementById('ext-sync-dot'),
+    syncText: document.getElementById('ext-sync-text'),
+    btnFixPerm: document.getElementById('btn-fix-file-perm')
   };
 
   let isRecording = false;
@@ -208,10 +212,37 @@
     setStatus('האצווה המקומית נוקתה.', '');
   }
 
+  function checkFileSchemePermission() {
+    if (!chrome.extension || typeof chrome.extension.isAllowedFileSchemeAccess !== 'function') return;
+    chrome.extension.isAllowedFileSchemeAccess(function (allowed) {
+      if (allowed) {
+        if (els.syncText) els.syncText.textContent = 'סנכרון אוטומטי חי לטאב 3 בסימולטור פעיל.';
+        if (els.btnFixPerm) els.btnFixPerm.style.display = 'none';
+      } else {
+        if (els.syncPill) {
+          els.syncPill.style.background = 'rgba(245, 158, 11, 0.12)';
+          els.syncPill.style.borderColor = 'rgba(245, 158, 11, 0.45)';
+          els.syncPill.style.color = '#fde68a';
+        }
+        if (els.syncDot) els.syncDot.style.background = '#fbbf24';
+        if (els.syncText) els.syncText.textContent = 'סנכרון לסימולטור כבוי — חסרה הרשאת Allow access to file URLs!';
+        if (els.btnFixPerm) els.btnFixPerm.style.display = 'block';
+      }
+    });
+  }
+
   async function init() {
     const store = await loadStore();
     renderRecordButton(store.recording);
     renderStats(store);
+    checkFileSchemePermission();
+
+    if (els.btnFixPerm) {
+      els.btnFixPerm.addEventListener('click', function () {
+        const extId = chrome.runtime && chrome.runtime.id ? chrome.runtime.id : '';
+        chrome.tabs.create({ url: 'chrome://extensions/?id=' + extId });
+      });
+    }
 
     const ping = await sendToActiveTab({ type: 'PING' });
     if (els.badge) {

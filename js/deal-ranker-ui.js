@@ -772,8 +772,11 @@
     }).join('');
   }
 
+  let extensionSyncConnected = false;
+
   function handleExtensionSyncMessage(ev) {
     if (!ev || !ev.data || ev.data.type !== 'RE_SIM_EXTENSION_SYNC') return;
+    extensionSyncConnected = true;
     const payload = ev.data;
     const badge = getEl('dr-ext-sync-badge');
     if (badge) {
@@ -813,13 +816,23 @@
     renderSearchProgress();
   }
 
-  function init() {
-    loadStore();
-    if (typeof globalRoot.addEventListener === 'function') {
-      globalRoot.addEventListener('message', handleExtensionSyncMessage);
-    }
+  function requestExtensionSync() {
     if (typeof globalRoot.postMessage === 'function') {
       try { globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*'); } catch (e) {}
+    }
+  }
+
+  // Register listener immediately (before DOMContentLoaded) so no init sync message is ever missed
+  if (typeof globalRoot.addEventListener === 'function') {
+    globalRoot.addEventListener('message', handleExtensionSyncMessage);
+  }
+
+  function init() {
+    loadStore();
+    requestExtensionSync();
+    setTimeout(requestExtensionSync, 500);
+    if (typeof globalRoot.addEventListener === 'function') {
+      globalRoot.addEventListener('focus', requestExtensionSync);
     }
 
     const keyInp = getEl('dr-gemini-key');
