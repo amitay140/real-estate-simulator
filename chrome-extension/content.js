@@ -201,8 +201,9 @@
             ? ('עמוד ' + pageMeta.currentPage + ' מתוך ' + m.totalPages + (m.totalResults ? ' (' + m.totalResults + ' תוצאות)' : ''))
             : getPageNumberLabel(curUrl);
           const priceTxt = maxPriceOnPage > 0 ? (' · שיא בעמוד ₪' + (maxPriceOnPage / 1000000).toFixed(2) + 'M') : '';
+          const skipTxt = res.skippedCommercialCount > 0 ? (' · סוננו ' + res.skippedCommercialCount + ' מסחריות') : '';
           updateHud(
-            'הקלטה פעילה · ' + pagesTxt + ' · ' + stats.totalCount + ' מודעות (+' + stats.addedCount + ')' + priceTxt,
+            'הקלטה פעילה · ' + pagesTxt + ' · ' + stats.totalCount + ' מודעות (+' + stats.addedCount + ')' + priceTxt + skipTxt,
             true
           );
         });

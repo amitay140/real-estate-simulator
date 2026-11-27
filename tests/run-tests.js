@@ -1229,6 +1229,75 @@
     assert(Yad2PassiveParser.pickNextPagesToOpen(10, [1, 2, 3, 4, 5], 5).join(',') === '6,7,8,9,10', 'Next batch picks remaining 6..10');
   });
 
+  test('Yad2PassiveParser filters out commercial/sponsored/Yad1 project ads in both __NEXT_DATA__ and live DOM', () => {
+    const mixedNext = {
+      props: {
+        pageProps: {
+          private: [
+            {
+              token: 'real_old_1',
+              price: 2050000,
+              address: { city: { text: 'רמת גן' }, street: { text: 'החשמונאים' }, house: { number: 12, floor: 2 } },
+              additionalDetails: { roomsCount: 3, squareMeter: 68, propertyCondition: { id: 3 } }
+            },
+            {
+              token: 'fake_sponsor_1',
+              adType: 'commercial',
+              isSponsored: true,
+              price: 2490000,
+              priceText: 'החל מ-2,490,000 ₪',
+              address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' } },
+              additionalDetails: { roomsCount: 3, squareMeter: 75 }
+            },
+            {
+              token: 'fake_kablan_1',
+              price: 2650000,
+              address: { city: { text: 'רמת גן' }, street: { text: 'ז׳בוטינסקי' } },
+              additionalDetails: { roomsCount: 3, squareMeter: 78, propertyCondition: { id: 1 } }
+            }
+          ],
+          yad1: [
+            { token: 'yad1_proj_99', price: 2300000, projectName: 'מגדלי רמת גן', additionalDetails: { roomsCount: 4, squareMeter: 95 } }
+          ]
+        }
+      }
+    };
+    const mockNextDoc = {
+      getElementById: (id) => id === '__NEXT_DATA__' ? { textContent: JSON.stringify(mixedNext) } : null
+    };
+    const rNext = Yad2PassiveParser.extractSearchListingsFromDoc(mockNextDoc, 'https://www.yad2.co.il/realestate/forsale', '2026-11-27T12:00:00Z');
+    assert(rNext.ok && rNext.count === 1 && rNext.listings[0].sourceId === 'real_old_1', 'Kept only organic resale listing from __NEXT_DATA__');
+    assert(rNext.skippedCommercialCount === 2, 'Counted 2 skipped commercial/contractor items in feed');
+
+    // DOM commercial/project ads test
+    const mockDomDoc = {
+      getElementById: () => null,
+      querySelectorAll: (sel) => sel.includes('feed-item') ? [
+        {
+          tagName: 'DIV',
+          getAttribute: () => 'feed-item-real',
+          innerText: 'ביאליק 10\nדירה, מרכז העיר א, רמת גן\n3 חדרים · קומה 2 · 66 מ"ר\n2,100,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/real_dom_1' })
+        },
+        {
+          tagName: 'DIV',
+          getAttribute: () => 'feed-item-project',
+          innerText: 'פרויקט חדש בלב רמת גן\nדירות 3-5 חדרים · תנאי מימון קבלן\nהחל מ-2,390,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/project/proj123' })
+        },
+        {
+          tagName: 'DIV',
+          getAttribute: () => 'feed-item-sponsored',
+          innerText: 'מודעה ממומנת · השאירו פרטים\n3 חדרים · 70 מ"ר\n2,250,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/sponsor_sneaky' })
+        }
+      ] : []
+    };
+    const rDom = Yad2PassiveParser.extractSearchListingsFromDoc(mockDomDoc, 'https://www.yad2.co.il/realestate/forsale?page=2', '2026-11-27T12:05:00Z');
+    assert(rDom.ok && rDom.count === 1 && rDom.listings[0].sourceId === 'real_dom_1', 'Filtered both commercial/project DOM cards and kept real listing');
+    assert(rDom.skippedCommercialCount === 2, 'Reported skippedCommercialCount = 2');
+  });
+
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');
 
   const LlmAdParser = loadModule('js/llm-ad-parser.js', 'LlmAdParser');

@@ -72,8 +72,55 @@
     return '';
   }
 
+  // --- Commercial / Sponsored / New-Project (Yad1) Ad Filter ---
+  const COMMERCIAL_KEY_RE = /^(?:projects|yad1|commercial|banners|sponsored|promoted|spotlight|leadForms|realEstateProjects|ads|platinumProjects|newProjects)$/i;
+  const COMMERCIAL_TYPE_RE = /project|yad1|commercial|banner|sponsor|lead|contractor|developer|spotlight/i;
+  const COMMERCIAL_TEXT_RE = /(?:החל\s*מ[\s\-–₪\d]|פרויקט\s*חדש|מבצע\s*קבלן|מימון\s*קבלן|הלוואת\s*קבלן|תנאי\s*מימון|פריסייל|pre[\s-]*sale|מכירה\s*מוקדמת|תוכן\s*שיווקי|מודעה\s*ממומנת|ממומן|השאירו\s*פרטים|חדש\s*מקבלן|אכלוס\s*צפוי|דירות\s*\d\s*[-–]\s*\d\s*חד)/i;
+  const ROOM_RANGE_RE = /\b\d(?:\.\d)?\s*[-–]\s*\d(?:\.\d)?\s*חד(?:רים|׳|')/;
+
+  function isCommercialCardText(text) {
+    const clean = trimStr(text).replace(/\s+/g, ' ');
+    if (!clean) return false;
+    return COMMERCIAL_TEXT_RE.test(clean) || ROOM_RANGE_RE.test(clean);
+  }
+
+  function isCommercialUrl(href) {
+    const u = trimStr(href);
+    if (!u) return false;
+    if (/\/(?:project|projects|yad1|commercial|campaign|promo)\b/i.test(u)) return true;
+    if (/^https?:\/\//i.test(u) && !/^https?:\/\/(?:www\.)?yad2\.co\.il\//i.test(u)) return true;
+    return false;
+  }
+
+  function isCommercialNextItem(item) {
+    if (!item || typeof item !== 'object') return true;
+    if (item.isProject || item.isYad1 || item.isCommercial || item.isSponsored || item.isPromoted || item.isBanner) return true;
+    if (item.projectName || item.projectId || item.contractorName || item.developerId) return true;
+
+    const typeFields = [item.adType, item.type, item.feed_type, item.feedType, item.category, item.subCategory, item.sourceType];
+    for (let i = 0; i < typeFields.length; i++) {
+      if (typeFields[i] && COMMERCIAL_TYPE_RE.test(String(typeFields[i]))) return true;
+    }
+
+    const link = trimStr(item.url || item.link || item.href);
+    if (link && isCommercialUrl(link)) return true;
+
+    const textBlob = [item.priceText, item.title_1, item.title, item.subTitle, item.row_1, item.Rooms_text, item.infoText]
+      .filter(Boolean)
+      .join(' ');
+    if (isCommercialCardText(textBlob)) return true;
+
+    // Exclude brand-new-from-contractor condition (1) if explicitly tagged
+    const condObj = item.additionalDetails && item.additionalDetails.propertyCondition;
+    const condId = condObj && typeof condObj === 'object' ? Number(condObj.id) : Number(item.propertyCondition);
+    if (condId === 1) return true;
+
+    return false;
+  }
+
   function normalizeNextItem(item, nowIso, origin) {
     if (!item || typeof item !== 'object') return null;
+    if (isCommercialNextItem(item)) return null;
     const token = trimStr(item.token || item.orderId || item.link_token || item.adNumber || item.id);
     const price = parseNumber(item.price !== undefined ? item.price : (item.priceText || item.askingPrice));
 
@@ -182,7 +229,7 @@
       const keys = Object.keys(node);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
-        if (k === 'images' || k === 'breadcrumbs' || k === 'seo') continue;
+        if (k === 'images' || k === 'breadcrumbs' || k === 'seo' || COMMERCIAL_KEY_RE.test(k)) continue;
         walk(node[k], depth + 1);
       }
     }
@@ -288,8 +335,22 @@
     return m ? m[1] : 'https://www.yad2.co.il';
   }
 
+  function isCommercialDomNode(el, href, text) {
+    if (isCommercialUrl(href)) return true;
+    if (isCommercialCardText(text)) return true;
+    if (el && typeof el.getAttribute === 'function') {
+      const attrs = [
+        el.getAttribute('data-testid'),
+        el.getAttribute('data-nagish'),
+        el.getAttribute('class') || el.className
+      ].filter(Boolean).join(' ');
+      if (COMMERCIAL_TYPE_RE.test(attrs)) return true;
+    }
+    return false;
+  }
+
   function extractDomListings(doc, ts, origin) {
-    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
+    if (!doc || typeof doc.querySelectorAll !== 'function') return { listings: [], skippedCommercialCount: 0 };
 
     const selectors = [
       '[data-testid*="feed-item"]',
@@ -327,18 +388,30 @@
     }
 
     const domListings = [];
+    let skippedCommercialCount = 0;
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
       const linkEl = el.tagName === 'A'
         ? el
-        : (typeof el.querySelector === 'function' ? el.querySelector('a[href*="/item/"]') : null);
+        : (typeof el.querySelector === 'function' ? el.querySelector('a[href*="/item/"], a[href]') : null);
       const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
       const text = el.innerText || el.textContent || '';
+
+      if (isCommercialDomNode(el, href, text)) {
+        skippedCommercialCount++;
+        continue;
+      }
+      // Organic Yad2 resale cards link to /item/ or /realestate/item/
+      if (href && !/\/(?:item|realestate\/item)\//.test(href)) {
+        skippedCommercialCount++;
+        continue;
+      }
+
       const rec = parseCardTextFallback(text, href, ts, origin);
       if (rec) domListings.push(rec);
     }
 
-    return dedupeByKey(domListings);
+    return { listings: dedupeByKey(domListings), skippedCommercialCount };
   }
 
   // --- Pass 1: Extract all listings currently rendered on search page ---
@@ -348,16 +421,25 @@
     const ts = trimStr(nowIso) || new Date().toISOString();
     const origin = getOrigin(pageUrl);
 
-    const domListings = extractDomListings(doc, ts, origin);
+    const domResult = extractDomListings(doc, ts, origin);
+    const domListings = domResult.listings;
     const domIds = new Set(domListings.map(l => l.sourceId).filter(Boolean));
 
     let nextListings = [];
+    let skippedNextCommercial = 0;
     const nextData = readNextData(doc);
     if (nextData) {
       const rawCandidates = collectCandidateItemsFromNextData(nextData);
-      nextListings = dedupeByKey(
-        rawCandidates.map(item => normalizeNextItem(item, ts, origin)).filter(Boolean)
-      );
+      const filtered = [];
+      for (let i = 0; i < rawCandidates.length; i++) {
+        if (isCommercialNextItem(rawCandidates[i])) {
+          skippedNextCommercial++;
+          continue;
+        }
+        const norm = normalizeNextItem(rawCandidates[i], ts, origin);
+        if (norm) filtered.push(norm);
+      }
+      nextListings = dedupeByKey(filtered);
     }
 
     // Detect stale __NEXT_DATA__ after client-side SPA pagination (e.g. clicking Page 2/3)
@@ -374,18 +456,36 @@
     }
 
     if (nextDataIsStale && domListings.length > 0) {
-      return { ok: true, source: 'dom_spa', count: domListings.length, listings: domListings };
+      return {
+        ok: true,
+        source: 'dom_spa',
+        count: domListings.length,
+        skippedCommercialCount: domResult.skippedCommercialCount,
+        listings: domListings
+      };
     }
 
     if (nextListings.length > 0) {
-      return { ok: true, source: 'next_data', count: nextListings.length, listings: nextListings };
+      return {
+        ok: true,
+        source: 'next_data',
+        count: nextListings.length,
+        skippedCommercialCount: skippedNextCommercial,
+        listings: nextListings
+      };
     }
 
     if (domListings.length > 0) {
-      return { ok: true, source: 'dom', count: domListings.length, listings: domListings };
+      return {
+        ok: true,
+        source: 'dom',
+        count: domListings.length,
+        skippedCommercialCount: domResult.skippedCommercialCount,
+        listings: domListings
+      };
     }
 
-    return { ok: false, source: 'none', count: 0, listings: [] };
+    return { ok: false, source: 'none', count: 0, skippedCommercialCount: domResult.skippedCommercialCount + skippedNextCommercial, listings: [] };
   }
 
   // --- Pass 2: Extract full ad detail & description from currently open /item/ page ---
@@ -848,7 +948,7 @@
       const keys = Object.keys(node);
       for (let i = 0; i < keys.length; i++) {
         const k = keys[i];
-        if (k === 'images' || k === 'breadcrumbs' || k === 'seo') continue;
+        if (k === 'images' || k === 'breadcrumbs' || k === 'seo' || COMMERCIAL_KEY_RE.test(k)) continue;
         walk(node[k], depth + 1);
       }
     }
@@ -965,6 +1065,8 @@
   return {
     ITEM_KEY_PREFIX,
     extractItemIdFromUrl,
+    isCommercialCardText,
+    isCommercialNextItem,
     extractSearchListingsFromDoc,
     extractAdDetailFromDoc,
     getListingStorageKey,
