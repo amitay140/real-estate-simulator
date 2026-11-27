@@ -892,6 +892,123 @@
     assert(uiEmojis.length === 0, 'Found emojis in js/market-ui.js: ' + [...new Set(uiEmojis)].join(' '));
   });
 
+  log('\n=== Phase 5A: Deal Ranker, Snapshots & Ground-Truth Enrichment (js/deal-ranker.js) ===');
+
+  const DealRanker = loadModule('js/deal-ranker.js', 'DealRanker');
+
+  test('DealRanker.parseIsraeliAddress splits Hebrew streets, house numbers, suffixes & detects incomplete addresses', () => {
+    const p1 = DealRanker.parseIsraeliAddress('רחוב החשמונאים 10, רמת גן');
+    assert(p1.street === 'החשמונאים' && p1.houseNumber === '10' && p1.city === 'רמת גן' && p1.hasExactAddress === true, 'Full address parsed');
+
+    const p2 = DealRanker.parseIsraeliAddress('ביאליק 25א, רמת גן');
+    assert(p2.street === 'ביאליק' && p2.houseNumber === '25' && p2.suffix === 'א' && p2.hasExactAddress === true, 'Suffix handled');
+
+    const p3 = DealRanker.parseIsraeliAddress('מרכז העיר א, רמת גן');
+    assert(p3.hasExactAddress === false && p3.houseNumber === '', 'Missing house number flagged');
+  });
+
+  test('DealRanker.mergeListingSnapshots tracks price drops, days on market & preserves Pass-2 descriptions', () => {
+    const week1 = [{
+      url: 'https://www.yad2.co.il/item/abc123',
+      address: 'החשמונאים 10, רמת גן',
+      price: '₪2,350,000',
+      sqm: 68,
+      rooms: 3,
+      description: 'דירה ישנה עם 80% חתימות לפינוי בינוי',
+      capturedAt: '2026-10-01T10:00:00Z'
+    }];
+    const r1 = DealRanker.mergeListingSnapshots([], week1);
+    assert(r1.listings.length === 1 && r1.addedCount === 1, 'First capture added');
+    assert(r1.listings[0].canonicalId === 'yad2:abc123', 'Canonical Yad2 ID extracted');
+
+    // Re-capture 14 days later from search page (empty description) with ₪150k price drop
+    const week3 = [{
+      url: 'https://www.yad2.co.il/item/abc123',
+      address: 'החשמונאים 10, רמת גן',
+      price: 2200000,
+      sqm: 68,
+      rooms: 3,
+      description: '',
+      capturedAt: '2026-10-15T10:00:00Z'
+    }];
+    const r2 = DealRanker.mergeListingSnapshots(r1.listings, week3);
+    assert(r2.listings.length === 1 && r2.priceDropsCount === 1, 'Deduplicated & price drop counted');
+    const item = r2.listings[0];
+    assert(item.snapshots.length === 2, '2 timestamped snapshots recorded');
+    assertClose(item.priceDeltaIls, -150000, 1e-6, 'Exact -150k price drop');
+    assert(item.daysOnMarket === 14, 'Exact 14 days on market');
+    assert(item.description.includes('80% חתימות'), 'Pass-2 description preserved across search-page re-scan');
+  });
+
+  test('DealRanker: Enriches via OverAPI + ranks GIS-approved old above unapproved & disqualifies already-renewed', async () => {
+    const mockOverApi = {
+      lookupAddress: async ({ street, number }) => {
+        if (street === 'המבדיל' && number === '22') {
+          return { ok: true, first: { identity: { gush: 6204, helka: 410, point: { lon: 34.8163, lat: 32.0921 } }, sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 19 } } }, stat_area: { socio: { eshkol: 7 } } } };
+        }
+        if (street === 'סמדר' && number === '3') {
+          return { ok: true, first: { identity: { gush: 6203, helka: 138, point: { lon: 34.8142, lat: 32.0941 } }, sources: { gazetteer: { fields: { building_year_min: 2024, n_dwellings: 67 } } }, stat_area: { socio: { eshkol: 9 } } } };
+        }
+        if (street === 'החשמונאים' && number === '10') {
+          return { ok: true, first: { identity: { gush: 6128, helka: 733, point: { lon: 34.8120, lat: 32.0810 } }, sources: { gazetteer: { fields: { building_year_min: 1968, n_dwellings: 12 } } }, stat_area: { socio: { eshkol: 8 } } } };
+        }
+        return { ok: true, first: null };
+      },
+      getParcelDeals: async () => ({ ok: true, data: [] }),
+      getUrbanRenewalPolygons: async (lon, lat) => {
+        if (Math.abs(lon - 34.8163) < 0.001) {
+          return {
+            ok: true,
+            data: {
+              type: 'FeatureCollection',
+              features: [{
+                type: 'Feature',
+                properties: { ShemMitcha: 'המבדיל', TeurMaslul: 'פינוי בינוי', taarichTok: '2017-07-18', yachadKaya: '55', yachadMutz: '180' },
+                geometry: { type: 'Polygon', coordinates: [[[34.815, 32.091], [34.818, 32.091], [34.818, 32.093], [34.815, 32.093], [34.815, 32.091]]] }
+              }]
+            }
+          };
+        }
+        return { ok: true, data: { type: 'FeatureCollection', features: [] } };
+      }
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: '1', address: 'המבדיל 22, רמת גן', price: 1850000, sqm: 65, rooms: 3 },
+      { id: '2', address: 'סמדר 3, רמת גן', price: 3200000, sqm: 95, rooms: 4 },
+      { id: '3', address: 'החשמונאים 10, רמת גן', price: 2250000, sqm: 68, rooms: 3, llm: { pb_stage_claimed: 'approved' } }
+    ]).listings;
+
+    const enriched = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockOverApi,
+      marketEngine: MarketEngine,
+      neighborhoodOldMedianPpsqm: 31000
+    });
+
+    const sb = createSimulatorSandbox();
+    const ranked = DealRanker.scoreAndRankListings(enriched, {
+      runSimulation: sb.runSimulation,
+      calcIsraeliPurchaseTax: sb.calcIsraeliPurchaseTax,
+      neighborhoodNewPpsqm: 38000,
+      extraInteriorSqm: 12
+    });
+
+    assert(ranked.length === 3, 'All 3 listings returned');
+    // #1 must be GIS-approved המבדיל 22 (6yr conservative horizon, Grade A/B, beats stocks)
+    assert(ranked[0].street === 'המבדיל', 'GIS-approved old deal ranked #1, got ' + ranked[0].street);
+    assert(ranked[0].gov.gisStatus === 'approved', 'GIS approved detected');
+    assert(ranked[0].score.inferredPbYear === 6, 'Locked conservative 6-year horizon for GIS approved');
+    assert(ranked[0].score.dealGrade === 'A' || ranked[0].score.dealGrade === 'B', 'Top deal gets A/B grade');
+
+    // #2 is old outside GIS (12yr horizon) + credibility mismatch flagged because ad claimed approved!
+    assert(ranked[1].street === 'החשמונאים', 'Unapproved old deal ranked #2');
+    assert(ranked[1].score.inferredPbYear === 12, 'Locked conservative 12-year horizon outside GIS');
+    assert(ranked[1].credibilityWarning && ranked[1].credibilityWarning.includes('סתירה'), 'Credibility warning flagged');
+
+    // #3 is already-new סמדר 3 -> auto-disqualified!
+    assert(ranked[2].street === 'סמדר' && ranked[2].disqualified === true && ranked[2].score.dealGrade === 'Disqualified', 'Already-new building disqualified');
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

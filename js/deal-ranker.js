@@ -1,0 +1,734 @@
+/**
+ * js/deal-ranker.js
+ * Pure Yad2 Listing Normalizer, Timestamped Snapshot Store, Government Ground-Truth
+ * Enricher (via OverAPI + MarketEngine), and Conservative 0%-Appreciation Deal Ranker.
+ *
+ * Zero DOM dependencies. UMD/global (window.DealRanker / module.exports).
+ */
+(function (root, factory) {
+  if (typeof module === 'object' && module.exports) {
+    module.exports = factory();
+  }
+  root.DealRanker = factory();
+})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  'use strict';
+
+  const DEFAULT_WAIT_HORIZONS = {
+    approved: 6,
+    inProgress: 8,
+    outsideOld: 12
+  };
+
+  function toNum(v) {
+    if (v === null || v === undefined || v === '') return 0;
+    if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
+    const cleaned = String(v).replace(/[₪,\s]/g, '').trim();
+    const n = Number(cleaned);
+    return Number.isFinite(n) ? n : 0;
+  }
+
+  function trimStr(v) {
+    return v === null || v === undefined ? '' : String(v).trim();
+  }
+
+  // --- Israeli Address Parser ---
+  function parseIsraeliAddress(rawAddress, defaultCity) {
+    const fallbackCity = trimStr(defaultCity);
+    const raw = trimStr(rawAddress);
+    if (!raw) {
+      return { street: '', houseNumber: '', suffix: '', city: fallbackCity, hasExactAddress: false };
+    }
+
+    // Split by comma: "החשמונאים 10, רמת גן" or "החשמונאים 10, מרכז העיר א, רמת גן"
+    const parts = raw.split(',').map(s => s.trim()).filter(Boolean);
+    let streetPart = parts[0] || '';
+    let city = fallbackCity;
+    if (parts.length >= 2) {
+      city = parts[parts.length - 1] || fallbackCity;
+    }
+
+    // Remove common prefixes ("רחוב ", "רח׳ ", "רח' ")
+    streetPart = streetPart.replace(/^(?:רחוב|רח['״׳])\s+/, '').trim();
+
+    // Match trailing house number (optionally with Hebrew letter suffix e.g. "25א" or "25/2")
+    const m = streetPart.match(/^(.+?)\s+(\d{1,4})([א-ת]?)(?:\/\d+)?$/);
+    if (m) {
+      const street = m[1].trim();
+      const houseNumber = m[2].trim();
+      const suffix = m[3] || '';
+      return {
+        street,
+        houseNumber,
+        suffix,
+        city,
+        hasExactAddress: Boolean(street && houseNumber && city)
+      };
+    }
+
+    return {
+      street: streetPart,
+      houseNumber: '',
+      suffix: '',
+      city,
+      hasExactAddress: false
+    };
+  }
+
+  function extractYad2ItemId(url) {
+    const u = trimStr(url);
+    if (!u) return '';
+    const m = u.match(/\/(?:item|realestate\/item)\/([a-zA-Z0-9_-]+)/);
+    return m ? m[1] : '';
+  }
+
+  // --- Listing Normalizer ---
+  function normalizeListing(raw, options) {
+    if (!raw || typeof raw !== 'object') return null;
+    const opts = options || {};
+    const nowIso = opts.now || new Date().toISOString();
+
+    const price = toNum(
+      raw.price !== undefined ? raw.price
+        : (raw.askingPrice !== undefined ? raw.askingPrice
+          : (raw.asking_price !== undefined ? raw.asking_price : raw.amount))
+    );
+    const sqm = toNum(
+      raw.sqm !== undefined ? raw.sqm
+        : (raw.area !== undefined ? raw.area
+          : (raw.area_sqm !== undefined ? raw.area_sqm : raw.areaSqm))
+    );
+    const rooms = toNum(
+      raw.rooms !== undefined ? raw.rooms
+        : (raw.room_num !== undefined ? raw.room_num : raw.roomsCount)
+    );
+    const floor = raw.floor !== undefined && raw.floor !== null && raw.floor !== ''
+      ? toNum(raw.floor)
+      : null;
+
+    const defaultCity = trimStr(raw.city || raw.settlement || opts.defaultCity);
+    let street = trimStr(raw.street);
+    let houseNumber = trimStr(raw.houseNumber !== undefined ? raw.houseNumber : (raw.house !== undefined ? raw.house : raw.number));
+    let city = defaultCity;
+
+    if ((!street || !houseNumber) && (raw.address || raw.title)) {
+      const parsed = parseIsraeliAddress(raw.address || raw.title, defaultCity);
+      if (!street) street = parsed.street;
+      if (!houseNumber) houseNumber = parsed.houseNumber;
+      if (!city) city = parsed.city;
+    }
+
+    // Strip any stray "רחוב " prefix if passed explicitly
+    street = street.replace(/^(?:רחוב|רח['״׳])\s+/, '').trim();
+    houseNumber = houseNumber.replace(/[^\d]/g, '');
+
+    const neighbourhood = trimStr(raw.neighbourhood || raw.neighborhood || opts.defaultNeighbourhood);
+    const description = trimStr(raw.description || raw.info_text || raw.notes);
+    const url = trimStr(raw.url || raw.link || raw.adUrl);
+    const sourceId = trimStr(raw.sourceId || raw.id || raw.ad_id || raw.token) || extractYad2ItemId(url);
+    const capturedAt = trimStr(raw.capturedAt || raw.scrapedAt) || nowIso;
+
+    let canonicalId = trimStr(raw.canonicalId);
+    if (!canonicalId) {
+      if (sourceId) {
+        canonicalId = 'yad2:' + sourceId;
+      } else if (url) {
+        canonicalId = 'url:' + url.replace(/^https?:\/\//, '').replace(/[?#].*$/, '').replace(/\/+$/, '');
+      } else {
+        canonicalId = 'addr:' + [city, street, houseNumber, rooms, sqm].join('|');
+      }
+    }
+
+    const displayAddress = [
+      (street + (houseNumber ? ' ' + houseNumber : '')).trim(),
+      neighbourhood,
+      city
+    ].filter(Boolean).join(', ');
+
+    const askingPpsqm = price > 0 && sqm > 0 ? price / sqm : 0;
+
+    return {
+      canonicalId,
+      sourceId,
+      url,
+      city,
+      neighbourhood,
+      street,
+      houseNumber,
+      displayAddress: displayAddress || trimStr(raw.address || raw.title) || 'כתובת לא צוינה',
+      hasExactAddress: Boolean(city && street && houseNumber),
+      price,
+      sqm,
+      rooms,
+      floor,
+      askingPpsqm,
+      description,
+      capturedAt,
+      monthlyRentEstimate: toNum(raw.monthlyRent || raw.estimatedRent) || null,
+      llm: raw.llm || null
+    };
+  }
+
+  // --- Timestamped Snapshot History Store ---
+  function computeSnapshotMetrics(record) {
+    const snaps = Array.isArray(record.snapshots) ? record.snapshots : [];
+    if (snaps.length === 0) {
+      return {
+        ...record,
+        initialPrice: record.price,
+        priceDeltaIls: 0,
+        priceDeltaPct: 0,
+        hasPriceDrop: false,
+        daysOnMarket: 0,
+        descriptionChanged: false
+      };
+    }
+
+    const first = snaps[0];
+    const latest = snaps[snaps.length - 1];
+    const initialPrice = first.price || record.price;
+    const currentPrice = latest.price || record.price;
+    const priceDeltaIls = initialPrice > 0 && currentPrice > 0 ? currentPrice - initialPrice : 0;
+    const priceDeltaPct = initialPrice > 0 ? (priceDeltaIls / initialPrice) * 100 : 0;
+
+    const firstTs = Date.parse(record.firstSeenAt || first.capturedAt);
+    const lastTs = Date.parse(record.lastSeenAt || latest.capturedAt);
+    const daysOnMarket = Number.isFinite(firstTs) && Number.isFinite(lastTs) && lastTs >= firstTs
+      ? Math.round((lastTs - firstTs) / 86400000)
+      : 0;
+
+    const nonEmptyDescs = snaps.map(s => trimStr(s.description)).filter(Boolean);
+    const descriptionChanged = nonEmptyDescs.length >= 2 && nonEmptyDescs[0] !== nonEmptyDescs[nonEmptyDescs.length - 1];
+
+    return {
+      ...record,
+      price: currentPrice,
+      sqm: latest.sqm || record.sqm,
+      rooms: latest.rooms || record.rooms,
+      askingPpsqm: currentPrice > 0 && (latest.sqm || record.sqm) > 0
+        ? currentPrice / (latest.sqm || record.sqm)
+        : record.askingPpsqm,
+      initialPrice,
+      priceDeltaIls,
+      priceDeltaPct,
+      hasPriceDrop: priceDeltaIls <= -1000,
+      daysOnMarket,
+      descriptionChanged
+    };
+  }
+
+  function mergeListingSnapshots(existingListings, incomingRawListings, options) {
+    const opts = options || {};
+    const byId = new Map();
+
+    const prevList = Array.isArray(existingListings) ? existingListings : [];
+    for (let i = 0; i < prevList.length; i++) {
+      const item = prevList[i];
+      if (!item || !item.canonicalId) continue;
+      const cloned = {
+        ...item,
+        snapshots: Array.isArray(item.snapshots) ? item.snapshots.slice() : []
+      };
+      if (cloned.snapshots.length === 0) {
+        cloned.snapshots.push({
+          capturedAt: cloned.firstSeenAt || cloned.capturedAt || new Date().toISOString(),
+          price: cloned.price,
+          sqm: cloned.sqm,
+          rooms: cloned.rooms,
+          description: cloned.description || ''
+        });
+      }
+      byId.set(cloned.canonicalId, cloned);
+    }
+
+    let addedCount = 0;
+    let updatedCount = 0;
+
+    const incoming = Array.isArray(incomingRawListings) ? incomingRawListings : [];
+    for (let i = 0; i < incoming.length; i++) {
+      const norm = normalizeListing(incoming[i], opts);
+      if (!norm) continue;
+
+      const snap = {
+        capturedAt: norm.capturedAt,
+        price: norm.price,
+        sqm: norm.sqm,
+        rooms: norm.rooms,
+        description: norm.description
+      };
+
+      const existing = byId.get(norm.canonicalId);
+      if (!existing) {
+        byId.set(norm.canonicalId, {
+          ...norm,
+          firstSeenAt: norm.capturedAt,
+          lastSeenAt: norm.capturedAt,
+          snapshots: [snap]
+        });
+        addedCount++;
+      } else {
+        const lastSnap = existing.snapshots[existing.snapshots.length - 1];
+        const prevTs = Date.parse(lastSnap.capturedAt);
+        const nextTs = Date.parse(snap.capturedAt);
+        const isDifferentDay = Number.isFinite(prevTs) && Number.isFinite(nextTs) && Math.abs(nextTs - prevTs) >= 86400000;
+
+        // Preserve existing description if incoming search-page snapshot has empty description
+        const effectiveDesc = snap.description || existing.description || '';
+        const changed =
+          snap.price !== lastSnap.price ||
+          snap.sqm !== lastSnap.sqm ||
+          snap.rooms !== lastSnap.rooms ||
+          (snap.description && snap.description !== lastSnap.description);
+
+        if (changed || isDifferentDay || opts.alwaysRecordSnapshot) {
+          existing.snapshots.push({
+            ...snap,
+            description: effectiveDesc
+          });
+          // Keep snapshots sorted chronologically
+          existing.snapshots.sort((a, b) => (Date.parse(a.capturedAt) || 0) - (Date.parse(b.capturedAt) || 0));
+          updatedCount++;
+        }
+
+        // Update top-level fields without losing enriched fields or Pass-2 description
+        existing.description = effectiveDesc;
+        if (norm.url) existing.url = norm.url;
+        if (norm.street && norm.houseNumber) {
+          existing.street = norm.street;
+          existing.houseNumber = norm.houseNumber;
+          existing.hasExactAddress = norm.hasExactAddress;
+          existing.displayAddress = norm.displayAddress;
+        }
+        if (norm.neighbourhood && !existing.neighbourhood) existing.neighbourhood = norm.neighbourhood;
+        if (norm.llm) existing.llm = norm.llm;
+
+        const curFirst = Date.parse(existing.firstSeenAt) || Infinity;
+        const curLast = Date.parse(existing.lastSeenAt) || 0;
+        const ts = Date.parse(norm.capturedAt);
+        if (Number.isFinite(ts)) {
+          if (ts < curFirst) existing.firstSeenAt = norm.capturedAt;
+          if (ts > curLast) existing.lastSeenAt = norm.capturedAt;
+        }
+      }
+    }
+
+    const merged = [];
+    let priceDropsCount = 0;
+    for (const rec of byId.values()) {
+      const enrichedRec = computeSnapshotMetrics(rec);
+      if (enrichedRec.hasPriceDrop) priceDropsCount++;
+      merged.push(enrichedRec);
+    }
+
+    return {
+      listings: merged,
+      addedCount,
+      updatedCount,
+      priceDropsCount
+    };
+  }
+
+  // --- Ground-Truth Government Enricher (over.org.il + MarketEngine) ---
+  async function enrichSingleListing(listing, deps) {
+    const overApi = deps.overApi;
+    const marketEngine = deps.marketEngine;
+    const refOldPpsqm = Number(deps.neighborhoodOldMedianPpsqm) || 0;
+
+    const baseGov = {
+      status: 'unverified_address',
+      gush: '',
+      helka: '',
+      parcelKey: '',
+      govMapUrl: '',
+      buildingYearMin: null,
+      buildingYearMax: null,
+      dwellings: null,
+      floorsMax: null,
+      eshkol: null,
+      ageClass: 'unknown', // 'verified_old' | 'mid_age' | 'already_new_or_renewed' | 'unknown'
+      gisStatus: 'unknown', // 'approved' | 'declared_in_progress' | 'combination_signal' | 'outside' | 'unknown'
+      gisComplex: null,
+      nearbyComplexes: [],
+      hasCombinationDeal: false,
+      combinationCount: 0,
+      isMixedEra: false,
+      parcelMedianPpsqm: null,
+      askingVsCompsPct: refOldPpsqm > 0 && listing.askingPpsqm > 0
+        ? ((listing.askingPpsqm - refOldPpsqm) / refOldPpsqm) * 100
+        : null,
+      error: null
+    };
+
+    if (!listing.hasExactAddress || !overApi || !marketEngine) {
+      return { ...listing, gov: baseGov };
+    }
+
+    const addrRes = await overApi.lookupAddress({
+      city: listing.city,
+      street: listing.street,
+      number: listing.houseNumber
+    });
+
+    if (!addrRes || !addrRes.ok || !addrRes.first) {
+      return {
+        ...listing,
+        gov: {
+          ...baseGov,
+          status: addrRes && !addrRes.ok ? 'api_error' : 'address_not_found',
+          error: addrRes && !addrRes.ok ? addrRes.error : null
+        }
+      };
+    }
+
+    const dossier = addrRes.first;
+    const id = dossier.identity || {};
+    const gush = trimStr(id.gush);
+    const helka = trimStr(id.helka);
+    const pt = id.point || {};
+    const lon = Number(pt.lon);
+    const lat = Number(pt.lat);
+
+    const [dealsRes, gisRes] = await Promise.all([
+      gush && helka
+        ? overApi.getParcelDeals(gush, helka, { limit: 150 })
+        : Promise.resolve({ ok: false, data: [] }),
+      Number.isFinite(lon) && Number.isFinite(lat)
+        ? overApi.getUrbanRenewalPolygons(lon, lat, { delta: 0.005 })
+        : Promise.resolve({ ok: false, data: null })
+    ]);
+
+    const rawDeals = dealsRes && dealsRes.ok ? dealsRes.data : [];
+    const summary = marketEngine.buildParcelSummary(dossier, rawDeals);
+    const gisMatches = gisRes && gisRes.ok && Number.isFinite(lon) && Number.isFinite(lat)
+      ? marketEngine.findUrbanRenewalMatches(lon, lat, gisRes.data)
+      : { inside: [], nearby: [], totalChecked: 0 };
+
+    const minYear = summary.gazetteer.buildingYearMin || summary.renewalSignals.minYearBuilt;
+    const maxYear = summary.gazetteer.buildingYearMax || summary.renewalSignals.maxYearBuilt;
+
+    let ageClass = 'unknown';
+    if (summary.renewalSignals.isMixedEra || (minYear && minYear >= 2015)) {
+      ageClass = 'already_new_or_renewed';
+    } else if (minYear && minYear <= 1980) {
+      ageClass = 'verified_old';
+    } else if (minYear && minYear <= 2014) {
+      ageClass = 'mid_age';
+    }
+
+    const gisComplex = gisMatches.inside.length > 0 ? gisMatches.inside[0] : null;
+    let gisStatus = 'outside';
+    if (gisComplex && gisComplex.approvalDate) {
+      gisStatus = 'approved';
+    } else if (gisComplex) {
+      gisStatus = 'declared_in_progress';
+    } else if (summary.renewalSignals.hasCombinationDeal) {
+      gisStatus = 'combination_signal';
+    }
+
+    const parcelMedianPpsqm = summary.dealsStats.recentPricing && summary.dealsStats.recentPricing.medianPricePerSqm
+      ? summary.dealsStats.recentPricing.medianPricePerSqm
+      : null;
+
+    const compRefPpsqm = refOldPpsqm || parcelMedianPpsqm || 0;
+    const askingVsCompsPct = compRefPpsqm > 0 && listing.askingPpsqm > 0
+      ? ((listing.askingPpsqm - compRefPpsqm) / compRefPpsqm) * 100
+      : null;
+
+    return {
+      ...listing,
+      gov: {
+        status: 'verified',
+        gush: summary.identity.gush,
+        helka: summary.identity.helka,
+        parcelKey: summary.identity.parcelKey,
+        govMapUrl: summary.identity.govMapUrl,
+        buildingYearMin: minYear,
+        buildingYearMax: maxYear,
+        dwellings: summary.gazetteer.dwellings,
+        floorsMax: summary.gazetteer.floorsMax,
+        eshkol: summary.socioEconomic.eshkol,
+        ageClass,
+        gisStatus,
+        gisComplex,
+        nearbyComplexes: gisMatches.nearby || [],
+        hasCombinationDeal: summary.renewalSignals.hasCombinationDeal,
+        combinationCount: summary.renewalSignals.combinationCount,
+        isMixedEra: summary.renewalSignals.isMixedEra,
+        parcelMedianPpsqm,
+        askingVsCompsPct,
+        error: null
+      }
+    };
+  }
+
+  async function enrichListingsWithGovData(listings, deps) {
+    const list = Array.isArray(listings) ? listings : [];
+    const d = deps || {};
+    const concurrency = Math.max(1, Math.min(6, Number(d.concurrency) || 3));
+    const results = new Array(list.length);
+    let nextIdx = 0;
+    let doneCount = 0;
+
+    async function worker() {
+      while (nextIdx < list.length) {
+        const idx = nextIdx++;
+        results[idx] = await enrichSingleListing(list[idx], d);
+        doneCount++;
+        if (typeof d.onProgress === 'function') {
+          try {
+            d.onProgress({ completed: doneCount, total: list.length, listing: results[idx] });
+          } catch (e) {}
+        }
+      }
+    }
+
+    const workers = [];
+    for (let w = 0; w < Math.min(concurrency, list.length); w++) {
+      workers.push(worker());
+    }
+    await Promise.all(workers);
+    return results;
+  }
+
+  // --- Built-in Fallback Purchase Tax Helper (matches simulator brackets) ---
+  function defaultPurchaseTax(price, taxProfile) {
+    const p = Math.max(0, Number(price) || 0);
+    if (p <= 0) return 0;
+    if (taxProfile === 'investor') {
+      const b1 = 6055070;
+      return p <= b1 ? p * 0.08 : b1 * 0.08 + (p - b1) * 0.10;
+    }
+    const brackets = [
+      { limit: 1978745, rate: 0.00 },
+      { limit: 2347040, rate: 0.035 },
+      { limit: 6055070, rate: 0.05 },
+      { limit: 20183565, rate: 0.08 },
+      { limit: Infinity, rate: 0.10 }
+    ];
+    let tax = 0;
+    let prev = 0;
+    for (let i = 0; i < brackets.length; i++) {
+      if (p <= prev) break;
+      const slice = Math.min(p, brackets[i].limit) - prev;
+      tax += slice * brackets[i].rate;
+      prev = brackets[i].limit;
+    }
+    return tax;
+  }
+
+  // --- Conservative 0%-Appreciation Underwriting & Ranking Engine ---
+  function scoreAndRankListings(enrichedListings, config) {
+    const cfg = {
+      runSimulation: null,
+      neighborhoodNewPpsqm: 0,
+      extraInteriorSqm: 12,
+      offPlanDiscountPct: 0,
+      waitHorizons: DEFAULT_WAIT_HORIZONS,
+      conservativeAppreciation: 0,
+      equityPct: 25,
+      mortgageRate: 3.75,
+      stockReturn: 10.0,
+      grossRentYieldPct: 3.1,
+      taxProfile: 'single',
+      calcIsraeliPurchaseTax: defaultPurchaseTax,
+      sellingCostPct: 2.0,
+      exitFee: 18000,
+      stockTax: 25,
+      cashflowDca: true,
+      ...(config || {})
+    };
+
+    const horizons = { ...DEFAULT_WAIT_HORIZONS, ...(cfg.waitHorizons || {}) };
+    const effectiveNewPpsqm = (Number(cfg.neighborhoodNewPpsqm) || 0) * (1 - (Number(cfg.offPlanDiscountPct) || 0) / 100);
+    const list = Array.isArray(enrichedListings) ? enrichedListings : [];
+
+    const scored = list.map(function (item) {
+      const gov = item.gov || { ageClass: 'unknown', gisStatus: 'unknown', askingVsCompsPct: null };
+      const reasons = [];
+      let disqualified = false;
+      let disqualifyReason = '';
+
+      if (!item.price || item.price < 500000 || !item.sqm || item.sqm < 20) {
+        disqualified = true;
+        disqualifyReason = 'חסר מחיר או שטח תקין';
+      } else if (gov.ageClass === 'already_new_or_renewed') {
+        disqualified = true;
+        disqualifyReason = gov.isMixedEra
+          ? 'הבניין כבר עבר התחדשות עירונית'
+          : 'בניין חדש (2015+) — לא מועמד לפ"ב';
+      }
+
+      // Use LLM-claimed extra sqm if verified positive, otherwise conservative Standard-21 default (+12m2)
+      const llmExtra = item.llm && Number(item.llm.claimed_extra_sqm) > 0 && Number(item.llm.claimed_extra_sqm) <= 45
+        ? Number(item.llm.claimed_extra_sqm)
+        : null;
+      const usedExtraSqm = llmExtra !== null ? llmExtra : (Number(cfg.extraInteriorSqm) || 12);
+
+      // Infer conservative PB wait horizon (6 / 8 / 12 default)
+      let inferredPbYear = null;
+      let noPb = false;
+      if (disqualified || gov.ageClass === 'mid_age') {
+        noPb = true;
+        if (gov.ageClass === 'mid_age') reasons.push('בניין ביניים (1981–2014) — ללא הנחת פ"ב');
+      } else if (gov.gisStatus === 'approved') {
+        inferredPbYear = horizons.approved;
+        reasons.push('מתחם פ"ב מאושר ב-GIS (' + horizons.approved + ' ש׳)');
+      } else if (gov.gisStatus === 'declared_in_progress' || gov.gisStatus === 'combination_signal') {
+        inferredPbYear = horizons.inProgress;
+        reasons.push(gov.gisStatus === 'combination_signal' ? 'זוהתה עסקת קומבינציה (' + horizons.inProgress + ' ש׳)' : 'מתחם פ"ב בהליך GIS (' + horizons.inProgress + ' ש׳)');
+      } else {
+        inferredPbYear = horizons.outsideOld;
+        reasons.push(gov.ageClass === 'verified_old' ? 'בניין ישן מאומת מחוץ ל-GIS (' + horizons.outsideOld + ' ש׳)' : 'כתובת לא מאומתת — אופק שמרני (' + horizons.outsideOld + ' ש׳)');
+      }
+
+      const expectedNewValue = !noPb && effectiveNewPpsqm > 0 && item.sqm > 0
+        ? (item.sqm + usedExtraSqm) * effectiveNewPpsqm
+        : null;
+      const impliedPbUpliftPct = expectedNewValue && item.price > 0
+        ? ((expectedNewValue - item.price) / item.price) * 100
+        : 0;
+
+      // Credibility cross-check if LLM description analysis exists
+      let credibilityWarning = null;
+      if (item.llm && item.llm.pb_stage_claimed === 'approved' && gov.gisStatus === 'outside') {
+        credibilityWarning = 'סתירה: המודעה טוענת לפ"ב מאושר אך החלקה מחוץ לפוליגון GIS מוכרז';
+        reasons.push(credibilityWarning);
+      }
+
+      if (item.hasPriceDrop) {
+        reasons.push('ירידת מחיר: ' + Math.round(item.priceDeltaIls).toLocaleString('he-IL') + ' ₪');
+      }
+
+      let simMetrics = {
+        inferredPbYear,
+        noPb,
+        usedExtraSqm,
+        expectedNewValue,
+        impliedPbUpliftPct,
+        pbIrrPct: null,
+        stockIrrPct: null,
+        irrSpreadPct: null,
+        netAdvantageIls: null,
+        noPbIrrPct: null,
+        estimatedMonthlyRent: null,
+        estimatedBuyCosts: null
+      };
+
+      if (!disqualified && typeof cfg.runSimulation === 'function') {
+        const equityAmt = Math.round(item.price * (cfg.equityPct / 100));
+        const buyTax = cfg.calcIsraeliPurchaseTax(item.price, cfg.taxProfile);
+        const buyCosts = Math.round((buyTax + 35000) / 1000) * 1000;
+        const monthlyRent = item.monthlyRentEstimate || Math.round((item.price * (cfg.grossRentYieldPct / 100)) / 12 / 100) * 100;
+        const evalYear = Math.max(2, Math.min(25, inferredPbYear || 10));
+
+        const baseOverrides = {
+          mode: 'yad2',
+          propertyPrice: item.price,
+          mortgageRate: cfg.mortgageRate,
+          stockReturn: cfg.stockReturn,
+          capitalSources: [{ id: 1, name: 'הון עצמי', amount: equityAmt, type: 'equity', costRate: 0 }],
+          advanced: {
+            monthlyRent,
+            appreciation: cfg.conservativeAppreciation,
+            rentGrowth: 0,
+            maintenance: 0,
+            buyCosts,
+            exitFee: cfg.exitFee,
+            sellingCostPct: cfg.sellingCostPct,
+            pbUplift: Math.max(0, impliedPbUpliftPct),
+            mortgageYears: 25,
+            mortgageMethod: 'spitzer',
+            pbReplace: 'replace',
+            stockTax: cfg.stockTax,
+            taxProfile: cfg.taxProfile,
+            reCapGainsTax: cfg.taxProfile === 'investor' ? 25 : 0,
+            cashflowDca: cfg.cashflowDca,
+            pbRentStepUp: true
+          }
+        };
+
+        const pbSim = cfg.runSimulation({
+          ...baseOverrides,
+          pbYear: evalYear,
+          noPb
+        });
+        const noPbSim = cfg.runSimulation({
+          ...baseOverrides,
+          noPb: true
+        });
+
+        const rowPb = pbSim.yearsData[evalYear - 1];
+        const rowNoPb = noPbSim.yearsData[evalYear - 1];
+
+        simMetrics = {
+          inferredPbYear: noPb ? null : evalYear,
+          evalYear,
+          noPb,
+          usedExtraSqm,
+          expectedNewValue,
+          impliedPbUpliftPct,
+          pbIrrPct: rowPb.cagrTotalCapital,
+          stockIrrPct: rowPb.cagrStock,
+          irrSpreadPct: rowPb.cagrTotalCapital - rowPb.cagrStock,
+          netAdvantageIls: rowPb.netWorthRealEstate - rowPb.netWorthStock,
+          noPbIrrPct: rowNoPb.cagrTotalCapital,
+          estimatedMonthlyRent: monthlyRent,
+          estimatedBuyCosts: buyCosts
+        };
+      }
+
+      // Transparent Deal Grade
+      let dealGrade = 'D';
+      const isGisBacked = gov.gisStatus === 'approved' || gov.gisStatus === 'declared_in_progress' || gov.gisStatus === 'combination_signal';
+      if (disqualified) {
+        dealGrade = 'Disqualified';
+      } else if (simMetrics.irrSpreadPct !== null) {
+        if (simMetrics.irrSpreadPct >= 2.0 && isGisBacked) {
+          dealGrade = 'A';
+        } else if (simMetrics.irrSpreadPct >= 0) {
+          dealGrade = 'B';
+        } else if (simMetrics.irrSpreadPct >= -2.5) {
+          dealGrade = 'C';
+        } else {
+          dealGrade = 'D';
+        }
+      }
+
+      return {
+        ...item,
+        gov,
+        disqualified,
+        disqualifyReason,
+        credibilityWarning,
+        reasons,
+        score: {
+          ...simMetrics,
+          dealGrade,
+          isGisBacked
+        }
+      };
+    });
+
+    // Sort: active deals first -> highest IRR spread -> GIS backed -> cheaper vs comps
+    scored.sort(function (a, b) {
+      if (a.disqualified !== b.disqualified) return a.disqualified ? 1 : -1;
+      const sa = a.score.irrSpreadPct !== null ? a.score.irrSpreadPct : -999;
+      const sb = b.score.irrSpreadPct !== null ? b.score.irrSpreadPct : -999;
+      if (Math.abs(sb - sa) > 0.05) return sb - sa;
+      if (a.score.isGisBacked !== b.score.isGisBacked) return a.score.isGisBacked ? -1 : 1;
+      const ca = a.gov.askingVsCompsPct !== null ? a.gov.askingVsCompsPct : 999;
+      const cb = b.gov.askingVsCompsPct !== null ? b.gov.askingVsCompsPct : 999;
+      return ca - cb;
+    });
+
+    return scored;
+  }
+
+  return {
+    DEFAULT_WAIT_HORIZONS,
+    parseIsraeliAddress,
+    normalizeListing,
+    mergeListingSnapshots,
+    enrichListingsWithGovData,
+    scoreAndRankListings
+  };
+});
