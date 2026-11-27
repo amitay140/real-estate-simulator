@@ -405,6 +405,7 @@
       property: '1',
       propertyCondition: '2,3,5',
       priceOnly: 1,
+      sort: 'price-asc',
       maxPrice,
       minRooms,
       maxRooms,
@@ -756,8 +757,49 @@
     }).join('');
   }
 
+  function handleExtensionSyncMessage(ev) {
+    if (!ev || !ev.data || ev.data.type !== 'RE_SIM_EXTENSION_SYNC') return;
+    const payload = ev.data;
+    const badge = getEl('dr-ext-sync-badge');
+    if (badge) {
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300';
+      badge.textContent = payload.recording
+        ? 'מחובר לתוסף (הקלטה חיה · סנכרון אוטומטי)'
+        : 'מחובר לתוסף (סנכרון אוטומטי פעיל)';
+    }
+
+    if (Array.isArray(payload.capturedSearches) && payload.capturedSearches.length > 0) {
+      captureTemplateFromPayload({ capturedSearches: payload.capturedSearches });
+    }
+
+    if (Array.isArray(payload.listings) && payload.listings.length > 0 && globalRoot.DealRanker) {
+      const defaultCity = getEl('dr-city') ? getEl('dr-city').value.trim() : 'רמת גן';
+      const defaultNb = getEl('dr-neighbourhood') ? getEl('dr-neighbourhood').value.trim() : '';
+      const outcome = globalRoot.DealRanker.mergeListingSnapshots(rankerState.listings, payload.listings, {
+        defaultCity,
+        defaultNeighbourhood: defaultNb
+      });
+      if (outcome.addedCount > 0 || outcome.updatedCount > 0 || rankerState.listings.length === 0) {
+        rankerState.listings = outcome.listings;
+        saveStore();
+        rescoreAndRender();
+        setStatus(
+          'סונכרנו אוטומטית מהתוסף: ' + rankerState.listings.length + ' מודעות (+' + outcome.addedCount +
+          ' חדשות, ' + outcome.updatedCount + ' עודכנו) — ללא העתקה והדבקה.',
+          'success'
+        );
+      }
+    }
+  }
+
   function init() {
     loadStore();
+    if (typeof globalRoot.addEventListener === 'function') {
+      globalRoot.addEventListener('message', handleExtensionSyncMessage);
+    }
+    if (typeof globalRoot.postMessage === 'function') {
+      try { globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*'); } catch (e) {}
+    }
     const keyInp = getEl('dr-gemini-key');
     if (keyInp && globalRoot.LlmAdParser) {
       const savedSessionKey = globalRoot.LlmAdParser.getSessionApiKey();

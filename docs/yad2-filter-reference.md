@@ -14,6 +14,7 @@ https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&
 | `multiCity` | `8600` (comma-separated `%2C`) | **Exact CBS (למ"ס) settlement code** (`8600` = Ramat Gan, `5000` = Tel Aviv) | Matches `over.org.il` settlement codes 1-to-1 |
 | `multiNeighborhood` | `1477` or `1477%2C235` (comma-separated) | Yad2 internal neighborhood IDs (`1477` = *Merkaz HaIr A*, `235` = second Ramat Gan neighborhood) | Restricts sweep to 1–3 target neighborhoods in a single search |
 | `priceOnly` | `1` | Hide listings without an asking price (`עם מחיר בלבד`) | Eliminates unrankable price-hidden ads before capture |
+| `sort` | `price-asc` | Sort results cheapest-first (`מחיר - מהנמוך לגבוה`) | Puts 100% of Grade A/B undervalued candidates into **Pages 1–3** so you skip expensive tail pages |
 | `property` | `1` (comma-separated `%2C`) | `1` = Standard Apartment (`דירה`) | Excludes penthouses, duplexes, garden/roof units & houses that distort Standard-21 PB math |
 | `propertyCondition` | `2,3,5` (`2%2C3%2C5`) | `2` = Renovated (`משופץ`), `3` = Good/Livable (`שמור`), `5` = Needs Renovation (`דרוש שיפוץ`). Excludes `1` (New from contractor) & `6` (Brand new). | Cuts out new/kablan listings; `propertyCondition=5` isolates highest-discount old units |
 | `minRooms` / `maxRooms` | `2.5` / `4` | Room count bounds | Classic PB targets are 2.5–4 rooms |

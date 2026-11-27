@@ -2,8 +2,8 @@
  * chrome-extension/content.js
  * Strictly passive read-only listener & optional Auto-Record observer for Yad2 pages.
  * Zero automated clicking, zero page navigation, zero background network calls.
- * When Auto-Record is toggled ON by the user, passively saves listings & search URL params
- * as the user manually navigates across pages.
+ * Handles Next.js SPA pagination cleanly (detects stale __NEXT_DATA__ and waits for
+ * live DOM feed cards to update before saving).
  */
 (function () {
   'use strict';
@@ -16,9 +16,11 @@
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
 
+  const initialSsrUrl = window.location.href;
   let autoRecordEnabled = false;
-  let lastRecordedUrl = '';
+  let lastRecordedSignature = '';
   let settleTimer = null;
+  let retryCount = 0;
 
   function isItemPagePath(path) {
     return /\/(?:item|realestate\/item)\//.test(path || '');
@@ -26,6 +28,11 @@
 
   function isSearchPagePath(path) {
     return /\/realestate\/(?:forsale|rent)/.test(path || '');
+  }
+
+  function getPageNumberLabel(url) {
+    const m = String(url || '').match(/[?&]page=(\d+)/);
+    return m ? 'עמוד ' + m[1] : 'עמוד 1';
   }
 
   function ensureHudPill() {
@@ -69,7 +76,14 @@
     pill.textContent = text;
   }
 
-  function recordCurrentPagePassively(force) {
+  function buildListingsSignature(listings) {
+    return (Array.isArray(listings) ? listings : [])
+      .map(function (l) { return l.sourceId || l.url || (l.address + '|' + l.price); })
+      .sort()
+      .join(',');
+  }
+
+  function recordCurrentPagePassively(expectNewCards) {
     if (!autoRecordEnabled) {
       updateHud('', false);
       return;
@@ -78,10 +92,9 @@
     if (!parser) return;
 
     const curUrl = window.location.href;
-    if (!force && curUrl === lastRecordedUrl) return;
-
     const path = window.location.pathname || '';
     const nowIso = new Date().toISOString();
+    const isSpaNavigated = curUrl !== initialSsrUrl;
 
     chrome.storage.local.get([STORAGE_BATCH_KEY, STORAGE_SEARCHES_KEY], function (data) {
       const existing = data && Array.isArray(data[STORAGE_BATCH_KEY]) ? data[STORAGE_BATCH_KEY] : [];
@@ -90,6 +103,10 @@
       if (isItemPagePath(path)) {
         const res = parser.extractAdDetailFromDoc(document, curUrl, nowIso);
         if (!res || !res.ok || !res.listing) {
+          if (retryCount < 6) {
+            retryCount++;
+            settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 800);
+          }
           updateHud('הקלטה פעילה · ממתין לטעינת מודעה...', true);
           return;
         }
@@ -97,72 +114,82 @@
         const payload = {};
         payload[STORAGE_BATCH_KEY] = merged.listings;
         chrome.storage.local.set(payload, function () {
-          lastRecordedUrl = curUrl;
+          lastRecordedSignature = 'item:' + (res.listing.sourceId || curUrl);
           updateHud('הקלטה פעילה · נשמר תיאור מלא (סה"כ ' + merged.listings.length + ' · ' + merged.totalWithDescription + ' עם תיאור)', true);
         });
         return;
       }
 
       if (isSearchPagePath(path)) {
-        const res = parser.extractSearchListingsFromDoc(document, curUrl, nowIso);
+        const res = parser.extractSearchListingsFromDoc(document, curUrl, nowIso, { preferDom: isSpaNavigated });
+        const sig = buildListingsSignature(res && res.listings);
+
+        // After SPA pagination, Next.js may take 0.5-2.5s to swap out old page cards
+        if ((!res || !res.ok || !sig || (expectNewCards && sig === lastRecordedSignature)) && retryCount < 6) {
+          retryCount++;
+          updateHud('הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' נטען...', true);
+          settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 750);
+          return;
+        }
+
         const parsedUrl = parser.parseSearchUrlParams(curUrl);
+        const nextSearches = searches.slice();
         if (parsedUrl) {
-          const filtered = searches.filter(function (s) { return s && s.url !== curUrl; });
-          filtered.unshift({
+          const idx = nextSearches.findIndex(function (s) { return s && s.url === curUrl; });
+          if (idx >= 0) nextSearches.splice(idx, 1);
+          nextSearches.unshift({
             url: parsedUrl.url,
             baseUrl: parsedUrl.baseUrl,
             params: parsedUrl.params,
             paramStyle: parsedUrl.paramStyle,
             capturedAt: nowIso
           });
-          const trimmedSearches = filtered.slice(0, 20);
-          if (!res || !res.ok || !res.listings || res.listings.length === 0) {
-            const sp = {};
-            sp[STORAGE_SEARCHES_KEY] = trimmedSearches;
-            chrome.storage.local.set(sp);
-            updateHud('הקלטה פעילה · ממתין לטעינת מודעות...', true);
-            return;
-          }
-          const merged = parser.mergeIntoExtensionBatch(existing, res.listings);
-          const payload = {};
-          payload[STORAGE_BATCH_KEY] = merged.listings;
-          payload[STORAGE_SEARCHES_KEY] = trimmedSearches;
-          chrome.storage.local.set(payload, function () {
-            lastRecordedUrl = curUrl;
-            updateHud(
-              'הקלטה פעילה · ' + merged.listings.length + ' מודעות (+' + merged.addedCount + ' חדשות בעמוד זה)',
-              true
-            );
-          });
         }
+
+        if (!res || !res.ok || !res.listings || res.listings.length === 0) {
+          updateHud('הקלטה פעילה · לא זוהו כרטיסי מודעות בעמוד זה', true);
+          return;
+        }
+
+        const merged = parser.mergeIntoExtensionBatch(existing, res.listings);
+        const payload = {};
+        payload[STORAGE_BATCH_KEY] = merged.listings;
+        payload[STORAGE_SEARCHES_KEY] = nextSearches.slice(0, 20);
+        chrome.storage.local.set(payload, function () {
+          lastRecordedSignature = sig;
+          updateHud(
+            'הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' · סה"כ ' + merged.listings.length +
+            ' מודעות (+' + merged.addedCount + ' חדשות)',
+            true
+          );
+        });
       }
     });
   }
 
-  function schedulePassiveRecord(force) {
+  function schedulePassiveRecord(expectNewCards) {
     if (!autoRecordEnabled) return;
+    retryCount = 0;
     if (settleTimer) clearTimeout(settleTimer);
     settleTimer = setTimeout(function () {
-      recordCurrentPagePassively(force);
-    }, 1100);
+      recordCurrentPagePassively(expectNewCards);
+    }, 850);
   }
 
-  // Passively detect client-side SPA URL changes (e.g. clicking Next Page in Yad2)
+  // Passively detect client-side SPA URL changes (e.g. clicking Page 2 / 3 / changing sort)
   let observedHref = window.location.href;
   setInterval(function () {
     if (!autoRecordEnabled) return;
     if (window.location.href !== observedHref) {
       observedHref = window.location.href;
-      lastRecordedUrl = '';
       schedulePassiveRecord(true);
     }
-  }, 800);
+  }, 600);
 
-  // Sync Auto-Record flag from chrome.storage.local
   chrome.storage.local.get([STORAGE_RECORD_KEY], function (data) {
     autoRecordEnabled = Boolean(data && data[STORAGE_RECORD_KEY]);
     if (autoRecordEnabled) {
-      schedulePassiveRecord(true);
+      schedulePassiveRecord(false);
     }
   });
 
@@ -171,8 +198,7 @@
       if (area !== 'local' || !changes[STORAGE_RECORD_KEY]) return;
       autoRecordEnabled = Boolean(changes[STORAGE_RECORD_KEY].newValue);
       if (autoRecordEnabled) {
-        lastRecordedUrl = '';
-        schedulePassiveRecord(true);
+        schedulePassiveRecord(false);
       } else {
         updateHud('', false);
       }
@@ -201,7 +227,8 @@
     }
 
     if (message.type === 'CAPTURE_SEARCH_PAGE') {
-      const res = parser.extractSearchListingsFromDoc(document, window.location.href, new Date().toISOString());
+      const isSpaNavigated = window.location.href !== initialSsrUrl;
+      const res = parser.extractSearchListingsFromDoc(document, window.location.href, new Date().toISOString(), { preferDom: isSpaNavigated });
       res.urlInfo = parser.parseSearchUrlParams(window.location.href);
       sendResponse(res);
       return;

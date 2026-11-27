@@ -210,19 +210,40 @@
     const sourceId = extractItemIdFromUrl(href);
     const url = buildItemUrl(href || sourceId, origin);
 
-    const lines = String(text || '').split(/\n+/).map(s => s.trim()).filter(Boolean);
-    const addressLine = lines.find(l => !/₪|חדרים|מ"ר|קומה|תיווך|מודעה/.test(l) && l.length >= 4 && l.length <= 80) || '';
+    const lines = String(text || '')
+      .split(/\n+/)
+      .map(s => s.trim())
+      .filter(Boolean)
+      .filter(l => !/^(?:תיווך|מודעה|מקודם|חדש|עודכן|לחץ|שמור)$/.test(l));
+
+    const specRe = /₪|חדרים|חד׳|מ["״']ר|קומה/;
+    const textLines = lines.filter(l => !specRe.test(l) && l.length >= 3 && l.length <= 90);
+    const streetLine = textLines[0] || '';
+    const subLine = textLines[1] || '';
+
+    // Parse subLine like "דירה, מרכז העיר א, רמת גן"
+    let neighbourhood = '';
+    let city = '';
+    if (subLine && subLine.includes(',')) {
+      const subParts = subLine.split(',').map(s => s.trim()).filter(Boolean);
+      if (subParts.length >= 2) {
+        city = subParts[subParts.length - 1];
+        if (subParts.length >= 3) neighbourhood = subParts[subParts.length - 2];
+      }
+    }
+
+    const address = [streetLine, city].filter(Boolean).join(', ') || streetLine;
 
     if (price <= 0 && !sourceId) return null;
 
     return {
       sourceId,
       url,
-      address: addressLine,
+      address,
       street: '',
       houseNumber: '',
-      city: '',
-      neighbourhood: '',
+      city,
+      neighbourhood,
       price,
       sqm,
       rooms,
@@ -255,7 +276,7 @@
           city: item.city || prev.city,
           neighbourhood: item.neighbourhood || prev.neighbourhood,
           address: item.address || prev.address,
-          description: item.description.length >= prev.description.length ? item.description : prev.description
+          description: (item.description || '').length >= (prev.description || '').length ? item.description : prev.description
         });
       }
     }
@@ -267,52 +288,101 @@
     return m ? m[1] : 'https://www.yad2.co.il';
   }
 
-  // --- Pass 1: Extract all listings already rendered on current search page ---
-  function extractSearchListingsFromDoc(doc, pageUrl, nowIso) {
-    const ts = trimStr(nowIso) || new Date().toISOString();
-    const origin = getOrigin(pageUrl);
+  function extractDomListings(doc, ts, origin) {
+    if (!doc || typeof doc.querySelectorAll !== 'function') return [];
 
-    const nextData = readNextData(doc);
-    if (nextData) {
-      const rawCandidates = collectCandidateItemsFromNextData(nextData);
-      const parsed = rawCandidates
-        .map(item => normalizeNextItem(item, ts, origin))
-        .filter(Boolean);
-      const deduped = dedupeByKey(parsed);
-      if (deduped.length > 0) {
-        return { ok: true, source: 'next_data', count: deduped.length, listings: deduped };
+    const selectors = [
+      '[data-testid*="feed-item"]',
+      '[data-nagish*="feed-item"]',
+      '[class*="item-layout"]',
+      '[class*="feed-item"]'
+    ];
+    let nodes = [];
+    for (let i = 0; i < selectors.length; i++) {
+      const matched = doc.querySelectorAll(selectors[i]);
+      if (matched && matched.length > 0) {
+        nodes = Array.from(matched);
+        break;
       }
     }
 
-    if (doc && typeof doc.querySelectorAll === 'function') {
-      const selectors = [
-        '[data-testid*="feed-item"]',
-        '[data-nagish*="feed-item"]',
-        'a[href*="/item/"]'
-      ];
-      let nodes = [];
-      for (let i = 0; i < selectors.length; i++) {
-        const matched = doc.querySelectorAll(selectors[i]);
-        if (matched && matched.length > 0) {
-          nodes = Array.from(matched);
-          break;
-        }
+    // Fallback: locate all rendered /item/ anchors and walk up to their card container
+    if (nodes.length === 0) {
+      const links = doc.querySelectorAll('a[href*="/item/"]');
+      if (links && links.length > 0) {
+        const seenCards = new Set();
+        Array.from(links).forEach(function (a) {
+          let card = a;
+          for (let step = 0; step < 4 && card && card.parentElement; step++) {
+            const txt = card.innerText || card.textContent || '';
+            if (/₪/.test(txt) && txt.length < 900) break;
+            card = card.parentElement;
+          }
+          if (card && !seenCards.has(card)) {
+            seenCards.add(card);
+            nodes.push(card);
+          }
+        });
       }
+    }
 
-      const domListings = [];
-      for (let i = 0; i < nodes.length; i++) {
-        const el = nodes[i];
-        const linkEl = el.tagName === 'A' ? el : (typeof el.querySelector === 'function' ? el.querySelector('a[href*="/item/"]') : null);
-        const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
-        const text = el.innerText || el.textContent || '';
-        const rec = parseCardTextFallback(text, href, ts, origin);
-        if (rec) domListings.push(rec);
-      }
+    const domListings = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const el = nodes[i];
+      const linkEl = el.tagName === 'A'
+        ? el
+        : (typeof el.querySelector === 'function' ? el.querySelector('a[href*="/item/"]') : null);
+      const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
+      const text = el.innerText || el.textContent || '';
+      const rec = parseCardTextFallback(text, href, ts, origin);
+      if (rec) domListings.push(rec);
+    }
 
-      const deduped = dedupeByKey(domListings);
-      if (deduped.length > 0) {
-        return { ok: true, source: 'dom', count: deduped.length, listings: deduped };
+    return dedupeByKey(domListings);
+  }
+
+  // --- Pass 1: Extract all listings currently rendered on search page ---
+  // Handles Next.js SPA pagination where <script id="__NEXT_DATA__"> stays stale from Page 1!
+  function extractSearchListingsFromDoc(doc, pageUrl, nowIso, options) {
+    const opts = options || {};
+    const ts = trimStr(nowIso) || new Date().toISOString();
+    const origin = getOrigin(pageUrl);
+
+    const domListings = extractDomListings(doc, ts, origin);
+    const domIds = new Set(domListings.map(l => l.sourceId).filter(Boolean));
+
+    let nextListings = [];
+    const nextData = readNextData(doc);
+    if (nextData) {
+      const rawCandidates = collectCandidateItemsFromNextData(nextData);
+      nextListings = dedupeByKey(
+        rawCandidates.map(item => normalizeNextItem(item, ts, origin)).filter(Boolean)
+      );
+    }
+
+    // Detect stale __NEXT_DATA__ after client-side SPA pagination (e.g. clicking Page 2/3)
+    let nextDataIsStale = Boolean(opts.preferDom);
+    if (!nextDataIsStale && domIds.size > 0 && nextListings.length > 0) {
+      const nextIds = new Set(nextListings.map(l => l.sourceId).filter(Boolean));
+      let overlap = 0;
+      domIds.forEach(function (id) {
+        if (nextIds.has(id)) overlap++;
+      });
+      if (overlap / domIds.size < 0.5) {
+        nextDataIsStale = true;
       }
+    }
+
+    if (nextDataIsStale && domListings.length > 0) {
+      return { ok: true, source: 'dom_spa', count: domListings.length, listings: domListings };
+    }
+
+    if (nextListings.length > 0) {
+      return { ok: true, source: 'next_data', count: nextListings.length, listings: nextListings };
+    }
+
+    if (domListings.length > 0) {
+      return { ok: true, source: 'dom', count: domListings.length, listings: domListings };
     }
 
     return { ok: false, source: 'none', count: 0, listings: [] };
@@ -590,6 +660,10 @@
       }
     }
 
+    if (opts.sort !== undefined && opts.sort !== null && opts.sort !== '') {
+      next.sort = String(opts.sort);
+    }
+
     if (opts.extraParams && typeof opts.extraParams === 'object') {
       const extraKeys = Object.keys(opts.extraParams);
       for (let i = 0; i < extraKeys.length; i++) {
@@ -609,46 +683,49 @@
       ? customSlices
       : [
           {
-            label: 'דרוש שיפוץ בלבד (הנחה מקסימלית) · קומה ≤4 · עד ₪2.7M',
+            label: 'דרוש שיפוץ בלבד · זול ליקר · קומה ≤4 · עד ₪2.7M',
             property: '1',
             propertyCondition: '5',
             priceOnly: 1,
+            sort: 'price-asc',
             minRooms: 2.5,
             maxRooms: 4,
             maxFloor: 4,
             maxPrice: 2700000
           },
           {
-            label: '2.5–3 חד׳ · קומה ≤4 · עד ₪2.3M (יעד פ"ב קלאסי)',
+            label: 'הזולות ביותר (עמודים 1–3) · 2.5–4 חד׳ · קומה ≤4',
             property: '1',
             propertyCondition: '2,3,5',
             priceOnly: 1,
+            sort: 'price-asc',
+            minRooms: 2.5,
+            maxRooms: 4,
+            maxFloor: 4,
+            maxPrice: 2700000
+          },
+          {
+            label: '2.5–3 חד׳ · זול ליקר · עד ₪2.3M',
+            property: '1',
+            propertyCondition: '2,3,5',
+            priceOnly: 1,
+            sort: 'price-asc',
             minRooms: 2.5,
             maxRooms: 3,
             maxFloor: 4,
             maxPrice: 2300000
           },
           {
-            label: '3–3.5 חד׳ · קומה ≤4 · ₪2.0M–2.6M',
+            label: '3–4 חד׳ · זול ליקר · ₪2.0M–2.6M',
             property: '1',
             propertyCondition: '2,3,5',
             priceOnly: 1,
+            sort: 'price-asc',
             minRooms: 3,
-            maxRooms: 3.5,
+            maxRooms: 4,
             maxFloor: 4,
             minPrice: 2000000,
             maxPrice: 2600000
-          },
-          {
-            label: '3.5–4 חד׳ · קומה ≤4 · ₪2.3M–2.9M',
-            property: '1',
-            propertyCondition: '2,3,5',
-            priceOnly: 1,
-            minRooms: 3.5,
-            maxRooms: 4,
-            maxFloor: 4,
-            minPrice: 2300000,
-            maxPrice: 2900000
           }
         ];
 

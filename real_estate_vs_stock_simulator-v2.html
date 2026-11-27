@@ -901,7 +901,10 @@
     <!-- Header -->
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
-        <div class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · 2-Pass Quant Funnel</div>
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · 2-Pass Quant Funnel</span>
+          <span id="dr-ext-sync-badge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#181b24] border border-[#272b38] text-slate-400">סנכרון תוסף: הפעל Allow access to file URLs ב-chrome://extensions</span>
+        </div>
         <h1 class="text-xl font-bold text-white mt-0.5">סורק ודירוג מודעות יד2 (אימות גיל, GIS, Snapshots ו-IRR ב-0% עליית ערך)</h1>
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
@@ -939,7 +942,7 @@
       <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
         <div class="md:col-span-5">
           <label class="block text-slate-400 mb-1 text-[11px]">URL בסיס מחיפוש ביד2 (ברירת מחדל: רמת גן — מרכז העיר א · 8600 / 1477)</label>
-          <input id="dr-ub-template-url" type="text" dir="ltr" value="https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477&propertyCondition=2%2C3%2C5"
+          <input id="dr-ub-template-url" type="text" dir="ltr" value="https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477%2C235&propertyCondition=2%2C3%2C5&sort=price-asc"
             class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none" />
         </div>
         <div class="md:col-span-2">

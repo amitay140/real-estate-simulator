@@ -1052,6 +1052,7 @@
     assert(!manifest.host_permissions, 'Must not request broad host_permissions');
     assert(Array.isArray(manifest.permissions) && manifest.permissions.includes('activeTab') && !manifest.permissions.includes('tabs'), 'Only activeTab/storage/clipboardWrite');
     assert(manifest.content_scripts[0].matches.every(m => m.includes('yad2.co.il')), 'Scoped strictly to yad2.co.il');
+    assert(manifest.content_scripts[1].matches.every(m => m.includes('real_estate_vs_stock_simulator')), 'Bridge scoped strictly to local simulator HTML');
     assert(!contentJs.includes('.click(') && !contentJs.includes('window.open(') && !contentJs.includes('fetch('), 'content.js is strictly read-only passive');
   });
 
@@ -1117,6 +1118,25 @@
     const rDom = Yad2PassiveParser.extractSearchListingsFromDoc(mockDomDoc, 'https://www.yad2.co.il/realestate/forsale', '2026-11-27T10:05:00Z');
     assert(rDom.ok && rDom.source === 'dom' && rDom.count === 1, 'DOM fallback extracted 1 listing');
     assert(rDom.listings[0].sourceId === 'dom999' && rDom.listings[0].price === 2290000 && rDom.listings[0].sqm === 68 && rDom.listings[0].rooms === 3, 'DOM fallback parsed price/sqm/rooms/id');
+    // SPA pagination regression: stale Page-1 __NEXT_DATA__ must be ignored when Page-2 live DOM has new item IDs
+    const spaPage2Doc = {
+      getElementById: (id) => id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPayload) } : null,
+      querySelectorAll: (sel) => sel.includes('feed-item') ? [
+        {
+          tagName: 'DIV',
+          innerText: 'ז׳בוטינסקי 44\nדירה, מרכז העיר א, רמת גן\n3 חדרים • קומה 2 • 66 מ"ר\n1,980,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/page2_a' })
+        },
+        {
+          tagName: 'DIV',
+          innerText: 'ארלוזורוב 12\nדירה, מרכז העיר א, רמת גן\n3.5 חדרים • קומה 3 • 74 מ"ר\n2,120,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/page2_b' })
+        }
+      ] : []
+    };
+    const rSpa = Yad2PassiveParser.extractSearchListingsFromDoc(spaPage2Doc, 'https://www.yad2.co.il/realestate/forsale?page=2', '2026-11-27T10:10:00Z');
+    assert(rSpa.ok && rSpa.source === 'dom_spa' && rSpa.count === 2, 'Auto-detected stale __NEXT_DATA__ on SPA Page 2 and read live DOM');
+    assert(rSpa.listings[0].sourceId === 'page2_a' && rSpa.listings[0].city === 'רמת גן' && rSpa.listings[0].neighbourhood === 'מרכז העיר א', 'Parsed Page 2 ID, city & neighbourhood from live DOM');
   });
 
   test('Yad2PassiveParser Pass 2 detail extraction merges cleanly into batch & DealRanker', () => {
@@ -1166,11 +1186,11 @@
     const slices = Yad2PassiveParser.generateSearchSliceLinks(urlMinMax);
     assert(slices.length === 4 && slices.every(s => s.url.includes('city=8600')), 'Generated 4 slice links preserving city');
 
-    // Verify live 2026 Yad2 Ramat Gan URL schema (multiCity=8600, multiNeighborhood=1477,235, priceOnly=1, maxFloor=4, propertyCondition=2,3,5)
-    const liveUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477%2C235&propertyCondition=2%2C3%2C5';
-    const liveBuilt = Yad2PassiveParser.buildFilteredSearchUrl(liveUrl, { property: '1', propertyCondition: '5', priceOnly: 1, maxFloor: 4, maxPrice: 2400000 });
+    // Verify live 2026 Yad2 Ramat Gan URL schema (multiCity=8600, multiNeighborhood=1477,235, priceOnly=1, sort=price-asc, maxFloor=4, propertyCondition=2,3,5)
+    const liveUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477%2C235&propertyCondition=2%2C3%2C5&sort=price-asc';
+    const liveBuilt = Yad2PassiveParser.buildFilteredSearchUrl(liveUrl, { property: '1', propertyCondition: '5', priceOnly: 1, sort: 'price-asc', maxFloor: 4, maxPrice: 2400000 });
     assert(liveBuilt.includes('multiCity=8600') && liveBuilt.includes('multiNeighborhood=1477%2C235'), 'Preserved multiCity & comma-separated multiNeighborhood');
-    assert(liveBuilt.includes('maxFloor=4') && liveBuilt.includes('property=1') && liveBuilt.includes('propertyCondition=5') && liveBuilt.includes('priceOnly=1'), 'Applied floor, property, condition & priceOnly filters');
+    assert(liveBuilt.includes('maxFloor=4') && liveBuilt.includes('property=1') && liveBuilt.includes('propertyCondition=5') && liveBuilt.includes('priceOnly=1') && liveBuilt.includes('sort=price-asc'), 'Applied floor, property, condition, priceOnly & sort=price-asc filters');
   });
 
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');
