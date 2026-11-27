@@ -813,6 +813,126 @@
     });
   }
 
+  function normalizeSearchKey(pageUrl) {
+    const info = parseSearchUrlParams(pageUrl);
+    if (!info) return '';
+    const cleanParams = { ...info.params };
+    delete cleanParams.page;
+    const keys = Object.keys(cleanParams).sort();
+    const qs = serializeQueryString(cleanParams, keys);
+    return qs ? (info.baseUrl + '?' + qs) : info.baseUrl;
+  }
+
+  function extractPaginationFromNextData(nextData) {
+    let totalResults = 0;
+    let totalPages = 0;
+    let currentPage = 0;
+    const seen = new Set();
+
+    function walk(node, depth) {
+      if (!node || typeof node !== 'object' || depth > 10 || seen.has(node)) return;
+      seen.add(node);
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) walk(node[i], depth + 1);
+        return;
+      }
+
+      const candTotal = parseNumber(node.totalItems ?? node.totalCount ?? node.total_items ?? node.total);
+      const candPages = parseNumber(node.totalPages ?? node.lastPage ?? node.last_page ?? node.pages);
+      const candCurr = parseNumber(node.currentPage ?? node.current_page ?? node.page);
+
+      if (candPages > 0 && candPages <= 500 && candPages > totalPages) totalPages = Math.round(candPages);
+      if (candTotal > 0 && candTotal <= 500000 && candTotal > totalResults) totalResults = Math.round(candTotal);
+      if (candCurr > 0 && candCurr <= 500 && currentPage === 0) currentPage = Math.round(candCurr);
+
+      const keys = Object.keys(node);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        if (k === 'images' || k === 'breadcrumbs' || k === 'seo') continue;
+        walk(node[k], depth + 1);
+      }
+    }
+
+    walk(nextData, 0);
+    return { totalResults, totalPages, currentPage };
+  }
+
+  // Passively read real totalResults / totalPages from current Yad2 search page
+  function extractSearchPaginationMeta(doc, pageUrl) {
+    const info = parseSearchUrlParams(pageUrl);
+    const urlPage = info && info.params.page ? Math.max(1, Math.round(parseNumber(info.params.page))) : 1;
+    const searchKey = normalizeSearchKey(pageUrl);
+
+    let totalResults = 0;
+    let totalPages = 0;
+    let currentPage = urlPage;
+
+    const nextData = readNextData(doc);
+    if (nextData) {
+      const fromNext = extractPaginationFromNextData(nextData);
+      if (fromNext.totalResults > 0) totalResults = fromNext.totalResults;
+      if (fromNext.totalPages > 0) totalPages = fromNext.totalPages;
+    }
+
+    // DOM fallback: match Hebrew result counter ("נמצאו 348 תוצאות" / "348 מודעות") & pagination links
+    if (doc && typeof doc.querySelectorAll === 'function') {
+      const bodyTxt = doc.body ? (doc.body.innerText || doc.body.textContent || '') : '';
+      if (bodyTxt) {
+        const mRes = bodyTxt.match(/(?:נמצאו|מציג|סה["״']כ)\s*([\d,]{1,7})\s*(?:תוצאות|מודעות|נכסים)|([\d,]{1,7})\s*(?:תוצאות|מודעות)/);
+        if (mRes) {
+          const n = parseNumber(mRes[1] || mRes[2]);
+          if (n > 0 && (totalResults === 0 || n < 500000)) {
+            totalResults = Math.max(totalResults, Math.round(n));
+          }
+        }
+      }
+
+      const pageAnchors = doc.querySelectorAll('a[href*="page="], [data-testid*="pagination"] button, [data-testid*="pagination"] a');
+      if (pageAnchors && pageAnchors.length > 0) {
+        let maxFoundPage = 0;
+        Array.from(pageAnchors).forEach(function (el) {
+          const href = typeof el.getAttribute === 'function' ? (el.getAttribute('href') || '') : '';
+          const mHref = href.match(/[?&]page=(\d+)/);
+          if (mHref) maxFoundPage = Math.max(maxFoundPage, Number(mHref[1]));
+          const txt = trimStr(el.innerText || el.textContent || '');
+          if (/^\d{1,3}$/.test(txt)) maxFoundPage = Math.max(maxFoundPage, Number(txt));
+        });
+        if (maxFoundPage > totalPages) totalPages = maxFoundPage;
+      }
+    }
+
+    if (totalPages === 0 && totalResults > 0) {
+      totalPages = Math.max(1, Math.ceil(totalResults / 40));
+    }
+
+    return {
+      searchKey,
+      currentPage,
+      totalResults,
+      totalPages
+    };
+  }
+
+  // Math-driven stopping ceiling: max asking price that can still achieve minimum PB uplift at 0% appreciation
+  function computeSearchBreakEvenCeiling(neighborhoodNewPpsqm, options) {
+    const ppsqm = Number(neighborhoodNewPpsqm) || 0;
+    if (ppsqm <= 0) return null;
+    const opts = options || {};
+    const refSqm = Number(opts.refSqm) > 0 ? Number(opts.refSqm) : 68;
+    const extraSqm = Number(opts.extraInteriorSqm) >= 0 ? Number(opts.extraInteriorSqm) : 12;
+    const minUpliftPct = Number(opts.minUpliftPct) > 0 ? Number(opts.minUpliftPct) : 25;
+
+    const expectedNewVal = (refSqm + extraSqm) * ppsqm;
+    const maxAskingPrice = Math.round((expectedNewVal / (1 + minUpliftPct / 100)) / 10000) * 10000;
+    return {
+      expectedNewVal: Math.round(expectedNewVal),
+      maxAskingPrice,
+      refSqm,
+      extraSqm,
+      minUpliftPct
+    };
+  }
+
   return {
     ITEM_KEY_PREFIX,
     extractItemIdFromUrl,
@@ -823,6 +943,9 @@
     collectListingsFromStorageMap,
     mergeIntoExtensionBatch,
     parseSearchUrlParams,
+    normalizeSearchKey,
+    extractSearchPaginationMeta,
+    computeSearchBreakEvenCeiling,
     buildFilteredSearchUrl,
     generateSearchSliceLinks
   };

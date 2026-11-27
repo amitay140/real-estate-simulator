@@ -1050,7 +1050,7 @@
     assert(manifest.manifest_version === 3, 'Must be Manifest V3');
     assert(!manifest.background, 'Must have no background auto-crawler');
     assert(!manifest.host_permissions, 'Must not request broad host_permissions');
-    assert(Array.isArray(manifest.permissions) && manifest.permissions.includes('activeTab') && !manifest.permissions.includes('tabs'), 'Only activeTab/storage/clipboardWrite');
+    assert(Array.isArray(manifest.permissions) && manifest.permissions.includes('activeTab') && !manifest.permissions.includes('tabs') && !manifest.permissions.includes('clipboardWrite'), 'Minimal permissions: activeTab + storage only');
     assert(manifest.content_scripts[0].matches.every(m => m.includes('yad2.co.il')), 'Scoped strictly to yad2.co.il');
     assert(manifest.content_scripts[1].matches.every(m => m.includes('real_estate_vs_stock_simulator')), 'Bridge scoped strictly to local simulator HTML');
     assert(!contentJs.includes('.click(') && !contentJs.includes('window.open(') && !contentJs.includes('fetch('), 'content.js is strictly read-only passive');
@@ -1204,6 +1204,24 @@
     const liveBuilt = Yad2PassiveParser.buildFilteredSearchUrl(liveUrl, { property: '1', propertyCondition: '5', priceOnly: 1, sort: 'price-asc', maxFloor: 4, maxPrice: 2400000 });
     assert(liveBuilt.includes('multiCity=8600') && liveBuilt.includes('multiNeighborhood=1477%2C235'), 'Preserved multiCity & comma-separated multiNeighborhood');
     assert(liveBuilt.includes('maxFloor=4') && liveBuilt.includes('property=1') && liveBuilt.includes('propertyCondition=5') && liveBuilt.includes('priceOnly=1') && liveBuilt.includes('sort=price-asc'), 'Applied floor, property, condition, priceOnly & sort=price-asc filters');
+
+    // Verify dynamic pagination telemetry extraction & break-even price ceiling
+    const mockPagDoc = {
+      getElementById: () => null,
+      body: { innerText: 'נמצאו 348 תוצאות עבור רמת גן' },
+      querySelectorAll: () => [
+        { getAttribute: () => '?page=1', innerText: '1' },
+        { getAttribute: () => '?page=2', innerText: '2' },
+        { getAttribute: () => '?page=10', innerText: '10' }
+      ]
+    };
+    const meta = Yad2PassiveParser.extractSearchPaginationMeta(mockPagDoc, liveUrl + '&page=2');
+    assert(meta.currentPage === 2 && meta.totalResults === 348 && meta.totalPages === 10, 'Extracted real totalResults=348, totalPages=10, currentPage=2');
+    assert(!meta.searchKey.includes('page='), 'Normalized searchKey strips page=');
+
+    const ceil = Yad2PassiveParser.computeSearchBreakEvenCeiling(36000, { refSqm: 68, extraInteriorSqm: 12, minUpliftPct: 25 });
+    // (68 + 12) * 36000 = 2,880,000 -> / 1.25 = 2,304,000 -> rounded to 2,300,000
+    assert(ceil && ceil.maxAskingPrice === 2300000, 'Break-even max asking price = 2.30M, got ' + (ceil && ceil.maxAskingPrice));
   });
 
   log('\n=== Phase 5D: Headless agy Schema & LlmAdParser (js/llm-ad-parser.js) ===');

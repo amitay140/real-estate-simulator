@@ -1,6 +1,6 @@
 /**
  * chrome-extension/simulator-bridge.js
- * Zero-click live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
+ * Zero-click two-way live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
  * and the local Real Estate vs. Stock Simulator HTML page.
  * Safe for parallel-tab recording (debounces burst storage writes cleanly).
  */
@@ -13,6 +13,7 @@
 
   const STORAGE_BATCH_KEY = 're_sim_yad2_passive_batch_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
+  const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const ITEM_KEY_PREFIX = 'yad2_item:';
 
@@ -43,6 +44,7 @@
       const all = data || {};
       const listings = collectListings(all);
       const capturedSearches = Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [];
+      const searchMeta = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {};
       const recording = Boolean(all[STORAGE_RECORD_KEY]);
 
       window.postMessage({
@@ -50,8 +52,25 @@
         reason: reason || 'sync',
         recording: recording,
         capturedSearches: capturedSearches,
+        searchMeta: searchMeta,
         listings: listings
       }, '*');
+    });
+  }
+
+  function clearExtensionBatch() {
+    chrome.storage.local.get(null, function (data) {
+      const all = data || {};
+      const keysToRemove = Object.keys(all).filter(function (k) {
+        return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
+      });
+      if (keysToRemove.length === 0) {
+        pushBatchToSimulator('cleared');
+        return;
+      }
+      chrome.storage.local.remove(keysToRemove, function () {
+        pushBatchToSimulator('cleared');
+      });
     });
   }
 
@@ -69,7 +88,13 @@
       if (area !== 'local') return;
       const keys = Object.keys(changes || {});
       const relevant = keys.some(function (k) {
-        return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_SEARCHES_KEY || k === STORAGE_RECORD_KEY;
+        return (
+          k.startsWith(ITEM_KEY_PREFIX) ||
+          k === STORAGE_BATCH_KEY ||
+          k === STORAGE_SEARCHES_KEY ||
+          k === STORAGE_META_KEY ||
+          k === STORAGE_RECORD_KEY
+        );
       });
       if (relevant) {
         schedulePush('live_update');
@@ -78,7 +103,11 @@
   }
 
   window.addEventListener('message', function (ev) {
-    if (!ev || !ev.data || ev.data.type !== 'RE_SIM_REQUEST_SYNC') return;
-    pushBatchToSimulator('requested');
+    if (!ev || !ev.data) return;
+    if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
+      pushBatchToSimulator('requested');
+    } else if (ev.data.type === 'RE_SIM_CLEAR_EXTENSION_BATCH') {
+      clearExtensionBatch();
+    }
   });
 })();

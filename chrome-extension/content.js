@@ -15,6 +15,7 @@
   const STORAGE_BATCH_KEY = 're_sim_yad2_passive_batch_v1';
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
+  const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
 
   const initialSsrUrl = window.location.href;
   let autoRecordEnabled = false;
@@ -153,9 +154,11 @@
         return;
       }
 
-      chrome.storage.local.get([STORAGE_SEARCHES_KEY], function (data) {
+      chrome.storage.local.get([STORAGE_SEARCHES_KEY, STORAGE_META_KEY], function (data) {
         const searches = data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : [];
+        const allMeta = data && data[STORAGE_META_KEY] && typeof data[STORAGE_META_KEY] === 'object' ? { ...data[STORAGE_META_KEY] } : {};
         const parsedUrl = parser.parseSearchUrlParams(curUrl);
+        const pageMeta = parser.extractSearchPaginationMeta(document, curUrl);
         const nextSearches = searches.slice();
         if (parsedUrl) {
           const idx = nextSearches.findIndex(function (s) { return s && s.url === curUrl; });
@@ -168,13 +171,38 @@
             capturedAt: nowIso
           });
         }
+
+        const pagePrices = res.listings.map(function (l) { return Number(l.price) || 0; }).filter(function (p) { return p > 0; });
+        const maxPriceOnPage = pagePrices.length > 0 ? Math.max.apply(null, pagePrices) : 0;
+
+        if (pageMeta && pageMeta.searchKey) {
+          const prevM = allMeta[pageMeta.searchKey] || { capturedPages: [], totalResults: 0, totalPages: 0, highestCapturedPrice: 0 };
+          const pagesSet = new Set(Array.isArray(prevM.capturedPages) ? prevM.capturedPages : []);
+          pagesSet.add(pageMeta.currentPage);
+          allMeta[pageMeta.searchKey] = {
+            searchKey: pageMeta.searchKey,
+            url: curUrl,
+            totalResults: Math.max(prevM.totalResults || 0, pageMeta.totalResults || 0),
+            totalPages: Math.max(prevM.totalPages || 0, pageMeta.totalPages || 0, pageMeta.currentPage),
+            capturedPages: Array.from(pagesSet).sort(function (a, b) { return a - b; }),
+            highestCapturedPrice: Math.max(prevM.highestCapturedPrice || 0, maxPriceOnPage),
+            lastPageMaxPrice: maxPriceOnPage,
+            updatedAt: nowIso
+          };
+        }
+
         const extra = {};
         extra[STORAGE_SEARCHES_KEY] = nextSearches.slice(0, 20);
+        extra[STORAGE_META_KEY] = allMeta;
         writeListingsAtomically(parser, res.listings, extra, function (stats) {
           lastRecordedSignature = sig;
+          const m = pageMeta && allMeta[pageMeta.searchKey];
+          const pagesTxt = m && m.totalPages > 0
+            ? ('עמוד ' + pageMeta.currentPage + ' מתוך ' + m.totalPages + (m.totalResults ? ' (' + m.totalResults + ' תוצאות)' : ''))
+            : getPageNumberLabel(curUrl);
+          const priceTxt = maxPriceOnPage > 0 ? (' · שיא בעמוד ₪' + (maxPriceOnPage / 1000000).toFixed(2) + 'M') : '';
           updateHud(
-            'הקלטה פעילה · ' + getPageNumberLabel(curUrl) + ' · סה"כ ' + stats.totalCount +
-            ' מודעות (+' + stats.addedCount + ' חדשות)',
+            'הקלטה פעילה · ' + pagesTxt + ' · ' + stats.totalCount + ' מודעות (+' + stats.addedCount + ')' + priceTxt,
             true
           );
         });

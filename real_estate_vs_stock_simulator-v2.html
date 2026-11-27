@@ -894,35 +894,22 @@
     </div>
   </section>
 
-    <!-- ===================================================================== -->
-  <!-- WORKSPACE 3: DEAL RANKER (YAD2 + OVER.ORG.IL + 0% IRR SCREENING)      -->
+  <!-- ===================================================================== -->
+  <!-- WORKSPACE 3: DEAL RANKER (CLEAN 3-STEP WORKFLOW: SEARCH -> VERIFY -> FILTER) -->
   <!-- ===================================================================== -->
   <section id="workspace-ranker" class="hidden max-w-7xl mx-auto px-4 md:px-6 mt-5 space-y-4">
-    <!-- Header -->
+    <!-- Header (Ultra-Clean: Live Sync Badge + 2 Compact Drawers) -->
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · 2-Pass Quant Funnel</span>
-          <span id="dr-ext-sync-badge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#181b24] border border-[#272b38] text-slate-400">סנכרון תוסף: הפעל Allow access to file URLs ב-chrome://extensions</span>
+          <span class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · Yad2 Live Sync</span>
+          <span id="dr-ext-sync-badge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#181b24] border border-[#272b38] text-slate-400">ממתין לתוסף (הפעל Allow access to file URLs ב-chrome://extensions)</span>
         </div>
-        <h1 class="text-xl font-bold text-white mt-0.5">סורק ודירוג מודעות יד2 (אימות גיל, GIS, Snapshots ו-IRR ב-0% עליית ערך)</h1>
+        <h1 class="text-xl font-bold text-white mt-0.5">סורק עסקאות יד2 — חפש, אמת מול רשות המסים ו-GIS, וסנן</h1>
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
-        <button type="button" onclick="DealRankerUI.loadPocSample()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
-          טען דוגמת POC (רמת גן)
-        </button>
-        <button type="button" onclick="DealRankerUI.toggleImportDrawer()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
-          הדבק JSON מתוסף כרום
-        </button>
-        <label class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition cursor-pointer">
-          טען קובץ JSON
-          <input id="dr-file-input" type="file" accept=".json,application/json" class="hidden" />
-        </label>
-        <button type="button" onclick="DealRankerUI.exportShortlistJson()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-300 font-medium transition">
-          ייצא מובילות ל-LLM
-        </button>
-        <button type="button" onclick="DealRankerUI.toggleUrlBuilderDrawer()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
-          בונה חיפושי יד2 (URL)
+        <button type="button" onclick="DealRankerUI.toggleUnderwritingDrawer()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
+          הגדרות חיתום ▾
         </button>
         <button type="button" onclick="DealRankerUI.toggleLlmDrawer()" class="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold transition">
           ניתוח תיאורים (LLM)
@@ -930,18 +917,11 @@
       </div>
     </div>
 
-    <!-- Search URL Builder Drawer (Captures Yad2 Query Params & Generates Filtered Links) -->
-    <div id="dr-url-builder-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
-      <div class="flex items-center justify-between border-b border-[#22252f] pb-2">
-        <div>
-          <span class="font-semibold text-white">בונה חיפושי יד2 ממוקדים (URL Param Builder)</span>
-          <span class="text-slate-400 mr-2">הדבק פעם אחת URL מחיפוש שכונתי ביד2 (או ייבא JSON מהתוסף) וקבל קישורים ממוקדים לפתיחה עם Auto-Record</span>
-        </div>
-        <button type="button" onclick="DealRankerUI.toggleUrlBuilderDrawer(false)" class="text-slate-400 hover:text-white">סגור</button>
-      </div>
-      <div class="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-        <div class="md:col-span-5">
-          <label class="block text-slate-400 mb-1 text-[11px]">URL בסיס מחיפוש ביד2 (ברירת מחדל: רמת גן — מרכז העיר א · 8600 / 1477)</label>
+    <!-- Step 1: Compact Yad2 Search & Dynamic Pagination / Break-Even Cutoff Bar -->
+    <div class="terminal-card rounded-xl p-4 space-y-3 text-xs">
+      <div class="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
+        <div class="col-span-2 md:col-span-5">
+          <label class="block text-slate-400 mb-1 text-[11px]">URL בסיס של יד2 (רמת גן — מרכז העיר א · 8600 / 1477,235)</label>
           <input id="dr-ub-template-url" type="text" dir="ltr" value="https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&priceOnly=1&multiCity=8600&multiNeighborhood=1477%2C235&propertyCondition=2%2C3%2C5&sort=price-asc"
             class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-mono outline-none" />
         </div>
@@ -961,21 +941,63 @@
           <label class="block text-slate-400 mb-1 text-[11px]">קומה ≤</label>
           <input id="dr-ub-max-floor" type="number" min="0" max="40" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
         </div>
-        <div class="md:col-span-2">
-          <button type="button" onclick="DealRankerUI.rebuildSearchUrls()" class="w-full px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition">
-            צור קישורי חיפוש
-          </button>
+        <div class="col-span-2 md:col-span-2">
+          <a id="dr-btn-open-yad2" href="#" target="_blank" rel="noopener noreferrer" class="block w-full text-center px-3 py-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-950 font-bold transition whitespace-nowrap">
+            פתח חיפוש ביד2 ↗
+          </a>
         </div>
       </div>
-      <div id="dr-ub-params-preview" dir="ltr" class="hidden text-[11px] font-mono text-slate-400 bg-[#0a0b0f] border border-[#22252f] rounded-lg px-2.5 py-1.5 break-all"></div>
-      <div id="dr-ub-links" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-2"></div>
+
+      <!-- Dynamic Page Progress & Math-Driven Break-Even Price Cutoff -->
+      <div id="dr-search-progress" class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#22252f] text-[11px]"></div>
     </div>
 
-    <!-- Phase 5D: LLM Ad Description Analyzer Drawer -->
+    <!-- Collapsible Underwriting Settings Drawer -->
+    <div id="dr-underwriting-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between border-b border-[#22252f] pb-2">
+        <span class="font-semibold text-white">הגדרות חיתום ובסיס שכונתי (תקן 21 ו-0% עליית ערך)</span>
+        <button type="button" onclick="DealRankerUI.toggleUnderwritingDrawer(false)" class="text-slate-400 hover:text-white">סגור</button>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-12 gap-3 items-end">
+        <div class="md:col-span-3">
+          <label class="block text-slate-400 mb-1 text-[11px]">עיר (לבסיס שכונה)</label>
+          <input id="dr-city" list="me-cities-datalist" value="רמת גן" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium" />
+        </div>
+        <div class="md:col-span-3">
+          <label class="block text-slate-400 mb-1 text-[11px]">שכונה</label>
+          <input id="dr-neighbourhood" value="מרכז העיר א" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium" />
+        </div>
+        <div class="md:col-span-3">
+          <div class="flex items-center justify-between mb-1">
+            <label class="text-slate-400 text-[11px]">מחיר חדש למ"ר (₪)</label>
+            <button type="button" onclick="DealRankerUI.fetchNeighborhoodBenchmark()" class="text-[10px] text-indigo-400 hover:text-indigo-300 underline">שלוף מ-over.org.il</button>
+          </div>
+          <input id="dr-new-ppsqm" type="number" step="500" value="36000" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div class="md:col-span-3 flex flex-wrap items-center gap-2 bg-[#0a0b0f] border border-[#22252f] rounded-lg px-2.5 py-1.5">
+          <span class="text-slate-400 text-[11px]">תקן 21:</span>
+          <input id="dr-extra-sqm" type="number" min="0" max="50" value="12" class="w-12 bg-[#13151c] border border-[#262a36] rounded px-1 py-0.5 text-center font-semibold text-white tnum" />
+          <div class="inline-flex gap-0.5 bg-[#13151c] p-0.5 rounded border border-[#22252f]">
+            <button id="dr-btn-sqm-12" type="button" onclick="DealRankerUI.setExtraSqm(12)" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-500 text-white tnum">+12</button>
+            <button id="dr-btn-sqm-20" type="button" onclick="DealRankerUI.setExtraSqm(20)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white tnum">+20</button>
+            <button id="dr-btn-sqm-25" type="button" onclick="DealRankerUI.setExtraSqm(25)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white tnum">+25</button>
+          </div>
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22252f] text-[11px] text-slate-400">
+        <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
+          <input id="dr-conservative-zero" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+          בדיקת לחץ שמרנית: 0% עליית מחירי נדל"ן
+        </label>
+        <span class="tnum">אופקי המתנה שמרניים: GIS מאושר 6 ש׳ · בהליך/קומבינציה 8 ש׳ · ישן מחוץ ל-GIS 12 ש׳</span>
+      </div>
+    </div>
+
+    <!-- Collapsible Phase 5D LLM Ad Description Analyzer Drawer -->
     <div id="dr-llm-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
       <div class="flex items-center justify-between border-b border-[#22252f] pb-2.5">
         <div>
-          <span class="font-semibold text-white">ניתוח תיאורי מודעות (Pass 2 · Phase 5D)</span>
+          <span class="font-semibold text-white">ניתוח תיאורי מודעות (Pass 2 · רק למובילות)</span>
           <span class="text-slate-400 mr-2">חילוץ שלב פ"ב נטען, תוספת מ"ר, יזם, מצב נכס ודגלים אדומים — והצלבה מול GIS</span>
         </div>
         <button type="button" onclick="DealRankerUI.toggleLlmDrawer(false)" class="text-slate-400 hover:text-white">סגור</button>
@@ -989,13 +1011,19 @@
           </div>
           <ol class="list-decimal list-inside text-slate-300 space-y-1 text-[11px]">
             <li>לחץ <button type="button" onclick="DealRankerUI.exportShortlistJson()" class="text-indigo-300 hover:underline font-semibold">ייצא מובילות ל-LLM</button> להורדת <code class="text-slate-200">shortlist-for-llm.json</code></li>
-            <li>הרץ בטרמינל (מעשיר רק מודעות עם תיאור Pass 2):</li>
+            <li>הרץ בטרמינל:</li>
           </ol>
           <div class="flex items-center gap-2">
             <code id="dr-agy-cmd" dir="ltr" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1.5 text-[11px] text-slate-200 overflow-x-auto whitespace-nowrap">python3 scripts/analyze_ads_agy.py ~/Downloads/shortlist-for-llm.json -o ~/Downloads/shortlist-enriched.json</code>
             <button type="button" onclick="DealRankerUI.copyAgyCliCommand()" class="px-2.5 py-1.5 rounded bg-[#1d2130] hover:bg-[#272c40] border border-[#32384f] text-slate-200 font-medium whitespace-nowrap transition">העתק פקודה</button>
           </div>
-          <div class="text-[11px] text-slate-400">3. טען את <code class="text-slate-300">shortlist-enriched.json</code> חזרה דרך כפתור <strong>טען קובץ JSON</strong> — הנתונים ימוזגו אוטומטית לטבלה.</div>
+          <div class="flex items-center justify-between pt-1">
+            <span class="text-[11px] text-slate-400">3. טען חזרה את קובץ התוצאות:</span>
+            <label class="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-semibold cursor-pointer transition text-[11px]">
+              טען shortlist-enriched.json
+              <input id="dr-file-input" type="file" accept=".json,application/json" class="hidden" />
+            </label>
+          </div>
         </div>
 
         <!-- Option B: Direct Browser Gemini API (sessionStorage only) -->
@@ -1022,88 +1050,34 @@
       </div>
     </div>
 
-    <!-- Import Paste Drawer -->
-    <div id="dr-import-drawer" class="hidden terminal-card rounded-xl p-4 space-y-2.5 text-xs">
-      <div class="flex items-center justify-between">
-        <span class="font-semibold text-white">ייבוא מודעות (JSON מתוסף הכרום או מערך ידני — ממזג אוטומטית עם Snapshots קיימים)</span>
-        <button type="button" onclick="DealRankerUI.toggleImportDrawer(false)" class="text-slate-400 hover:text-white">סגור</button>
-      </div>
-      <textarea id="dr-import-json" rows="4" placeholder='[{"address": "החשמונאים 10, רמת גן", "price": 2150000, "sqm": 70, "rooms": 3, "url": "..."}]'
-        class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg p-2.5 text-xs text-white font-mono outline-none" dir="ltr"></textarea>
-      <div class="flex justify-end gap-2">
-        <button type="button" onclick="DealRankerUI.toggleImportDrawer(false)" class="px-3 py-1.5 rounded-lg text-slate-400 hover:text-white">ביטול</button>
-        <button type="button" onclick="DealRankerUI.importFromTextarea()" class="px-4 py-1.5 rounded-lg bg-white text-slate-950 hover:bg-slate-200 font-bold transition">ייבא ומזג Snapshots</button>
-      </div>
-    </div>
-
-    <!-- Benchmark & Underwriting Controls -->
-    <div class="terminal-card rounded-xl p-4 space-y-3 text-xs">
-      <div class="grid grid-cols-2 md:grid-cols-12 gap-3 items-end">
-        <div class="md:col-span-2">
-          <label class="block text-slate-400 mb-1 text-[11px]">עיר (לבסיס שכונה)</label>
-          <input id="dr-city" list="me-cities-datalist" value="רמת גן" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium" />
-        </div>
-        <div class="md:col-span-2">
-          <label class="block text-slate-400 mb-1 text-[11px]">שכונה</label>
-          <input id="dr-neighbourhood" value="מרכז העיר א" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium" />
-        </div>
-        <div class="md:col-span-2">
-          <div class="flex items-center justify-between mb-1">
-            <label class="text-slate-400 text-[11px]">מחיר חדש למ"ר (₪)</label>
-            <button type="button" onclick="DealRankerUI.fetchNeighborhoodBenchmark()" class="text-[10px] text-indigo-400 hover:text-indigo-300 underline">שלוף</button>
-          </div>
-          <input id="dr-new-ppsqm" type="number" step="500" value="36000" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
-        </div>
-        <div class="md:col-span-3 flex flex-wrap items-center gap-2 bg-[#0a0b0f] border border-[#22252f] rounded-lg px-2.5 py-1.5">
-          <span class="text-slate-400 text-[11px]">תקן 21:</span>
-          <input id="dr-extra-sqm" type="number" min="0" max="50" value="12" class="w-12 bg-[#13151c] border border-[#262a36] rounded px-1 py-0.5 text-center font-semibold text-white tnum" />
-          <div class="inline-flex gap-0.5 bg-[#13151c] p-0.5 rounded border border-[#22252f]">
-            <button id="dr-btn-sqm-12" type="button" onclick="DealRankerUI.setExtraSqm(12)" class="px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-500 text-white tnum">+12</button>
-            <button id="dr-btn-sqm-20" type="button" onclick="DealRankerUI.setExtraSqm(20)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white tnum">+20</button>
-            <button id="dr-btn-sqm-25" type="button" onclick="DealRankerUI.setExtraSqm(25)" class="px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white tnum">+25</button>
-          </div>
-        </div>
-        <div class="md:col-span-3 flex items-center gap-2">
-          <button id="dr-btn-enrich" type="button" onclick="DealRankerUI.enrichAndRankAll()" class="flex-1 px-3 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
-            אמת מול רשות המסים ו-GIS ודרג
-          </button>
-        </div>
-      </div>
-
-      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22252f] text-[11px]">
-        <div class="flex flex-wrap items-center gap-4 text-slate-400">
-          <label class="flex items-center gap-1.5 cursor-pointer text-slate-200">
-            <input id="dr-conservative-zero" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
-            בדיקת לחץ שמרנית: 0% עליית מחירי נדל"ן
-          </label>
-          <span class="tnum">אופקי המתנה שמרניים: GIS מאושר 6 ש׳ · בהליך/קומבינציה 8 ש׳ · ישן מחוץ ל-GIS 12 ש׳</span>
-        </div>
-        <button type="button" onclick="DealRankerUI.clearAllListings()" class="text-slate-500 hover:text-rose-400 transition">נקה רשימה</button>
-      </div>
-    </div>
-
     <!-- Status Banner -->
     <div id="dr-status-banner" class="hidden"></div>
 
-    <!-- Summary Strip & Filter Chips -->
+    <!-- Step 2: Primary Verify Action + KPI Strip + Filter Chips -->
     <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="grid grid-cols-4 gap-2 text-xs tnum">
-        <div class="terminal-card px-3 py-2 rounded-lg"><span class="text-slate-500 ml-1">סה"כ:</span><strong id="dr-kpi-total" class="text-white">0</strong></div>
-        <div class="terminal-card px-3 py-2 rounded-lg"><span class="text-slate-500 ml-1">פעילות:</span><strong id="dr-kpi-active" class="text-white">0</strong></div>
-        <div class="terminal-card px-3 py-2 rounded-lg"><span class="text-slate-500 ml-1">פוליגון GIS:</span><strong id="dr-kpi-gis" class="text-indigo-300">0</strong></div>
-        <div class="terminal-card px-3 py-2 rounded-lg"><span class="text-slate-500 ml-1">מנצחות שוק:</span><strong id="dr-kpi-winners" class="text-emerald-400">0</strong></div>
+      <div class="flex flex-wrap items-center gap-2 text-xs tnum">
+        <button id="dr-btn-enrich" type="button" onclick="DealRankerUI.enrichAndRankAll()" class="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
+          אמת מול רשות המסים ו-GIS ודרג
+        </button>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">סה"כ:</span><strong id="dr-kpi-total" class="text-white">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">פעילות:</span><strong id="dr-kpi-active" class="text-white">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">GIS:</span><strong id="dr-kpi-gis" class="text-indigo-300">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">מנצחות שוק:</span><strong id="dr-kpi-winners" class="text-emerald-400">0</strong></div>
       </div>
 
-      <div class="inline-flex flex-wrap bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5">
-        <button id="dr-flt-all" type="button" onclick="DealRankerUI.setFilter('all')" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white transition">הכל</button>
-        <button id="dr-flt-old" type="button" onclick="DealRankerUI.setFilter('old')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">ישנות מאומתות</button>
-        <button id="dr-flt-gis" type="button" onclick="DealRankerUI.setFilter('gis')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">פוליגון GIS</button>
-        <button id="dr-flt-winners" type="button" onclick="DealRankerUI.setFilter('winners')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">מנצח שוק ההון</button>
-        <button id="dr-flt-drops" type="button" onclick="DealRankerUI.setFilter('drops')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">ירידות מחיר</button>
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex flex-wrap bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5">
+          <button id="dr-flt-all" type="button" onclick="DealRankerUI.setFilter('all')" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white transition">הכל</button>
+          <button id="dr-flt-old" type="button" onclick="DealRankerUI.setFilter('old')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">ישנות מאומתות</button>
+          <button id="dr-flt-gis" type="button" onclick="DealRankerUI.setFilter('gis')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">פוליגון GIS</button>
+          <button id="dr-flt-winners" type="button" onclick="DealRankerUI.setFilter('winners')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">מנצח שוק ההון</button>
+          <button id="dr-flt-drops" type="button" onclick="DealRankerUI.setFilter('drops')" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">ירידות מחיר</button>
+        </div>
+        <button type="button" onclick="DealRankerUI.clearAllListings()" class="px-2.5 py-1.5 rounded-lg text-[11px] text-slate-500 hover:text-rose-400 border border-[#22252f] hover:border-rose-500/40 transition">נקה רשימה</button>
       </div>
     </div>
 
-    <!-- Ranking Table -->
+    <!-- Step 3: Ranked Deals Table -->
     <div class="terminal-card rounded-xl overflow-hidden">
       <div class="overflow-x-auto">
         <table class="w-full text-right border-collapse text-xs">

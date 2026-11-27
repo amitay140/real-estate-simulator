@@ -1,12 +1,11 @@
 {
   "manifest_version": 3,
   "name": "Real Estate Simulator — Yad2 Passive Collector",
-  "version": "1.1.0",
-  "description": "Passive read-only capture of Yad2 listings on the pages you view, with automatic 0-click live sync to the local Real Estate vs. Stock Simulator.",
+  "version": "1.2.0",
+  "description": "Passive read-only capture of Yad2 listings & search pagination metadata on the pages you view, with automatic 0-click live sync to the local Real Estate vs. Stock Simulator.",
   "permissions": [
     "activeTab",
-    "storage",
-    "clipboardWrite"
+    "storage"
   ],
   "action": {
     "default_popup": "popup.html",

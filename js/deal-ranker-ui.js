@@ -1,8 +1,9 @@
 /**
  * js/deal-ranker-ui.js
- * Quant Terminal Workspace 3 ("סורק עסקאות") UI controller.
- * Connects DealRanker + OverAPI + MarketEngine + SimulatorBridge.
- * Zero emojis, tabular-nums, localStorage snapshot persistence.
+ * Streamlined Quant Terminal Workspace 3 ("סורק עסקאות") UI controller (Phase 5E).
+ * Zero copy-paste boilerplate, zero POC noise: live 0-click sync from Chrome extension,
+ * dynamic Page 1 totalPages + Break-Even IRR cutoff guidance, OverAPI + GIS verification,
+ * LLM drawer, and 1-click load into main simulator.
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
@@ -14,71 +15,14 @@
 
   const RANKER_STORAGE_KEY = 're_sim_deal_ranker_store_v1';
 
-  const POC_SAMPLE_RAMAT_GAN = [
-    {
-      sourceId: 'poc_rg_1',
-      address: 'המבדיל 22, רמת גן',
-      neighbourhood: 'רמת גן',
-      price: 1950000,
-      sqm: 64,
-      rooms: 3,
-      floor: 2,
-      description: 'דירת 3 חדרים מוארת בבניין ותיק במתחם התחדשות עירונית מתקדם.',
-      url: 'https://www.yad2.co.il/item/poc_rg_1'
-    },
-    {
-      sourceId: 'poc_rg_2',
-      address: 'החשמונאים 10, רמת גן',
-      neighbourhood: 'מרכז העיר א',
-      price: 2150000,
-      sqm: 70,
-      rooms: 3,
-      floor: 3,
-      description: 'דירת 3 חדרים במרכז העיר א, פוטנציאל פינוי בינוי.',
-      url: 'https://www.yad2.co.il/item/poc_rg_2'
-    },
-    {
-      sourceId: 'poc_rg_3',
-      address: 'החשמונאים 25, רמת גן',
-      neighbourhood: 'מרכז העיר א',
-      price: 2450000,
-      sqm: 74,
-      rooms: 3.5,
-      floor: 2,
-      description: 'בניין שמור ברחוב החשמונאים, מושכרת כיום.',
-      url: 'https://www.yad2.co.il/item/poc_rg_3'
-    },
-    {
-      sourceId: 'poc_rg_4',
-      address: 'סמדר 3, רמת גן',
-      neighbourhood: 'הגפן',
-      price: 3850000,
-      sqm: 105,
-      rooms: 4,
-      floor: 5,
-      description: 'דירת 4 חדרים מרווחת בבניין משופץ.',
-      url: 'https://www.yad2.co.il/item/poc_rg_4'
-    },
-    {
-      sourceId: 'poc_rg_5',
-      address: 'ביאליק 10, רמת גן',
-      neighbourhood: 'מרכז העיר א',
-      price: 2290000,
-      sqm: 68,
-      rooms: 3,
-      floor: 1,
-      description: 'מיקום מרכזי בביאליק, קרוב לרכבת הקלה.',
-      url: 'https://www.yad2.co.il/item/poc_rg_5'
-    }
-  ];
-
   const rankerState = {
     listings: [],
     ranked: [],
     filter: 'all', // 'all' | 'old' | 'gis' | 'winners' | 'drops'
     neighborhoodNewPpsqm: 36000,
     neighborhoodOldMedianPpsqm: 31000,
-    templateSearchUrl: ''
+    templateSearchUrl: '',
+    searchMeta: {} // { [searchKey]: { totalResults, totalPages, capturedPages, highestCapturedPrice, lastPageMaxPrice } }
   };
 
   function getEl(id) {
@@ -97,6 +41,11 @@
     if (val === null || val === undefined || !Number.isFinite(val)) return '—';
     const sign = val < 0 ? '-' : '';
     return sign + '₪' + Math.round(Math.abs(val)).toLocaleString('he-IL');
+  }
+
+  function fmtM(val) {
+    if (!Number.isFinite(val) || val <= 0) return '—';
+    return '₪' + (val / 1000000).toFixed(2) + 'M';
   }
 
   function fmtSignPct(val) {
@@ -130,7 +79,8 @@
         listings: rankerState.listings,
         neighborhoodNewPpsqm: rankerState.neighborhoodNewPpsqm,
         neighborhoodOldMedianPpsqm: rankerState.neighborhoodOldMedianPpsqm,
-        templateSearchUrl: rankerState.templateSearchUrl
+        templateSearchUrl: rankerState.templateSearchUrl,
+        searchMeta: rankerState.searchMeta
       }));
     } catch (e) {}
   }
@@ -155,6 +105,9 @@
         rankerState.templateSearchUrl = parsed.templateSearchUrl;
         const ubInp = getEl('dr-ub-template-url');
         if (ubInp) ubInp.value = rankerState.templateSearchUrl;
+      }
+      if (parsed && parsed.searchMeta && typeof parsed.searchMeta === 'object') {
+        rankerState.searchMeta = parsed.searchMeta;
       }
     } catch (e) {}
   }
@@ -195,6 +148,7 @@
         : 'px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white transition tnum';
     });
     rescoreAndRender();
+    renderSearchProgress();
   }
 
   function setFilter(filterKey) {
@@ -207,6 +161,127 @@
         : 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition';
     });
     renderTable();
+  }
+
+  function toggleUnderwritingDrawer(forceOpen) {
+    const box = getEl('dr-underwriting-drawer');
+    if (!box) return;
+    box.classList.toggle('hidden', typeof forceOpen === 'boolean' ? !forceOpen : undefined);
+  }
+
+  function toggleLlmDrawer(forceOpen) {
+    const box = getEl('dr-llm-drawer');
+    if (!box) return;
+    box.classList.toggle('hidden', typeof forceOpen === 'boolean' ? !forceOpen : undefined);
+  }
+
+  function getActiveYad2SearchUrl() {
+    const parser = globalRoot.Yad2PassiveParser;
+    const urlInp = getEl('dr-ub-template-url');
+    const templateUrl = (urlInp ? urlInp.value.trim() : '') || rankerState.templateSearchUrl;
+    if (!templateUrl || !parser) return templateUrl;
+
+    const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2700000) || 2700000;
+    const minRooms = Number(getEl('dr-ub-min-rooms') ? getEl('dr-ub-min-rooms').value : 2.5) || 2.5;
+    const maxRooms = Number(getEl('dr-ub-max-rooms') ? getEl('dr-ub-max-rooms').value : 4) || 4;
+    const maxFloorVal = getEl('dr-ub-max-floor') ? getEl('dr-ub-max-floor').value : '4';
+    const maxFloor = maxFloorVal !== '' ? Number(maxFloorVal) : null;
+
+    return parser.buildFilteredSearchUrl(templateUrl, {
+      property: '1',
+      propertyCondition: '2,3,5',
+      priceOnly: 1,
+      sort: 'price-asc',
+      maxPrice,
+      minRooms,
+      maxRooms,
+      maxFloor
+    });
+  }
+
+  function renderSearchProgress() {
+    const parser = globalRoot.Yad2PassiveParser;
+    const openBtn = getEl('dr-btn-open-yad2');
+    const progressEl = getEl('dr-search-progress');
+    if (!parser) return;
+
+    const activeUrl = getActiveYad2SearchUrl();
+    if (openBtn && activeUrl) {
+      openBtn.href = activeUrl;
+    }
+    if (!progressEl) return;
+
+    const cfg = getControlsConfig();
+    const ceiling = parser.computeSearchBreakEvenCeiling(cfg.neighborhoodNewPpsqm, {
+      refSqm: 68,
+      extraInteriorSqm: cfg.extraInteriorSqm,
+      minUpliftPct: 25
+    });
+
+    const activeKey = activeUrl ? parser.normalizeSearchKey(activeUrl) : '';
+    const metaMap = rankerState.searchMeta || {};
+    // Match exact searchKey first, or fall back to most recently updated recorded search
+    let meta = activeKey && metaMap[activeKey] ? metaMap[activeKey] : null;
+    if (!meta) {
+      const entries = Object.values(metaMap).filter(Boolean);
+      if (entries.length > 0) {
+        entries.sort(function (a, b) {
+          return (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0);
+        });
+        meta = entries[0];
+      }
+    }
+
+    const ceilingHtml = ceiling
+      ? '<span class="text-slate-400 tnum">תקרת כדאיות (0% עליית ערך, ~68 מ"ר): <strong class="text-slate-200">' + fmtM(ceiling.maxAskingPrice) + '</strong></span>'
+      : '';
+
+    if (!meta || !meta.totalPages) {
+      const needsRenovUrl = activeUrl
+        ? parser.buildFilteredSearchUrl(activeUrl, { propertyCondition: '5', sort: 'price-asc', priceOnly: 1 })
+        : '#';
+      progressEl.innerHTML =
+        '<div class="flex flex-wrap items-center gap-2 text-slate-400">' +
+          '<span>פתח את עמוד 1 ביד2 (כשהקלטת התוסף על Play) — מספר הדפים והתוצאות ייקלטו אוטומטית.</span>' +
+          '<a href="' + escapeHtml(needsRenovUrl) + '" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline font-medium">דרוש שיפוץ בלבד ↗</a>' +
+        '</div>' +
+        '<div>' + ceilingHtml + '</div>';
+      return;
+    }
+
+    const capturedSet = new Set(Array.isArray(meta.capturedPages) ? meta.capturedPages : []);
+    const visiblePages = Math.min(Math.max(meta.totalPages, 1), 10);
+    const pageChips = [];
+    for (let p = 1; p <= visiblePages; p++) {
+      const pUrl = p === 1 ? activeUrl : parser.buildFilteredSearchUrl(activeUrl, { extraParams: { page: p } });
+      const done = capturedSet.has(p);
+      const cls = done
+        ? 'px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold tnum'
+        : 'px-2 py-0.5 rounded bg-[#13151c] hover:bg-indigo-500/20 border border-[#262a36] hover:border-indigo-500/40 text-slate-300 font-medium tnum';
+      pageChips.push(
+        '<a href="' + escapeHtml(pUrl) + '" target="_blank" rel="noopener noreferrer" class="' + cls + '">עמ׳ ' + p + (done ? ' (הוקלט)' : '') + '</a>'
+      );
+    }
+
+    let stopBadge = '';
+    if (ceiling && meta.highestCapturedPrice > 0) {
+      if (meta.highestCapturedPrice >= ceiling.maxAskingPrice) {
+        stopBadge = '<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold tnum">חצית תקרת כדאיות (' + fmtM(meta.highestCapturedPrice) + ' ≥ ' + fmtM(ceiling.maxAskingPrice) + ') — אפשר לעצור</span>';
+      } else {
+        stopBadge = '<span class="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-200 font-medium tnum">שיא שנקלט ' + fmtM(meta.highestCapturedPrice) + ' (מתחת לתקרה ' + fmtM(ceiling.maxAskingPrice) + ' — כדאי להמשיך)</span>';
+      }
+    }
+
+    progressEl.innerHTML =
+      '<div class="flex flex-wrap items-center gap-1.5">' +
+        '<span class="text-slate-300 font-semibold tnum ml-1">' +
+          (meta.totalResults ? meta.totalResults + ' תוצאות · ' : '') +
+          capturedSet.size + ' / ' + meta.totalPages + ' עמודים:' +
+        '</span>' +
+        pageChips.join('') +
+        (meta.totalPages > 10 ? '<span class="text-slate-500 tnum">... (' + meta.totalPages + ')</span>' : '') +
+      '</div>' +
+      '<div class="flex flex-wrap items-center gap-2">' + (stopBadge || ceilingHtml) + '</div>';
   }
 
   async function fetchNeighborhoodBenchmark() {
@@ -227,7 +302,7 @@
     }, { maxRows: 400, pageSize: 200 });
 
     if (!res.ok) {
-      setStatus('לא ניתן לשלוף נתוני שכונה מ-over.org.il (' + escapeHtml(res.error) + '). ניתן להזין ₪/מ"ר חדש ידנית.', 'warn');
+      setStatus('לא ניתן לשלוף נתוני שכונה מ-over.org.il (' + escapeHtml(res.error) + ').', 'warn');
       return;
     }
 
@@ -246,6 +321,7 @@
     }
     saveStore();
     rescoreAndRender();
+    renderSearchProgress();
     setStatus(
       'עודכן בסיס השכונה (' + escapeHtml(city + (neighbourhood ? ' · ' + neighbourhood : '')) + '): חדש ' +
       fmtILS(rankerState.neighborhoodNewPpsqm) + '/מ"ר · ישן ' + fmtILS(rankerState.neighborhoodOldMedianPpsqm) + '/מ"ר.',
@@ -269,41 +345,10 @@
 
     const dropMsg = outcome.priceDropsCount > 0 ? ' · זוהו ' + outcome.priceDropsCount + ' ירידות מחיר' : '';
     setStatus(
-      'יובאו מודעות (' + escapeHtml(sourceLabel) + '): נוספו ' + outcome.addedCount +
-      ' · עודכנו ' + outcome.updatedCount + ' · סה"כ במאגר ' + rankerState.listings.length + dropMsg +
-      '. לחץ "אמת מול רשות המסים ו-GIS" לאימות מלא.',
+      'יובאו נתונים (' + escapeHtml(sourceLabel) + '): נוספו ' + outcome.addedCount +
+      ' · עודכנו ' + outcome.updatedCount + ' · סה"כ ' + rankerState.listings.length + dropMsg + '.',
       'success'
     );
-  }
-
-  function captureTemplateFromPayload(parsed) {
-    if (parsed && Array.isArray(parsed.capturedSearches) && parsed.capturedSearches[0] && parsed.capturedSearches[0].url) {
-      rankerState.templateSearchUrl = parsed.capturedSearches[0].url;
-      const ubInp = getEl('dr-ub-template-url');
-      if (ubInp) ubInp.value = rankerState.templateSearchUrl;
-      saveStore();
-      rebuildSearchUrls();
-    }
-  }
-
-  function importFromTextarea() {
-    const ta = getEl('dr-import-json');
-    if (!ta) return;
-    const text = ta.value.trim();
-    if (!text) {
-      setStatus('הדבק מערך JSON של מודעות לפני הייבוא.', 'warn');
-      return;
-    }
-    try {
-      const parsed = JSON.parse(text);
-      captureTemplateFromPayload(parsed);
-      const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.listings) ? parsed.listings : [parsed]);
-      importRawListings(list, 'הדבקת JSON');
-      ta.value = '';
-      toggleImportDrawer(false);
-    } catch (err) {
-      setStatus('שגיאה בפענוח JSON: ' + escapeHtml(err.message), 'error');
-    }
   }
 
   function handleFileUpload(file) {
@@ -312,7 +357,6 @@
     reader.onload = function (ev) {
       try {
         const parsed = JSON.parse(String(ev.target.result || ''));
-        captureTemplateFromPayload(parsed);
         const list = Array.isArray(parsed) ? parsed : (Array.isArray(parsed.listings) ? parsed.listings : [parsed]);
         importRawListings(list, file.name);
       } catch (err) {
@@ -322,124 +366,17 @@
     reader.readAsText(file, 'utf-8');
   }
 
-  function loadPocSample() {
-    const cityInp = getEl('dr-city');
-    const nbInp = getEl('dr-neighbourhood');
-    if (cityInp) cityInp.value = 'רמת גן';
-    if (nbInp) nbInp.value = 'מרכז העיר א';
-    importRawListings(POC_SAMPLE_RAMAT_GAN, 'דוגמת POC — רמת גן');
-  }
-
   function clearAllListings() {
     rankerState.listings = [];
     rankerState.ranked = [];
+    rankerState.searchMeta = {};
     saveStore();
     renderTable();
-    setStatus('מאגר המודעות המקומי נוקה.', 'info');
-  }
-
-  function toggleImportDrawer(forceOpen) {
-    const box = getEl('dr-import-drawer');
-    if (!box) return;
-    if (typeof forceOpen === 'boolean') {
-      box.classList.toggle('hidden', !forceOpen);
-    } else {
-      box.classList.toggle('hidden');
+    renderSearchProgress();
+    if (typeof globalRoot.postMessage === 'function') {
+      try { globalRoot.postMessage({ type: 'RE_SIM_CLEAR_EXTENSION_BATCH' }, '*'); } catch (e) {}
     }
-  }
-
-  function toggleLlmDrawer(forceOpen) {
-    const box = getEl('dr-llm-drawer');
-    if (!box) return;
-    if (typeof forceOpen === 'boolean') {
-      box.classList.toggle('hidden', !forceOpen);
-    } else {
-      box.classList.toggle('hidden');
-    }
-  }
-
-  function toggleUrlBuilderDrawer(forceOpen) {
-    const box = getEl('dr-url-builder-drawer');
-    if (!box) return;
-    if (typeof forceOpen === 'boolean') {
-      box.classList.toggle('hidden', !forceOpen);
-    } else {
-      box.classList.toggle('hidden');
-    }
-    if (!box.classList.contains('hidden')) {
-      rebuildSearchUrls();
-    }
-  }
-
-  function rebuildSearchUrls() {
-    const parser = globalRoot.Yad2PassiveParser;
-    const urlInp = getEl('dr-ub-template-url');
-    const previewEl = getEl('dr-ub-params-preview');
-    const linksEl = getEl('dr-ub-links');
-    if (!parser || !linksEl) return;
-
-    const templateUrl = (urlInp ? urlInp.value.trim() : '') || rankerState.templateSearchUrl;
-    if (!templateUrl) {
-      if (previewEl) previewEl.classList.add('hidden');
-      linksEl.innerHTML = '<div class="md:col-span-2 lg:col-span-3 text-slate-500 text-[11px]">הדבק URL מעמוד חיפוש ביד2 (למשל רמת גן — מרכז העיר א) כדי לשמור את מזהי השכונה ולייצר קישורי סינון ממוקדים.</div>';
-      return;
-    }
-
-    rankerState.templateSearchUrl = templateUrl;
-    saveStore();
-
-    const info = parser.parseSearchUrlParams(templateUrl);
-    if (previewEl && info) {
-      const pairs = Object.keys(info.params).map(k => k + '=' + info.params[k]);
-      previewEl.textContent = 'Detected params (' + info.paramStyle.price + '): ' + (pairs.join(' & ') || 'none');
-      previewEl.classList.remove('hidden');
-    }
-
-    const maxPrice = Number(getEl('dr-ub-max-price') ? getEl('dr-ub-max-price').value : 2700000) || 2700000;
-    const minRooms = Number(getEl('dr-ub-min-rooms') ? getEl('dr-ub-min-rooms').value : 2.5) || 2.5;
-    const maxRooms = Number(getEl('dr-ub-max-rooms') ? getEl('dr-ub-max-rooms').value : 4) || 4;
-    const maxFloorVal = getEl('dr-ub-max-floor') ? getEl('dr-ub-max-floor').value : '4';
-    const maxFloor = maxFloorVal !== '' ? Number(maxFloorVal) : null;
-
-    const customUrl = parser.buildFilteredSearchUrl(templateUrl, {
-      property: '1',
-      propertyCondition: '2,3,5',
-      priceOnly: 1,
-      sort: 'price-asc',
-      maxPrice,
-      minRooms,
-      maxRooms,
-      maxFloor
-    });
-    const presets = parser.generateSearchSliceLinks(templateUrl);
-    const allLinks = [
-      {
-        label: 'סינון מותאם: ' + minRooms + '–' + maxRooms + ' חד׳ · קומה ≤' + (maxFloor !== null ? maxFloor : 'הכל') + ' · עד ' + fmtILS(maxPrice),
-        url: customUrl,
-        highlight: true
-      }
-    ].concat(presets);
-
-    const pageLinksHtml = [1, 2, 3, 4, 5].map(function (p) {
-      const pUrl = p === 1 ? customUrl : parser.buildFilteredSearchUrl(customUrl, { extraParams: { page: p } });
-      return '<a href="' + escapeHtml(pUrl) + '" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-md bg-[#13151c] hover:bg-indigo-500/20 border border-[#262a36] hover:border-indigo-500/40 text-slate-200 text-[11px] font-semibold transition tnum">עמוד ' + p + ' ↗</a>';
-    }).join('');
-
-    const pagesStrip =
-      '<div class="md:col-span-2 lg:col-span-3 flex flex-wrap items-center gap-1.5 pt-1">' +
-        '<span class="text-[11px] text-slate-400 ml-1">פתיחה מהירה לפי עמודים (Cmd+Click במקביל — ההקלטה תומכת בטאבים מקביליים):</span>' +
-        pageLinksHtml +
-      '</div>';
-
-    linksEl.innerHTML = pagesStrip + allLinks.map(function (item) {
-      const cls = item.highlight
-        ? 'block p-2.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold transition'
-        : 'block p-2.5 rounded-lg bg-[#0a0b0f] hover:bg-[#171a24] border border-[#22252f] text-slate-200 font-medium transition';
-      return '<a href="' + escapeHtml(item.url) + '" target="_blank" rel="noopener noreferrer" class="' + cls + '">' +
-        '<div>' + escapeHtml(item.label) + ' ↗</div>' +
-        '<div class="text-[10px] text-slate-500 truncate mt-0.5 font-mono" dir="ltr">' + escapeHtml(item.url) + '</div>' +
-        '</a>';
-    }).join('');
+    setStatus('רשימת המודעות נוקתה (כולל אצוות התוסף).', 'info');
   }
 
   async function copyAgyCliCommand() {
@@ -450,7 +387,7 @@
       await navigator.clipboard.writeText(cmdText);
       setStatus('פקודת agy CLI הועתקה ללוח. הרץ אותה בטרמינל וטען חזרה את shortlist-enriched.json.', 'success');
     } catch (err) {
-      setStatus('לא ניתן להעתיק אוטומטית — סמן והעתק את הפקודה מהתיבה.', 'warn');
+      setStatus('סמן והעתק את הפקודה מהתיבה.', 'warn');
     }
   }
 
@@ -477,7 +414,7 @@
       .slice(0, 10);
 
     if (targets.length === 0) {
-      setStatus('אין מודעות פעילות עם טקסט תיאור (Pass 2) לניתוח. אסוף תיאורים או טען דוגמת POC.', 'warn');
+      setStatus('אין מודעות פעילות עם טקסט תיאור (Pass 2) לניתוח. פתח את 5–10 המודעות המובילות ביד2 בזמן שהקלטה פעילה.', 'warn');
       return;
     }
 
@@ -516,7 +453,7 @@
   async function enrichAndRankAll() {
     if (!globalRoot.DealRanker || !globalRoot.OverAPI || !globalRoot.MarketEngine) return;
     if (rankerState.listings.length === 0) {
-      setStatus('אין מודעות לדירוג. טען דוגמת POC או ייבא JSON מתוסף הכרום.', 'warn');
+      setStatus('אין עדיין מודעות בטבלה. לחץ "פתח חיפוש ביד2" עם הקלטה פעילה בתוסף.', 'warn');
       return;
     }
 
@@ -527,7 +464,7 @@
     }
 
     const total = rankerState.listings.length;
-    setStatus('מתחיל אימות גיל בניין ופוליגוני GIS עבור ' + total + ' מודעות...', 'info');
+    setStatus('מאמת גיל בניין ופוליגוני GIS עבור ' + total + ' מודעות...', 'info');
 
     const enriched = await globalRoot.DealRanker.enrichListingsWithGovData(rankerState.listings, {
       overApi: globalRoot.OverAPI,
@@ -588,7 +525,7 @@
     a.href = URL.createObjectURL(blob);
     a.download = 'shortlist-for-llm.json';
     a.click();
-    setStatus('יוצאו ' + shortlist.length + ' המודעות המובילות לקובץ shortlist-for-llm.json (מוכן ל-scripts/analyze_ads_agy.py).', 'success');
+    setStatus('יוצאו ' + shortlist.length + ' מובילות לקובץ shortlist-for-llm.json (מוכן ל-scripts/analyze_ads_agy.py).', 'success');
   }
 
   function loadListingIntoSimulator(canonicalId) {
@@ -652,7 +589,7 @@
     });
 
     if (filtered.length === 0) {
-      tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-slate-500">אין מודעות להצגה במסנן זה. לחץ "טען דוגמת POC" או ייבא JSON מתוסף הכרום.</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="8" class="py-8 text-center text-slate-500">אין עדיין מודעות להצגה. לחץ "פתח חיפוש ביד2 ↗" והפעל Play בתוסף הכרום — המודעות יופיעו כאן אוטומטית.</td></tr>';
       return;
     }
 
@@ -773,14 +710,20 @@
     const payload = ev.data;
     const badge = getEl('dr-ext-sync-badge');
     if (badge) {
-      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300';
+      badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300';
       badge.textContent = payload.recording
         ? 'מחובר לתוסף (הקלטה חיה · סנכרון אוטומטי)'
         : 'מחובר לתוסף (סנכרון אוטומטי פעיל)';
     }
 
-    if (Array.isArray(payload.capturedSearches) && payload.capturedSearches.length > 0) {
-      captureTemplateFromPayload({ capturedSearches: payload.capturedSearches });
+    if (Array.isArray(payload.capturedSearches) && payload.capturedSearches[0] && payload.capturedSearches[0].url) {
+      rankerState.templateSearchUrl = payload.capturedSearches[0].url;
+      const ubInp = getEl('dr-ub-template-url');
+      if (ubInp && !ubInp.value.trim()) ubInp.value = rankerState.templateSearchUrl;
+    }
+
+    if (payload.searchMeta && typeof payload.searchMeta === 'object') {
+      rankerState.searchMeta = payload.searchMeta;
     }
 
     if (Array.isArray(payload.listings) && payload.listings.length > 0 && globalRoot.DealRanker) {
@@ -792,15 +735,17 @@
       });
       if (outcome.addedCount > 0 || outcome.updatedCount > 0 || rankerState.listings.length === 0) {
         rankerState.listings = outcome.listings;
-        saveStore();
         rescoreAndRender();
         setStatus(
-          'סונכרנו אוטומטית מהתוסף: ' + rankerState.listings.length + ' מודעות (+' + outcome.addedCount +
-          ' חדשות, ' + outcome.updatedCount + ' עודכנו) — ללא העתקה והדבקה.',
+          'סונכרנו מהתוסף: ' + rankerState.listings.length + ' מודעות (+' + outcome.addedCount +
+          ' חדשות, ' + outcome.updatedCount + ' עודכנו).',
           'success'
         );
       }
     }
+
+    saveStore();
+    renderSearchProgress();
   }
 
   function init() {
@@ -811,11 +756,13 @@
     if (typeof globalRoot.postMessage === 'function') {
       try { globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*'); } catch (e) {}
     }
+
     const keyInp = getEl('dr-gemini-key');
     if (keyInp && globalRoot.LlmAdParser) {
       const savedSessionKey = globalRoot.LlmAdParser.getSessionApiKey();
       if (savedSessionKey) keyInp.value = savedSessionKey;
     }
+
     const fileInp = getEl('dr-file-input');
     if (fileInp) {
       fileInp.addEventListener('change', function (e) {
@@ -824,10 +771,27 @@
         fileInp.value = '';
       });
     }
+
     ['dr-new-ppsqm', 'dr-extra-sqm', 'dr-conservative-zero'].forEach(function (id) {
       const el = getEl(id);
-      if (el) el.addEventListener('change', rescoreAndRender);
+      if (el) el.addEventListener('change', function () {
+        rescoreAndRender();
+        renderSearchProgress();
+      });
     });
+
+    ['dr-ub-template-url', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach(function (id) {
+      const el = getEl(id);
+      if (el) el.addEventListener('input', function () {
+        if (id === 'dr-ub-template-url') {
+          rankerState.templateSearchUrl = el.value.trim();
+          saveStore();
+        }
+        renderSearchProgress();
+      });
+    });
+
+    renderSearchProgress();
     if (rankerState.listings.length > 0) {
       rescoreAndRender();
     } else {
@@ -841,18 +805,14 @@
 
   return {
     rankerState,
-    POC_SAMPLE_RAMAT_GAN,
     setExtraSqm,
     setFilter,
+    toggleUnderwritingDrawer,
+    toggleLlmDrawer,
+    renderSearchProgress,
     fetchNeighborhoodBenchmark,
     importRawListings,
-    importFromTextarea,
-    loadPocSample,
     clearAllListings,
-    toggleImportDrawer,
-    toggleLlmDrawer,
-    toggleUrlBuilderDrawer,
-    rebuildSearchUrls,
     copyAgyCliCommand,
     runBrowserGeminiAnalysis,
     enrichAndRankAll,

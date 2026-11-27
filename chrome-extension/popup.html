@@ -6,7 +6,7 @@
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
-      width: 370px;
+      width: 350px;
       background: #0d0e12;
       color: #e2e8f0;
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
@@ -47,6 +47,19 @@
     }
     .stat-label { font-size: 10px; color: #94a3b8; }
     .stat-val { font-size: 17px; font-weight: 700; color: #f8fafc; margin-top: 2px; }
+    .sync-pill {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      padding: 7px 9px;
+      border-radius: 7px;
+      background: rgba(16, 185, 129, 0.09);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+      font-size: 11px;
+      color: #a7f3d0;
+      margin-bottom: 10px;
+    }
+    .dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; flex-shrink: 0; }
     .btn-stack { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px; }
     button {
       width: 100%;
@@ -62,23 +75,17 @@
     }
     button:hover { background: #202433; border-color: #3b4257; }
     button.record-off {
-      background: rgba(16, 185, 129, 0.15);
-      border-color: rgba(16, 185, 129, 0.45);
+      background: rgba(16, 185, 129, 0.16);
+      border-color: rgba(16, 185, 129, 0.48);
       color: #6ee7b7;
     }
-    button.record-off:hover { background: rgba(16, 185, 129, 0.24); }
+    button.record-off:hover { background: rgba(16, 185, 129, 0.25); }
     button.record-on {
       background: rgba(244, 63, 94, 0.16);
       border-color: rgba(244, 63, 94, 0.5);
       color: #fda4af;
     }
     button.record-on:hover { background: rgba(244, 63, 94, 0.26); }
-    button.primary {
-      background: #4f46e5;
-      border-color: #6366f1;
-      color: #ffffff;
-    }
-    button.primary:hover { background: #4338ca; }
     button.danger {
       background: transparent;
       border-color: #2a2f3d;
@@ -87,7 +94,7 @@
     button.danger:hover { border-color: rgba(244, 63, 94, 0.45); color: #fda4af; }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
     .status {
-      min-height: 34px;
+      min-height: 32px;
       padding: 7px 9px;
       border-radius: 7px;
       background: #13151c;
@@ -98,50 +105,6 @@
     }
     .status.ok { border-color: rgba(16, 185, 129, 0.4); color: #a7f3d0; }
     .status.warn { border-color: rgba(245, 158, 11, 0.4); color: #fde68a; }
-    .status.err { border-color: rgba(244, 63, 94, 0.4); color: #fecdd3; }
-    .section {
-      background: #13151c;
-      border: 1px solid #22252f;
-      border-radius: 8px;
-      padding: 9px 10px;
-      margin-bottom: 10px;
-    }
-    .section-title {
-      font-size: 11px;
-      font-weight: 700;
-      color: #c7d2fe;
-      margin-bottom: 6px;
-      display: flex;
-      justify-content: space-between;
-      align-items: center;
-    }
-    .params-box {
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 10px;
-      color: #94a3b8;
-      background: #0a0b0f;
-      border: 1px solid #1e222e;
-      border-radius: 6px;
-      padding: 6px;
-      margin-bottom: 7px;
-      direction: ltr;
-      text-align: left;
-      word-break: break-all;
-      max-height: 68px;
-      overflow-y: auto;
-    }
-    .slice-list { display: flex; flex-direction: column; gap: 5px; }
-    .slice-link {
-      display: block;
-      padding: 6px 8px;
-      border-radius: 6px;
-      background: #171a24;
-      border: 1px solid #262b38;
-      color: #e2e8f0;
-      font-size: 11px;
-      text-decoration: none;
-    }
-    .slice-link:hover { border-color: #6366f1; color: #ffffff; }
     .footer {
       font-size: 10px;
       color: #64748b;
@@ -166,12 +129,17 @@
       <div id="ext-stat-desc" class="stat-val tnum">0</div>
     </div>
     <div class="stat-card">
-      <div class="stat-label">חיפושים</div>
-      <div id="ext-stat-searches" class="stat-val tnum">0</div>
+      <div class="stat-label">עמודים שהוקלטו</div>
+      <div id="ext-stat-pages" class="stat-val tnum">0</div>
     </div>
   </div>
 
-  <div id="ext-status" class="status">לחץ Play להקלטה אוטומטית פסיבית — כל עמוד שתפתח ביד2 יישמר אוטומטית ללא קליקים נוספים.</div>
+  <div class="sync-pill">
+    <span class="dot"></span>
+    <span>סנכרון אוטומטי חי לטאב 3 בסימולטור — ללא העתקה והדבקה.</span>
+  </div>
+
+  <div id="ext-status" class="status">לחץ Play ועבור בין העמודים ביד2. הנתונים יזרמו אוטומטית לסימולטור.</div>
 
   <div class="btn-stack">
     <button id="btn-toggle-record" class="record-off" type="button">התחל הקלטה אוטומטית (Play)</button>
@@ -179,24 +147,11 @@
       <button id="btn-capture-search" type="button">אסוף עמוד (Pass 1)</button>
       <button id="btn-capture-detail" type="button">שמור תיאור (Pass 2)</button>
     </div>
-    <div class="row-2">
-      <button id="btn-copy-json" class="primary" type="button">העתק JSON לסימולטור</button>
-      <button id="btn-download-json" type="button">הורד קובץ JSON</button>
-    </div>
     <button id="btn-clear-batch" class="danger" type="button">נקה אצווה מקומית</button>
   </div>
 
-  <div id="ext-url-builder" class="section">
-    <div class="section-title">
-      <span>פרמטרי חיפוש וקישורי סינון מהירים</span>
-      <span id="ext-param-style" style="font-size:10px;color:#64748b;font-weight:500;">—</span>
-    </div>
-    <div id="ext-params-box" class="params-box">פתח עמוד חיפוש ביד2 כדי לקלוט את פרמטרי השכונה והעיר (city / neighborhood).</div>
-    <div id="ext-slice-links" class="slice-list"></div>
-  </div>
-
   <div class="footer">
-    פסיבי לחלוטין: מקליט רק עמודים שאתה פותח בעצמך. ללא דפדוף אוטומטי וללא שליחה לשרת חיצוני.
+    פסיבי לחלוטין: מקליט רק עמודים שאתה פותח בעצמך. ודא ש-Allow access to file URLs מופעל פעם אחת ב-chrome://extensions.
   </div>
 
   <script src="parser.js"></script>
