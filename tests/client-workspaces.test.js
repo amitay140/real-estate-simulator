@@ -657,7 +657,72 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(clearedServer).toBe(1);
     expect(drUi.getState().listings).toHaveLength(0);
     expect(postedMsgs.some((m) => m.type === 'RE_SIM_CLEAR_EXTENSION_BATCH')).toBe(true);
+    expect(document.getElementById('dr-verdict-card').classList.contains('hidden')).toBe(true);
 
     drUi.destroy();
+  });
+
+  it('Workspace 3 Phase N4: Renders live #dr-verdict-card with KPIs, Top-3 picks, risks, next step, links, and 1-click ranker-load-sim', () => {
+    const { document, store, app } = createDomTestRig();
+
+    app.dealRankerUI.hydrate({
+      listings: [
+        {
+          canonicalId: 'yad2:top1',
+          sourceId: 'top1',
+          url: 'https://www.yad2.co.il/realestate/item/top1',
+          street: 'המבדיל',
+          houseNumber: '22',
+          city: 'רמת גן',
+          displayAddress: 'המבדיל 22, רמת גן',
+          price: 1800000,
+          rooms: 3,
+          sqm: 68,
+          askingPpsqm: 26470,
+          description: 'דירה שקטה ושמורה ללא דייר מוגן.',
+          gov: {
+            status: 'verified',
+            ageClass: 'verified_old',
+            gisStatus: 'approved',
+            parcelKey: '6204/410',
+            govMapUrl: 'https://www.govmap.gov.il/?q=6204/410',
+            gisComplex: { name: 'המבדיל', planName: '506-222', mavatUrl: 'https://mavat.example/506-222' }
+          },
+          llm: { pb_stage_claimed: 'none', claimed_extra_sqm: null, claimed_developer: null, condition: 'livable', red_flags: [], summary_he: 'דירה שקטה.' }
+        },
+        {
+          canonicalId: 'yad2:trap1',
+          sourceId: 'trap1',
+          street: 'ביאליק',
+          houseNumber: '5',
+          city: 'רמת גן',
+          displayAddress: 'ביאליק 5, רמת גן',
+          price: 1500000,
+          rooms: 3,
+          sqm: 65,
+          askingPpsqm: 23076,
+          description: 'דייר מוגן לכל החיים',
+          gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved' }
+        }
+      ]
+    });
+
+    const card = document.getElementById('dr-verdict-card');
+    expect(card.classList.contains('hidden')).toBe(false);
+    expect(card.innerHTML).toContain('Top-3 Executive Verdict');
+    expect(card.innerHTML).toContain('המבדיל 22, רמת גן');
+    expect(card.innerHTML).toContain('אלפא שקטה GIS');
+    expect(card.innerHTML).toContain('506-222');
+    expect(card.innerHTML).toContain('https://www.govmap.gov.il/?q=6204/410');
+    expect(card.innerHTML).toContain('https://mavat.example/506-222');
+    expect(card.innerHTML).not.toContain('ביאליק 5, רמת גן'); // Demoted severe red flag excluded from Top-3!
+
+    const loadBtn = /** @type {HTMLElement|null} */ (card.querySelector('[data-action="ranker-load-sim"][data-canonical-id="yad2:top1"]'));
+    expect(loadBtn).not.toBeNull();
+    loadBtn?.click();
+    expect(store.getState().propertyPrice).toBe(1800000);
+    expect(store.getState().activeWorkspace).toBe('simulator');
+
+    app.destroy();
   });
 });

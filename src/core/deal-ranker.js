@@ -8,7 +8,7 @@
  */
 import defaultLogger from './app-logger.js';
 import { calcIsraeliPurchaseTax } from './sim-engine.js';
-import { computeDescriptionHash } from './llm-ad-parser.js';
+import { computeDescriptionHash, evaluateCredibility, stripNegatedRiskPhrases } from './llm-ad-parser.js';
 
 export const DEFAULT_WAIT_HORIZONS = {
   approved: 6,
@@ -1008,6 +1008,66 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
   return results;
 }
 
+const SEVERE_RED_FLAG_TERMS = [
+  'דייר מוגן',
+  'דמי מפתח',
+  'זכות מגורים',
+  'ללא שכירות',
+  'לכל החיים',
+  'בעלות חלקית',
+  'חלק מדירה',
+  'שותפות במושע'
+];
+
+const PB_MENTION_RE = /(?:פינוי[\s-]*בינוי|התחדשות\s*עירונית|תמ["״']א|פ["״']ב|תב["״']ע|מתחם\s*מאושר)/;
+
+export function detectSevereRedFlags(item) {
+  if (!item || typeof item !== 'object') {
+    return { hasSevereRedFlag: false, matchedFlags: [] };
+  }
+  const sources = [];
+  if (item.llm && Array.isArray(item.llm.red_flags)) {
+    for (let i = 0; i < item.llm.red_flags.length; i++) {
+      sources.push(stripNegatedRiskPhrases(item.llm.red_flags[i]));
+    }
+  }
+  if (item.description) {
+    sources.push(stripNegatedRiskPhrases(item.description));
+  }
+
+  const matched = new Set();
+  for (let i = 0; i < sources.length; i++) {
+    const txt = sources[i];
+    if (!txt) continue;
+    for (let j = 0; j < SEVERE_RED_FLAG_TERMS.length; j++) {
+      if (txt.includes(SEVERE_RED_FLAG_TERMS[j])) {
+        matched.add(SEVERE_RED_FLAG_TERMS[j]);
+      }
+    }
+  }
+  const matchedFlags = Array.from(matched);
+  return {
+    hasSevereRedFlag: matchedFlags.length > 0,
+    matchedFlags
+  };
+}
+
+export function isSilentGisAlphaListing(item) {
+  if (!item || item.disqualified || item.isSuspiciousPrice || item.isLikelyDuplicate) return false;
+  const severe = item.hasSevereRedFlag !== undefined
+    ? Boolean(item.hasSevereRedFlag)
+    : detectSevereRedFlags(item).hasSevereRedFlag;
+  if (severe) return false;
+  const gisStatus = item.gov?.gisStatus;
+  if (gisStatus !== 'approved' && gisStatus !== 'declared_in_progress') return false;
+  if (item.llm) {
+    return item.llm.pb_stage_claimed === 'none';
+  }
+  const desc = trimStr(item.description);
+  if (!desc) return false;
+  return !PB_MENTION_RE.test(desc);
+}
+
 export function scoreAndRankListings(enrichedListings, config = {}) {
   const cfg = {
     runSimulation: null,
@@ -1137,11 +1197,29 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
       ? ((expectedNewValue - item.price) / item.price) * 100
       : 0;
 
-    let credibilityWarning = null;
-    if (item.llm && item.llm.pb_stage_claimed === 'approved' && gov.gisStatus === 'outside') {
-      credibilityWarning = 'סתירה: המודעה טוענת לפ"ב מאושר אך החלקה מחוץ לפוליגון GIS מוכרז';
+    const credibility = evaluateCredibility({ ...item, gov });
+    const credibilityStatus = credibility.status;
+    const credibilityWarning = credibility.warning || null;
+    if (credibilityWarning) {
       reasons.push(credibilityWarning);
     }
+
+    const severeEval = detectSevereRedFlags(item);
+    const hasSevereRedFlag = severeEval.hasSevereRedFlag;
+    if (hasSevereRedFlag) {
+      dataQualityWarnings.push(
+        'דגל סיכון חמור (' + severeEval.matchedFlags.join(', ') + ') — חשש לדייר מוגן / בעלות חלקית'
+      );
+    }
+
+    const isSilentGisAlpha = isSilentGisAlphaListing({
+      ...item,
+      gov,
+      disqualified,
+      isSuspiciousPrice,
+      isLikelyDuplicate,
+      hasSevereRedFlag
+    });
 
     if (item.hasPriceDrop) {
       reasons.push('ירידת מחיר: ' + Math.round(item.priceDeltaIls).toLocaleString('he-IL') + ' ₪');
@@ -1233,7 +1311,7 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     const isVerified = gov.status === 'verified';
     let rankTier = 0;
     if (disqualified) rankTier = 3;
-    else if (isSuspiciousPrice || isLikelyDuplicate) rankTier = 2;
+    else if (isSuspiciousPrice || isLikelyDuplicate || hasSevereRedFlag) rankTier = 2;
     else if (!isVerified) rankTier = 1;
 
     let dealGrade = 'D';
@@ -1253,6 +1331,9 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
         dealGrade = 'D';
       }
     }
+    if (hasSevereRedFlag && (dealGrade === 'A' || dealGrade === 'B')) {
+      dealGrade = 'C';
+    }
 
     return {
       ...item,
@@ -1262,7 +1343,11 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
       isSuspiciousPrice,
       isSqmInflated,
       isLikelyDuplicate,
+      hasSevereRedFlag,
+      severeRedFlags: severeEval.matchedFlags,
+      isSilentGisAlpha,
       dataQualityWarnings,
+      credibilityStatus,
       credibilityWarning,
       reasons,
       score: {
@@ -1288,6 +1373,117 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
   return scored;
 }
 
+function deriveNextStepHe(item) {
+  const g = item.gov || {};
+  if (g.status !== 'verified') {
+    return 'אמת כתובת מלאה ומספר בית (Pass 2) להוצאת גוש/חלקה ובדיקת GIS';
+  }
+  if (item.credibilityStatus === 'mismatch' || item.credibilityWarning) {
+    return 'אמת סטטוס תב"ע במבא"ת — קיימת סתירה בין טענת המודעה למצב ה-GIS';
+  }
+  if (g.gisStatus === 'approved') {
+    const planTag = g.gisComplex?.planName ? ' (' + g.gisComplex.planName + ')' : '';
+    return 'הפק נסח טאבו היסטורי ובדוק היתרים במבא"ת' + planTag;
+  }
+  if (g.gisStatus === 'declared_in_progress') {
+    return 'בדוק שלב סטטוטורי במבא"ת, יחס חתימות וזהות יזם מול מנהלת ההתחדשות';
+  }
+  if (!item.description || trimStr(item.description).length < 10) {
+    return 'פתח את המודעה ביד2 (Pass 2) לקריאת התיאור המלא ואיתור דגלים אדומים';
+  }
+  return 'הפק נסח טאבו, בדוק צו בית משותף והתייעץ לגבי פוטנציאל התחדשות בבניין';
+}
+
+function collectPickRisks(item) {
+  const risks = [];
+  const g = item.gov || {};
+  if (item.credibilityWarning) risks.push(item.credibilityWarning);
+  if (Array.isArray(item.dataQualityWarnings)) {
+    for (let i = 0; i < item.dataQualityWarnings.length; i++) {
+      risks.push(item.dataQualityWarnings[i]);
+    }
+  }
+  if (item.llm && Array.isArray(item.llm.red_flags)) {
+    for (let i = 0; i < item.llm.red_flags.length; i++) {
+      risks.push('LLM: ' + item.llm.red_flags[i]);
+    }
+  }
+  if (g.status !== 'verified') {
+    risks.push('כתובת טרם אומתה במרשם רשות המסים');
+  } else if (g.gisStatus === 'outside') {
+    risks.push('הבניין מחוץ לפוליגון פ"ב מוכרז ב-GIS');
+  } else if (g.gisStatus === 'gis_error') {
+    risks.push('שגיאת שליפת GIS — נדרש אימות חוזר');
+  }
+  if (g.ageClass === 'mid_age') {
+    risks.push('בניין ביניים (1981–2014) — סיכוי נמוך לפ"ב');
+  }
+  return Array.from(new Set(risks));
+}
+
+export function buildExecutiveVerdict(scoredListings, options = {}) {
+  const list = Array.isArray(scoredListings) ? scoredListings : [];
+  const maxPicks = Math.max(1, Number(options.maxPicks) || 3);
+
+  let verified = 0;
+  let silentAlphaCount = 0;
+  let contradictionsCount = 0;
+  let severeFlagsCount = 0;
+  let duplicatesCount = 0;
+
+  const normalized = list.map((item) => {
+    const silentAlpha = item.isSilentGisAlpha !== undefined
+      ? Boolean(item.isSilentGisAlpha)
+      : isSilentGisAlphaListing(item);
+    const cred = item.credibilityStatus === 'mismatch'
+      || Boolean(item.credibilityWarning)
+      || evaluateCredibility(item).status === 'mismatch';
+    const severe = item.hasSevereRedFlag !== undefined
+      ? Boolean(item.hasSevereRedFlag)
+      : detectSevereRedFlags(item).hasSevereRedFlag;
+
+    if (item.gov?.status === 'verified') verified++;
+    if (silentAlpha) silentAlphaCount++;
+    if (cred) contradictionsCount++;
+    if (severe) severeFlagsCount++;
+    if (item.isLikelyDuplicate) duplicatesCount++;
+
+    return {
+      item,
+      silentAlpha,
+      cred,
+      severe
+    };
+  });
+
+  const eligiblePicks = normalized
+    .filter(({ item, severe }) => {
+      if (!item || item.disqualified) return false;
+      if (item.isSuspiciousPrice || item.isLikelyDuplicate || severe) return false;
+      const tier = item.score?.rankTier ?? 0;
+      return tier <= 1;
+    })
+    .slice(0, maxPicks)
+    .map(({ item, silentAlpha }) => ({
+      ...item,
+      isSilentGisAlpha: silentAlpha,
+      risks: collectPickRisks(item),
+      nextStepHe: deriveNextStepHe(item)
+    }));
+
+  return {
+    topPicks: eligiblePicks,
+    counts: {
+      total: list.length,
+      verified,
+      silentAlphaCount,
+      contradictionsCount,
+      severeFlagsCount,
+      duplicatesCount
+    }
+  };
+}
+
 const DealRanker = {
   DEFAULT_WAIT_HORIZONS,
   PARCEL_CACHE_STORAGE_KEY,
@@ -1307,7 +1503,10 @@ const DealRanker = {
   prefetchNeighborhoodBenchmarks,
   computeParcelSameRoomMedianSqm,
   enrichListingsWithGovData,
-  scoreAndRankListings
+  detectSevereRedFlags,
+  isSilentGisAlphaListing,
+  scoreAndRankListings,
+  buildExecutiveVerdict
 };
 
 export default DealRanker;

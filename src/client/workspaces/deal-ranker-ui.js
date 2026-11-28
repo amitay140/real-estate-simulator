@@ -1128,8 +1128,103 @@ export function createDealRankerUI(deps = {}) {
     showToast(`נטענה עסקה לסימולטור: ${item.displayAddress || fmtILS(item.price)}`);
   }
 
+  function renderExecutiveVerdict(scored) {
+    const card = getEl('dr-verdict-card');
+    if (!card) return;
+    if (!Array.isArray(scored) || scored.length === 0 || !dealRanker || typeof dealRanker.buildExecutiveVerdict !== 'function') {
+      card.classList.add('hidden');
+      card.innerHTML = '';
+      return;
+    }
+
+    const verdict = dealRanker.buildExecutiveVerdict(scored, { maxPicks: 3 });
+    const c = verdict.counts || {};
+    card.classList.remove('hidden');
+
+    const kpiBadges = `
+      <div class="flex flex-wrap items-center gap-1.5 tnum">
+        <span class="px-2 py-0.5 rounded bg-[#0a0b0f] border border-[#22252f] text-slate-300">סה"כ <strong class="text-white">${c.total ?? 0}</strong></span>
+        <span class="px-2 py-0.5 rounded bg-[#0a0b0f] border border-[#22252f] text-slate-300">מאומתות <strong class="text-white">${c.verified ?? 0}</strong></span>
+        <span class="px-2 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/35 text-emerald-300">אלפא שקטה GIS <strong>${c.silentAlphaCount ?? 0}</strong></span>
+        <span class="px-2 py-0.5 rounded ${c.contradictionsCount > 0 ? 'bg-rose-500/15 border-rose-500/40 text-rose-300' : 'bg-[#0a0b0f] border-[#22252f] text-slate-400'} border">סתירות GIS <strong>${c.contradictionsCount ?? 0}</strong></span>
+        <span class="px-2 py-0.5 rounded ${c.severeFlagsCount > 0 ? 'bg-amber-500/15 border-amber-500/40 text-amber-300' : 'bg-[#0a0b0f] border-[#22252f] text-slate-400'} border">דגלים חמורים <strong>${c.severeFlagsCount ?? 0}</strong></span>
+        <span class="px-2 py-0.5 rounded bg-[#0a0b0f] border border-[#22252f] text-slate-400">כפילויות <strong class="text-slate-200">${c.duplicatesCount ?? 0}</strong></span>
+      </div>
+    `;
+
+    const picksHtml = verdict.topPicks.length === 0
+      ? '<div class="rounded-lg bg-[#0a0b0f] border border-[#22252f] p-3 text-slate-400">אין עדיין מועמדות נקיות מדרג 0–1 (לאחר סינון פסולות, מחיר חריג, כפילויות ודגלים אדומים חמורים).</div>'
+      : `<div class="grid grid-cols-1 md:grid-cols-3 gap-3">
+          ${verdict.topPicks.map((pick, idx) => {
+            const s = pick.score || {};
+            const g = pick.gov || {};
+            const irrTxt = s.pbIrrPct !== null && s.pbIrrPct !== undefined
+              ? `${s.pbIrrPct.toFixed(1)}% <span class="text-slate-400 font-normal">(מול ${s.stockIrrPct.toFixed(1)}%)</span>`
+              : '—';
+            const risksHtml = Array.isArray(pick.risks) && pick.risks.length > 0
+              ? `<ul class="list-disc list-inside text-[11px] text-amber-200/90 space-y-0.5">${pick.risks.slice(0, 3).map((r) => `<li>${escHtml(r)}</li>`).join('')}</ul>`
+              : '<div class="text-[11px] text-emerald-300">ללא דגלי סיכון מיוחדים</div>';
+            const links = [
+              pick.url ? `<a href="${escHtml(pick.url)}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:text-white underline">יד2 ↗</a>` : '',
+              g.govMapUrl ? `<a href="${escHtml(g.govMapUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline">GovMap ↗</a>` : '',
+              g.gisComplex?.mavatUrl ? `<a href="${escHtml(g.gisComplex.mavatUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">מבא"ת ↗</a>` : ''
+            ].filter(Boolean).join(' · ');
+
+            return `
+              <div class="bg-[#0a0b0f] border border-[#262a36] rounded-lg p-3 flex flex-col justify-between gap-2.5">
+                <div class="space-y-1.5">
+                  <div class="flex items-start justify-between gap-2">
+                    <div>
+                      <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="px-1.5 py-0.5 rounded bg-indigo-500/20 border border-indigo-500/40 text-indigo-200 font-bold text-[10px] tnum">#${idx + 1} · ציון ${escHtml(s.dealGrade || '—')}</span>
+                        ${pick.isSilentGisAlpha ? '<span class="px-1.5 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold text-[10px]">אלפא שקטה GIS</span>' : ''}
+                      </div>
+                      <div class="font-bold text-white mt-1">${escHtml(pick.displayAddress || pick.street || pick.canonicalId)}</div>
+                    </div>
+                    <div class="text-left tnum">
+                      <div class="font-bold text-white">${fmtILS(pick.price)}</div>
+                      <div class="text-[10px] text-slate-400">${pick.sqm || '—'} מ"ר · ${pick.rooms || '—'} חד׳</div>
+                    </div>
+                  </div>
+                  <div class="flex flex-wrap items-center justify-between gap-2 px-2 py-1 rounded bg-[#13151c] border border-[#22252f] tnum">
+                    <span class="font-semibold ${s.irrSpreadPct >= 0 ? 'text-emerald-400' : 'text-amber-300'}">IRR: ${irrTxt}</span>
+                    <span class="text-[10px] text-slate-400">${s.inferredPbYear ? `אופק ${s.inferredPbYear} ש׳` : 'ללא פ"ב'} · ${s.impliedPbUpliftPct !== undefined ? fmtPct(s.impliedPbUpliftPct) : '—'}</span>
+                  </div>
+                  <div>
+                    <div class="text-[10px] text-slate-500 mb-0.5">סיכונים לבדיקה:</div>
+                    ${risksHtml}
+                  </div>
+                  <div class="text-[11px] text-indigo-200 bg-indigo-500/10 border border-indigo-500/25 rounded px-2 py-1">
+                    <span class="text-slate-400">צעד הבא:</span> ${escHtml(pick.nextStepHe || '')}
+                  </div>
+                </div>
+                <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#1d202a]">
+                  <div class="text-[10px] space-x-1 space-x-reverse">${links || '<span class="text-slate-500">—</span>'}</div>
+                  <button type="button" data-action="ranker-load-sim" data-canonical-id="${escHtml(pick.canonicalId)}"
+                    class="px-2.5 py-1 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold text-[11px] transition whitespace-nowrap">
+                    טען לסימולטור
+                  </button>
+                </div>
+              </div>
+            `;
+          }).join('')}
+        </div>`;
+
+    card.innerHTML = `
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2">
+        <div>
+          <span class="font-bold text-white text-sm">פסק דין מנהלים — Top-3 Executive Verdict</span>
+          <span class="text-slate-400 mr-2 text-[11px]">מועמדות מובילות ב-0% עליית ערך לאחר הצלבת GIS, ניקוי כפילויות ודגלי סיכון</span>
+        </div>
+        ${kpiBadges}
+      </div>
+      ${picksHtml}
+    `;
+  }
+
   function renderTable() {
     const scored = rankerState.scored;
+    renderExecutiveVerdict(scored);
     const setText = (id, txt) => {
       const el = getEl(id);
       if (el) el.textContent = txt;
@@ -1292,9 +1387,10 @@ export function createDealRankerUI(deps = {}) {
            <div class="text-[10px] text-slate-500">אופק ${s.evalYear || '—'} ש׳ · ללא פ"ב: ${s.noPbIrrPct !== null && s.noPbIrrPct !== undefined ? s.noPbIrrPct.toFixed(1) + '%' : '—'}</div>`;
 
       return `
-        <tr class="hover:bg-white/[0.02] transition tnum ${item.disqualified ? 'opacity-55' : ((item.isSuspiciousPrice || item.isLikelyDuplicate) ? 'opacity-75' : '')}">
+        <tr class="hover:bg-white/[0.02] transition tnum ${item.disqualified ? 'opacity-55' : ((item.isSuspiciousPrice || item.isLikelyDuplicate || item.hasSevereRedFlag) ? 'opacity-75' : '')}">
           <td class="py-2.5 px-2.5">
             <span class="inline-flex items-center justify-center px-2 py-0.5 rounded border text-[11px] font-bold ${gradeCls}">${escHtml(gradeLabel)}</span>
+            ${item.isSilentGisAlpha ? '<div class="mt-1 text-[10px] text-emerald-300 font-semibold">אלפא שקטה</div>' : ''}
           </td>
           <td class="py-2.5 px-2.5">
             <div class="font-semibold text-white">

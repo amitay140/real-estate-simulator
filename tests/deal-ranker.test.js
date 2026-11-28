@@ -377,4 +377,120 @@ describe('DealRanker — Address Parsing, Snapshots, Gov Enrichment, Cache Adapt
     expect(parcelLookups).toBe(2);
     expect(res2[0].gov.gisStatus).toBe('approved');
   });
+
+  it('Phase N4: Unified GIS contradictions, negation-safe severe red-flag demotion & buildExecutiveVerdict', () => {
+    const listings = DealRanker.mergeListingSnapshots([], [
+      {
+        id: 'silent_alpha',
+        address: 'המבדיל 22, רמת גן',
+        price: 1750000,
+        sqm: 68,
+        rooms: 3,
+        description: 'דירת ירושה שמורה, ללא דייר מוגן, ללא דמי מפתח, אין דייר מוגן, לא דייר מוגן, נקייה מדייר מוגן, אין דמי מפתח.',
+        gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved', parcelKey: '6204/410', govMapUrl: 'https://www.govmap.gov.il/?q=6204/410', gisComplex: { name: 'המבדיל', planName: '506-111' } },
+        llm: { pb_stage_claimed: 'none', claimed_extra_sqm: null, claimed_developer: null, condition: 'livable', red_flags: [], summary_he: 'דירה שקטה.' }
+      },
+      {
+        id: 'severe_trap_raw',
+        address: 'ביאליק 10, רמת גן',
+        price: 1650000,
+        sqm: 70,
+        rooms: 3,
+        description: 'הזדמנות! דירה עם דייר מוגן בדמי מפתח וזכות מגורים לכל החיים במתחם מאושר.',
+        gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved', parcelKey: '6128/10' }
+      },
+      {
+        id: 'severe_trap_llm',
+        address: 'הרצל 20, רמת גן',
+        price: 1700000,
+        sqm: 70,
+        rooms: 3,
+        description: 'ללא דייר מוגן, נמכרת בשותפות במושע וחלק מדירה.',
+        gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved', parcelKey: '6128/20' },
+        llm: { pb_stage_claimed: 'approved', claimed_extra_sqm: 15, claimed_developer: null, condition: 'livable', red_flags: ['בעלות חלקית'], summary_he: 'חלק מדירה.' }
+      },
+      {
+        id: 'contradiction_permit',
+        address: 'הרואה 30, רמת גן',
+        price: 2050000,
+        sqm: 68,
+        rooms: 3,
+        description: 'היתר בקרוב ממש! פינוי בינוי.',
+        gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'outside', parcelKey: '6129/30' },
+        llm: { pb_stage_claimed: 'permit_soon', claimed_extra_sqm: 12, claimed_developer: null, condition: 'livable', red_flags: [], summary_he: 'טוען להיתר.' }
+      },
+      {
+        id: 'contradiction_deposited',
+        address: 'עוזיאל 40, רמת גן',
+        price: 2100000,
+        sqm: 68,
+        rooms: 3,
+        description: 'תב"ע הופקדה.',
+        gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'outside', parcelKey: '6130/40' },
+        llm: { pb_stage_claimed: 'deposited', claimed_extra_sqm: null, claimed_developer: null, condition: 'unknown', red_flags: [], summary_he: 'טוען להפקדה.' }
+      },
+      {
+        id: 'renewed_claiming_pb',
+        address: 'סמדר 3, רמת גן',
+        price: 2900000,
+        sqm: 85,
+        rooms: 4,
+        description: 'בניין בפינוי בינוי מתקדם.',
+        gov: { status: 'verified', ageClass: 'already_new_or_renewed', isMixedEra: true, gisStatus: 'outside', parcelKey: '6203/138' },
+        llm: { pb_stage_claimed: 'early_talk', claimed_extra_sqm: null, claimed_developer: null, condition: 'renovated', red_flags: [], summary_he: 'טוען לפ"ב.' }
+      }
+    ]).listings;
+
+    const scored = DealRanker.scoreAndRankListings(listings, {
+      runSimulation: SimEngine.runSimulation,
+      calcIsraeliPurchaseTax: SimEngine.calcIsraeliPurchaseTax,
+      neighborhoodNewPpsqm: 42000,
+      extraInteriorSqm: 12
+    });
+
+    const alpha = scored.find((l) => l.sourceId === 'silent_alpha');
+    expect(alpha.hasSevereRedFlag).toBe(false);
+    expect(alpha.isSilentGisAlpha).toBe(true);
+    expect(alpha.score.rankTier).toBe(0);
+    expect(['A', 'B']).toContain(alpha.score.dealGrade);
+
+    const trapRaw = scored.find((l) => l.sourceId === 'severe_trap_raw');
+    expect(trapRaw.hasSevereRedFlag).toBe(true);
+    expect(trapRaw.score.rankTier).toBe(2);
+    expect(trapRaw.score.dealGrade).toBe('C');
+    expect(trapRaw.dataQualityWarnings.some((w) => w.includes('דגל סיכון חמור'))).toBe(true);
+
+    const trapLlm = scored.find((l) => l.sourceId === 'severe_trap_llm');
+    expect(trapLlm.hasSevereRedFlag).toBe(true);
+    expect(trapLlm.score.rankTier).toBe(2);
+    expect(trapLlm.score.dealGrade).toBe('C');
+    expect(trapLlm.severeRedFlags).toContain('בעלות חלקית');
+    expect(trapLlm.severeRedFlags).toContain('שותפות במושע');
+
+    const cPermit = scored.find((l) => l.sourceId === 'contradiction_permit');
+    expect(cPermit.credibilityStatus).toBe('mismatch');
+    expect(cPermit.credibilityWarning).toContain('סתירה');
+
+    const cDep = scored.find((l) => l.sourceId === 'contradiction_deposited');
+    expect(cDep.credibilityStatus).toBe('mismatch');
+    expect(cDep.credibilityWarning).toContain('סתירה');
+
+    const cRenewed = scored.find((l) => l.sourceId === 'renewed_claiming_pb');
+    expect(cRenewed.disqualified).toBe(true);
+    expect(cRenewed.credibilityStatus).toBe('mismatch');
+    expect(cRenewed.credibilityWarning).toContain('סתירה');
+
+    const verdict = DealRanker.buildExecutiveVerdict(scored);
+    expect(verdict.counts).toEqual({
+      total: 6,
+      verified: 6,
+      silentAlphaCount: 1,
+      contradictionsCount: 3,
+      severeFlagsCount: 2,
+      duplicatesCount: 0
+    });
+    expect(verdict.topPicks[0].sourceId).toBe('silent_alpha');
+    expect(verdict.topPicks.some((p) => p.hasSevereRedFlag)).toBe(false);
+    expect(verdict.topPicks[0].nextStepHe).toContain('506-111');
+  });
 });

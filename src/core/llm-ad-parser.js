@@ -261,9 +261,16 @@ export function extractSingleResultFromCliOutput(stdoutText, fallbackCanonicalId
   };
 }
 
+export const NEGATED_RISK_PHRASES_RE = /(?:ללא|בלי|אין|לא|נקיי?ה\s*מ)\s*(?:דייר(?:ים)?\s*מוג(?:ן|נים)|דמי\s*מפתח|זכות\s*מגורים(?:\s*ללא\s*שכירות)?|בעלות\s*חלקית|חלק\s*מדירה|שותפות\s*במושע)/g;
+
+export function stripNegatedRiskPhrases(text) {
+  return trimStr(text).replace(NEGATED_RISK_PHRASES_RE, ' ');
+}
+
 export function dryRunExtract(listings) {
   return (Array.isArray(listings) ? listings : []).map((item) => {
     const desc = String((item && item.description) || '');
+    const positiveDesc = stripNegatedRiskPhrases(desc);
     let stage = 'none';
     if (desc.includes('היתר')) stage = 'permit_soon';
     else if (desc.includes('מאושר') || desc.includes('תב"ע מאושרת')) stage = 'approved';
@@ -281,10 +288,10 @@ export function dryRunExtract(listings) {
     const extraSqm = extraM ? Number(extraM[1]) : null;
 
     const flags = [];
-    if (['דייר מוגן', 'דמי מפתח', 'ללא שכירות', 'לכל החיים', 'קשיש', 'מבוגר'].some((k) => desc.includes(k))) {
+    if (['דייר מוגן', 'דמי מפתח', 'זכות מגורים', 'ללא שכירות', 'לכל החיים', 'קשיש', 'מבוגר'].some((k) => positiveDesc.includes(k))) {
       flags.push('דייר מוגן / זכות מגורים ללא שכירות');
     }
-    if (['בעלות חלקית', 'חלק מדירה', 'שותפות'].some((k) => desc.includes(k))) {
+    if (['בעלות חלקית', 'חלק מדירה', 'שותפות במושע', 'שותפות'].some((k) => positiveDesc.includes(k))) {
       flags.push('בעלות חלקית');
     }
     if (desc.includes('כונס')) flags.push('כונס נכסים');
@@ -417,6 +424,7 @@ const LlmAdParser = {
   STAGE_LABELS_HE,
   CONDITION_LABELS_HE,
   computeDescriptionHash,
+  stripNegatedRiskPhrases,
   normalizeLlmResult,
   evaluateCredibility,
   buildSingleAdPrompt,
