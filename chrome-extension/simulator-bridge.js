@@ -35,8 +35,31 @@
   let msgSeq = 0;
   let bridgeLogSeq = 0;
   let handshakeAcked = false;
+  let contextInvalidated = false;
   const initRetryTimers = [];
   const bridgeLogs = [];
+
+  function isContextAlive() {
+    if (contextInvalidated) return false;
+    try {
+      return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function handleContextInvalidated() {
+    if (contextInvalidated) return;
+    contextInvalidated = true;
+    clearInitRetryTimers();
+    if (pushTimer) {
+      clearTimeout(pushTimer);
+      pushTimer = null;
+    }
+    window.removeEventListener('focus', onWindowFocus);
+    document.removeEventListener('visibilitychange', onVisibilityChange);
+    window.removeEventListener('message', onWindowMessage);
+  }
 
   function recordBridgeLog(level, eventName, meta) {
     bridgeLogs.push({
@@ -79,74 +102,125 @@
   }
 
   function pushBatchToSimulator(reason) {
-    chrome.storage.local.get(null, function (data) {
-      if (chrome.runtime && chrome.runtime.lastError) {
-        recordBridgeLog('error', 'bridge_storage_read_error', { reason: reason, error: chrome.runtime.lastError.message });
-      }
-      const all = data || {};
-      const listings = collectListings(all);
-      const capturedSearches = Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [];
-      const searchMeta = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {};
-      const recording = Boolean(all[STORAGE_RECORD_KEY]);
-      const storedExtLogs = Array.isArray(all[STORAGE_EXT_LOGS_KEY]) ? all[STORAGE_EXT_LOGS_KEY] : [];
-      const combinedLogs = storedExtLogs.concat(bridgeLogs);
-      const msgId = 'sync_' + Date.now().toString(36) + '_' + (++msgSeq);
+    if (!isContextAlive()) {
+      handleContextInvalidated();
+      return;
+    }
+    try {
+      chrome.storage.local.get(null, function (data) {
+        if (!isContextAlive()) {
+          handleContextInvalidated();
+          return;
+        }
+        if (chrome.runtime && chrome.runtime.lastError) {
+          recordBridgeLog('error', 'bridge_storage_read_error', { reason: reason, error: chrome.runtime.lastError.message });
+        }
+        const all = data || {};
+        const listings = collectListings(all);
+        const capturedSearches = Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [];
+        const searchMeta = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {};
+        const recording = Boolean(all[STORAGE_RECORD_KEY]);
+        const storedExtLogs = Array.isArray(all[STORAGE_EXT_LOGS_KEY]) ? all[STORAGE_EXT_LOGS_KEY] : [];
+        const combinedLogs = storedExtLogs.concat(bridgeLogs);
+        const msgId = 'sync_' + Date.now().toString(36) + '_' + (++msgSeq);
 
-      window.postMessage({
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: PROTOCOL_VERSION,
-        extVersion: EXT_VERSION,
-        msgId: msgId,
-        ts: new Date().toISOString(),
-        reason: reason || 'sync',
-        recording: recording,
-        capturedSearches: capturedSearches,
-        searchMeta: searchMeta,
-        listings: listings,
-        extLogs: combinedLogs
-      }, '*');
-    });
+        window.postMessage({
+          type: 'RE_SIM_EXTENSION_SYNC',
+          protocolVersion: PROTOCOL_VERSION,
+          extVersion: EXT_VERSION,
+          msgId: msgId,
+          ts: new Date().toISOString(),
+          reason: reason || 'sync',
+          recording: recording,
+          capturedSearches: capturedSearches,
+          searchMeta: searchMeta,
+          listings: listings,
+          extLogs: combinedLogs
+        }, '*');
+      });
+    } catch (_err) {
+      handleContextInvalidated();
+    }
   }
 
   function clearExtensionBatch(requestId) {
-    chrome.storage.local.get(null, function (data) {
-      if (chrome.runtime && chrome.runtime.lastError) {
-        recordBridgeLog('error', 'bridge_clear_read_error', { error: chrome.runtime.lastError.message });
-        return;
-      }
-      const all = data || {};
-      const keysToRemove = Object.keys(all).filter(function (k) {
-        return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
-      });
-      const finish = function (removedCount) {
-        recordBridgeLog('info', 'bridge_batch_cleared', { removedCount: removedCount });
-        window.postMessage({
-          type: 'RE_SIM_CLEAR_ACK',
-          protocolVersion: PROTOCOL_VERSION,
-          requestId: requestId || null,
-          removedCount: removedCount,
-          ts: new Date().toISOString()
-        }, '*');
-        pushBatchToSimulator('cleared');
-      };
-      if (keysToRemove.length === 0) {
-        finish(0);
-        return;
-      }
-      chrome.storage.local.remove(keysToRemove, function () {
-        if (chrome.runtime && chrome.runtime.lastError) {
-          recordBridgeLog('error', 'bridge_clear_remove_error', { error: chrome.runtime.lastError.message });
+    if (!isContextAlive()) {
+      handleContextInvalidated();
+      return;
+    }
+    try {
+      chrome.storage.local.get(null, function (data) {
+        if (!isContextAlive()) {
+          handleContextInvalidated();
+          return;
         }
-        finish(keysToRemove.length);
+        if (chrome.runtime && chrome.runtime.lastError) {
+          recordBridgeLog('error', 'bridge_clear_read_error', { error: chrome.runtime.lastError.message });
+          return;
+        }
+        const all = data || {};
+        const keysToRemove = Object.keys(all).filter(function (k) {
+          return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
+        });
+        const finish = function (removedCount) {
+          recordBridgeLog('info', 'bridge_batch_cleared', { removedCount: removedCount });
+          window.postMessage({
+            type: 'RE_SIM_CLEAR_ACK',
+            protocolVersion: PROTOCOL_VERSION,
+            requestId: requestId || null,
+            removedCount: removedCount,
+            ts: new Date().toISOString()
+          }, '*');
+          pushBatchToSimulator('cleared');
+        };
+        if (keysToRemove.length === 0) {
+          finish(0);
+          return;
+        }
+        chrome.storage.local.remove(keysToRemove, function () {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            recordBridgeLog('error', 'bridge_clear_remove_error', { error: chrome.runtime.lastError.message });
+          }
+          finish(keysToRemove.length);
+        });
       });
-    });
+    } catch (_err) {
+      handleContextInvalidated();
+    }
   }
 
   function schedulePush(reason) {
+    if (!isContextAlive()) {
+      handleContextInvalidated();
+      return;
+    }
     if (pushTimer) clearTimeout(pushTimer);
     pushTimer = setTimeout(function () {
       pushBatchToSimulator(reason);
     }, 200);
+  }
+
+  function onWindowFocus() {
+    pushBatchToSimulator('focus');
+  }
+
+  function onVisibilityChange() {
+    if (document.visibilityState === 'visible') {
+      pushBatchToSimulator('visible');
+    }
+  }
+
+  function onWindowMessage(ev) {
+    if (!ev || !ev.data) return;
+    if (ev.data.type === 'RE_SIM_SYNC_ACK') {
+      handshakeAcked = true;
+      clearInitRetryTimers();
+      recordBridgeLog('debug', 'handshake_acked', { ackMsgId: ev.data.ackMsgId || null });
+    } else if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
+      pushBatchToSimulator('requested');
+    } else if (ev.data.type === 'RE_SIM_CLEAR_EXTENSION_BATCH') {
+      clearExtensionBatch(ev.data.requestId || null);
+    }
   }
 
   recordBridgeLog('info', 'bridge_loaded', { protocolVersion: PROTOCOL_VERSION, extVersion: EXT_VERSION });
@@ -161,17 +235,15 @@
   }, 1200));
 
   // Re-sync instantly whenever the user switches back to the Simulator tab
-  window.addEventListener('focus', function () {
-    pushBatchToSimulator('focus');
-  });
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') {
-      pushBatchToSimulator('visible');
-    }
-  });
+  window.addEventListener('focus', onWindowFocus);
+  document.addEventListener('visibilitychange', onVisibilityChange);
 
   if (chrome.storage.onChanged) {
     chrome.storage.onChanged.addListener(function (changes, area) {
+      if (!isContextAlive()) {
+        handleContextInvalidated();
+        return;
+      }
       if (area !== 'local') return;
       const keys = Object.keys(changes || {});
       const relevant = keys.some(function (k) {
@@ -190,16 +262,5 @@
     });
   }
 
-  window.addEventListener('message', function (ev) {
-    if (!ev || !ev.data) return;
-    if (ev.data.type === 'RE_SIM_SYNC_ACK') {
-      handshakeAcked = true;
-      clearInitRetryTimers();
-      recordBridgeLog('debug', 'handshake_acked', { ackMsgId: ev.data.ackMsgId || null });
-    } else if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
-      pushBatchToSimulator('requested');
-    } else if (ev.data.type === 'RE_SIM_CLEAR_EXTENSION_BATCH') {
-      clearExtensionBatch(ev.data.requestId || null);
-    }
-  });
+  window.addEventListener('message', onWindowMessage);
 })();

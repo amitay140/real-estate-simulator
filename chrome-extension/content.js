@@ -26,9 +26,26 @@
   let settleTimer = null;
   let retryCount = 0;
   let extLogSeq = 0;
+  let spaPollTimer = null;
+
+  function isContextAlive() {
+    try {
+      return Boolean(typeof chrome !== 'undefined' && chrome.runtime && chrome.runtime.id && chrome.storage && chrome.storage.local);
+    } catch (_e) {
+      return false;
+    }
+  }
+
+  function stopOnInvalidatedContext() {
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    if (spaPollTimer) { clearInterval(spaPollTimer); spaPollTimer = null; }
+  }
 
   function appendExtLog(level, eventName, meta) {
-    if (!chrome.storage || !chrome.storage.local) return;
+    if (!isContextAlive()) {
+      stopOnInvalidatedContext();
+      return;
+    }
     const entry = {
       id: 'ext_c_' + Date.now().toString(36) + '_' + (++extLogSeq),
       ts: new Date().toISOString(),
@@ -37,18 +54,21 @@
       event: String(eventName || 'event'),
       meta: meta || null
     };
-    chrome.storage.local.get([STORAGE_EXT_LOGS_KEY], function (data) {
-      if (chrome.runtime && chrome.runtime.lastError) return;
-      const list = data && Array.isArray(data[STORAGE_EXT_LOGS_KEY]) ? data[STORAGE_EXT_LOGS_KEY].slice() : [];
-      list.push(entry);
-      const trimmed = list.length > MAX_EXT_LOGS ? list.slice(-MAX_EXT_LOGS) : list;
-      const patch = {};
-      patch[STORAGE_EXT_LOGS_KEY] = trimmed;
-      chrome.storage.local.set(patch, function () {
-        // Explicit lastError guard (no unhandled runtime error)
-        void (chrome.runtime && chrome.runtime.lastError);
+    try {
+      chrome.storage.local.get([STORAGE_EXT_LOGS_KEY], function (data) {
+        if (!isContextAlive() || (chrome.runtime && chrome.runtime.lastError)) return;
+        const list = data && Array.isArray(data[STORAGE_EXT_LOGS_KEY]) ? data[STORAGE_EXT_LOGS_KEY].slice() : [];
+        list.push(entry);
+        const trimmed = list.length > MAX_EXT_LOGS ? list.slice(-MAX_EXT_LOGS) : list;
+        const patch = {};
+        patch[STORAGE_EXT_LOGS_KEY] = trimmed;
+        chrome.storage.local.set(patch, function () {
+          void (chrome.runtime && chrome.runtime.lastError);
+        });
       });
-    });
+    } catch (_err) {
+      stopOnInvalidatedContext();
+    }
   }
 
   function isItemPagePath(path) {
@@ -113,38 +133,49 @@
   }
 
   function writeListingsAtomically(parser, incomingListings, extraPayload, onDone) {
+    if (!isContextAlive()) {
+      stopOnInvalidatedContext();
+      return;
+    }
     const targetKeys = incomingListings
       .map(function (l) { return parser.getListingStorageKey(l); })
       .filter(Boolean);
-    chrome.storage.local.get(targetKeys, function (existingSubset) {
-      if (chrome.runtime && chrome.runtime.lastError) {
-        appendExtLog('error', 'storage_get_error', { error: chrome.runtime.lastError.message });
-        return;
-      }
-      const res = parser.buildAtomicStoragePatch(existingSubset || {}, incomingListings);
-      const payload = Object.assign({}, res.patch, extraPayload || {});
-      chrome.storage.local.set(payload, function () {
+    try {
+      chrome.storage.local.get(targetKeys, function (existingSubset) {
+        if (!isContextAlive()) return;
         if (chrome.runtime && chrome.runtime.lastError) {
-          appendExtLog('error', 'storage_set_error', { error: chrome.runtime.lastError.message, keys: Object.keys(payload).length });
+          appendExtLog('error', 'storage_get_error', { error: chrome.runtime.lastError.message });
           return;
         }
-        chrome.storage.local.get(null, function (allData) {
+        const res = parser.buildAtomicStoragePatch(existingSubset || {}, incomingListings);
+        const payload = Object.assign({}, res.patch, extraPayload || {});
+        chrome.storage.local.set(payload, function () {
+          if (!isContextAlive()) return;
           if (chrome.runtime && chrome.runtime.lastError) {
-            appendExtLog('warn', 'storage_totals_read_error', { error: chrome.runtime.lastError.message });
+            appendExtLog('error', 'storage_set_error', { error: chrome.runtime.lastError.message, keys: Object.keys(payload).length });
             return;
           }
-          const totals = parser.collectListingsFromStorageMap(allData || {}, STORAGE_BATCH_KEY);
-          if (typeof onDone === 'function') {
-            onDone({
-              addedCount: res.addedCount,
-              updatedCount: res.updatedCount,
-              totalCount: totals.listings.length,
-              totalWithDescription: totals.totalWithDescription
-            });
-          }
+          chrome.storage.local.get(null, function (allData) {
+            if (!isContextAlive()) return;
+            if (chrome.runtime && chrome.runtime.lastError) {
+              appendExtLog('warn', 'storage_totals_read_error', { error: chrome.runtime.lastError.message });
+              return;
+            }
+            const totals = parser.collectListingsFromStorageMap(allData || {}, STORAGE_BATCH_KEY);
+            if (typeof onDone === 'function') {
+              onDone({
+                addedCount: res.addedCount,
+                updatedCount: res.updatedCount,
+                totalCount: totals.listings.length,
+                totalWithDescription: totals.totalWithDescription
+              });
+            }
+          });
         });
       });
-    });
+    } catch (_err) {
+      stopOnInvalidatedContext();
+    }
   }
 
   function recordCurrentPagePassively(expectNewCards) {
@@ -286,7 +317,11 @@
 
   // Passively detect client-side SPA URL changes (e.g. clicking Page 2 / 3 / changing sort)
   let observedHref = window.location.href;
-  setInterval(function () {
+  spaPollTimer = setInterval(function () {
+    if (!isContextAlive()) {
+      stopOnInvalidatedContext();
+      return;
+    }
     if (!autoRecordEnabled) return;
     if (window.location.href !== observedHref) {
       observedHref = window.location.href;
