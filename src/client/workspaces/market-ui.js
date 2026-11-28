@@ -234,6 +234,17 @@ export function createMarketUI(deps = {}) {
     }
   }
 
+  function openParcelInspector(gush, helka) {
+    switchWs('market');
+    setSourceMode('inspector');
+    if (gush && getEl('me-insp-gush')) getEl('me-insp-gush').value = String(gush);
+    if (helka && getEl('me-insp-helka')) getEl('me-insp-helka').value = String(helka);
+    if (gush && helka) {
+      return inspectByGushHelka();
+    }
+    return Promise.resolve();
+  }
+
   function populateCitiesDatalist(cities) {
     const datalist = getEl('me-cities-datalist');
     if (!datalist) return;
@@ -1086,6 +1097,7 @@ export function createMarketUI(deps = {}) {
     setSourceMode,
     clearNeighbourhood,
     openInspector,
+    openParcelInspector,
     loadAreasForCity,
     runLiveAnalysis,
     openCsvPicker,

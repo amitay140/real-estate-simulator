@@ -9,6 +9,7 @@
 import defaultLogger from './app-logger.js';
 import { calcIsraeliPurchaseTax } from './sim-engine.js';
 import { computeDescriptionHash, evaluateCredibility, stripNegatedRiskPhrases } from './llm-ad-parser.js';
+import { resolveCityCatalogEntry } from './market-engine.js';
 
 export const DEFAULT_WAIT_HORIZONS = {
   approved: 6,
@@ -56,12 +57,15 @@ export function resolveCanonicalCity(cityName) {
   const clean = trimStr(cityName).replace(/\s+/g, ' ');
   if (!clean) return '';
   if (CITY_ALIASES[clean]) return CITY_ALIASES[clean];
-  return clean;
+  const entry = resolveCityCatalogEntry(clean);
+  return entry ? entry.key : clean;
 }
 
 export function getCanonicalCityBbox(cityName) {
   const canon = resolveCanonicalCity(cityName);
-  return canon && CITY_BBOXES[canon] ? { ...CITY_BBOXES[canon] } : null;
+  if (canon && CITY_BBOXES[canon]) return { ...CITY_BBOXES[canon] };
+  const entry = resolveCityCatalogEntry(canon || cityName);
+  return entry && entry.bbox ? { ...entry.bbox } : null;
 }
 
 function getLogger(deps) {

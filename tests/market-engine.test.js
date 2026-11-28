@@ -348,4 +348,118 @@ describe('MarketEngine — Cleaning, Standard-21 Uplift, GIS & Parcels', () => {
     expect(approvedOnly.total).toBe(1);
     expect(approvedOnly.complexes[0].projectId).toBe('102');
   });
+
+  it('Phase N5: CITY_CATALOG, buildNationalYad2SearchUrl, enrichAndClassifyComplexes (4 stages + WS3 match) & extractComplexParcels', () => {
+    expect(MarketEngine.CITY_CATALOG.length).toBeGreaterThanOrEqual(20);
+    expect(MarketEngine.resolveCityCatalogEntry('פתח תקוה')?.semelYeshuv).toBe('7900');
+    expect(MarketEngine.resolveCityCatalogEntry('תל אביב יפו')?.semelYeshuv).toBe('5000');
+    expect(MarketEngine.resolveCityCatalogEntry('גבעתים')?.semelYeshuv).toBe('6300');
+
+    const yad2Url = MarketEngine.buildNationalYad2SearchUrl('8600', { maxPrice: 2700000 });
+    expect(yad2Url).toContain('https://www.yad2.co.il/realestate/forsale?');
+    expect(yad2Url).toContain('multiCity=8600');
+    expect(yad2Url).not.toContain('tel-aviv-area');
+
+    const fc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { MisparProj: '4054', ShemMitcha: 'מגדלי הגפן 2', Yeshuv: 'רמת גן', taarichTok: '2010-09-08', yachadKaya: '43', yachadMutz: '268' },
+          geometry: { type: 'Polygon', coordinates: [[[34.810, 32.080], [34.812, 32.080], [34.812, 32.082], [34.810, 32.082], [34.810, 32.080]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '4105', ShemMitcha: 'ביאליק בנימין', Yeshuv: 'רמת גן', taarichTok: '2023-05-01', yachadKaya: '72', yachadMutz: '170' },
+          geometry: { type: 'Polygon', coordinates: [[[34.814, 32.084], [34.818, 32.084], [34.818, 32.088], [34.814, 32.088], [34.814, 32.084]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '4200', ShemMitcha: 'מתחם שלבי', Yeshuv: 'רמת גן', taarichTok: '2022-01-01', yachadKaya: '60', yachadMutz: '200' },
+          geometry: { type: 'Polygon', coordinates: [[[34.820, 32.080], [34.824, 32.080], [34.824, 32.084], [34.820, 32.084], [34.820, 32.080]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '4300', ShemMitcha: 'מתחם בתכנון', Yeshuv: 'רמת גן', taarichTok: '', yachadKaya: '40', yachadMutz: '150' },
+          geometry: { type: 'Polygon', coordinates: [[[34.830, 32.080], [34.834, 32.080], [34.834, 32.084], [34.830, 32.084], [34.830, 32.080]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '4205', ShemMitcha: 'בן גוריון שכן', Yeshuv: 'גבעת שמואל', taarichTok: '2023-01-01', yachadKaya: '30', yachadMutz: '120' },
+          geometry: { type: 'Polygon', coordinates: [[[34.840, 32.078], [34.844, 32.078], [34.844, 32.082], [34.840, 32.082], [34.840, 32.078]]] }
+        }
+      ]
+    };
+
+    const tabRows = [
+      { MisparMitham: '4054', Yeshuv: 'רמת גן', SemelYeshuv: '8600', ShemMitcham: 'מגדלי הגפן 2', SachHeterim: '268', YachadMutza: '268', Bebitzua: 'לא', Status: 'תכנית מאושרת - אחרי רישוי' },
+      { MisparMitham: '4105', Yeshuv: 'רמת גן', SemelYeshuv: '8600', ShemMitcham: 'ביאליק בנימין', SachHeterim: '', YachadMutza: '170', Bebitzua: 'לא', Status: 'תכנית מאושרת לפני מימוש' },
+      { MisparMitham: '4200', Yeshuv: 'רמת גן', SemelYeshuv: '8600', ShemMitcham: 'מתחם שלבי', SachHeterim: '60', YachadMutza: '200', Bebitzua: 'כן', Status: 'תכנית מאושרת במימוש' },
+      { MisparMitham: '4300', Yeshuv: 'רמת גן', SemelYeshuv: '8600', ShemMitcham: 'מתחם בתכנון', SachHeterim: '', YachadMutza: '150', Bebitzua: 'לא', Status: 'תכנון סטטוטורי' }
+    ];
+
+    const ws3Listings = [
+      {
+        canonicalId: 'yad2:ws3_1',
+        displayAddress: 'ביאליק 20, רמת גן',
+        price: 2100000,
+        rooms: 3,
+        sqm: 68,
+        gov: { status: 'verified', lon: 34.816, lat: 32.086 },
+        score: { dealGrade: 'A', pbIrrPct: 14.5 }
+      }
+    ];
+
+    const resDefault = MarketEngine.enrichAndClassifyComplexes(fc, tabRows, {
+      city: 'רמת גן',
+      listings: ws3Listings
+    });
+    expect(resDefault.totalAll).toBe(4);
+    expect(resDefault.total).toBe(3); // Stage 4 hidden by default!
+    expect(resDefault.approvedPrePermitCount).toBe(1);
+    expect(resDefault.phasedExecutionCount).toBe(1);
+    expect(resDefault.inPlanningCount).toBe(1);
+    expect(resDefault.completedCount).toBe(1);
+    expect(resDefault.matchedListingsCount).toBe(1);
+
+    expect(resDefault.complexes[0].projectId).toBe('4105');
+    expect(resDefault.complexes[0].stage).toBe('approved_pre_permit');
+    expect(resDefault.complexes[0].matchedListings).toHaveLength(1);
+    expect(resDefault.complexes[0].yad2SearchUrl).toContain('multiCity=8600');
+
+    expect(resDefault.complexes[1].projectId).toBe('4200');
+    expect(resDefault.complexes[1].stage).toBe('phased_execution');
+    expect(resDefault.complexes[1].stageLabelHe).toBe('ביצוע שלבי — בדוק תת-מתחם');
+
+    expect(resDefault.complexes[2].projectId).toBe('4300');
+    expect(resDefault.complexes[2].stage).toBe('in_planning');
+
+    const resWithCompleted = MarketEngine.enrichAndClassifyComplexes(fc, tabRows, {
+      city: 'רמת גן',
+      includeCompleted: true
+    });
+    expect(resWithCompleted.total).toBe(4);
+    expect(resWithCompleted.complexes[3].projectId).toBe('4054');
+    expect(resWithCompleted.complexes[3].stage).toBe('completed_or_fully_permitted');
+
+    // extractComplexParcels filters only parcels inside the polygon
+    const parcelsFc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { GUSH_NUM: '6126', PARCEL: '10', LEGAL_AREA: '650', LOCALITY_N: 'רמת גן' },
+          geometry: { type: 'Polygon', coordinates: [[[34.815, 32.085], [34.816, 32.085], [34.816, 32.086], [34.815, 32.086], [34.815, 32.085]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { GUSH_NUM: '6126', PARCEL: '99', LEGAL_AREA: '700', LOCALITY_N: 'רמת גן' },
+          geometry: { type: 'Polygon', coordinates: [[[34.850, 32.095], [34.851, 32.095], [34.851, 32.096], [34.850, 32.096], [34.850, 32.095]]] }
+        }
+      ]
+    };
+    const insideParcels = MarketEngine.extractComplexParcels(parcelsFc, resDefault.complexes[0].geometry);
+    expect(insideParcels).toHaveLength(1);
+    expect(insideParcels[0].parcelKey).toBe('6126/10');
+  });
 });

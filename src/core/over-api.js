@@ -16,6 +16,12 @@ const DEFAULT_RETRY_BASE_MS = 350;
 const DEFAULT_RETRY_MAX_MS = 10000;
 const STORAGE_PREFIX = 'over_api_cache_v1_';
 
+export function cleanTabularString(val) {
+  if (val === null || val === undefined) return '';
+  if (typeof val !== 'string') return val;
+  return val.replace(/[\s\u00a0]+/g, ' ').trim();
+}
+
 export function buildQueryString(params) {
   if (!params || typeof params !== 'object') return '';
   const keys = Object.keys(params).sort();
@@ -513,6 +519,113 @@ export function createClient(options = {}) {
     return getUrbanRenewalPolygonsInBbox(numLon - delta, numLat - delta, numLon + delta, numLat + delta, reqOpts);
   }
 
+  /**
+   * @param {{ maxRows?: number, pageSize?: number, bypassCache?: boolean, runId?: string|null, semelYeshuv?: string|number|null, city?: string }} [reqOpts]
+   */
+  async function getUrbanRenewalTabularRows(reqOpts = {}) {
+    /** @type {{ maxRows: number, pageSize: number, bypassCache: boolean, runId: string|null, semelYeshuv: string|number|null, city: string }} */
+    const rOpts = {
+      maxRows: 2000,
+      pageSize: 200,
+      bypassCache: false,
+      runId: null,
+      semelYeshuv: null,
+      city: '',
+      ...(reqOpts || {})
+    };
+
+    const aggCacheKey = '/append/7224f67f-c7ea-467d-af2e-871c3334141a/rows#all';
+    let allRows = null;
+    let fromCache = false;
+    let totalRetries = 0;
+
+    if (!rOpts.bypassCache) {
+      const cached = await readCache(aggCacheKey);
+      if (cached && Array.isArray(cached.rows)) {
+        allRows = cached.rows;
+        fromCache = true;
+      }
+    }
+
+    if (!allRows) {
+      allRows = [];
+      let total = null;
+      let offset = 0;
+      const maxPages = Math.max(1, Math.ceil(rOpts.maxRows / rOpts.pageSize));
+
+      for (let page = 0; page < maxPages; page++) {
+        const remaining = rOpts.maxRows - allRows.length;
+        if (remaining <= 0) break;
+        const limit = Math.min(rOpts.pageSize, remaining);
+        const path = '/append/7224f67f-c7ea-467d-af2e-871c3334141a/rows' + buildQueryString({ limit, offset });
+        const res = await fetchJson(path, { bypassCache: rOpts.bypassCache, runId: rOpts.runId });
+        totalRetries += (res.retries || 0);
+        if (!res.ok) {
+          if (allRows.length > 0) break;
+          return res;
+        }
+        const payload = res.data || {};
+        const rawBatch = Array.isArray(payload.rows) ? payload.rows : (Array.isArray(payload.data) ? payload.data : (Array.isArray(payload) ? payload : []));
+        if (typeof payload.total === 'number') total = payload.total;
+
+        for (let i = 0; i < rawBatch.length; i++) {
+          const r = rawBatch[i];
+          if (!r || typeof r !== 'object') continue;
+          /** @type {Record<string, any>} */
+          const cleaned = {};
+          const keys = Object.keys(r);
+          for (let k = 0; k < keys.length; k++) {
+            const key = keys[k];
+            cleaned[key] = typeof r[key] === 'string' ? cleanTabularString(r[key]) : r[key];
+          }
+          allRows.push(cleaned);
+        }
+
+        if (rawBatch.length < limit) break;
+        if (total !== null && allRows.length >= total) break;
+        offset += rawBatch.length;
+      }
+
+      if (allRows.length > 0) {
+        await writeCache(aggCacheKey, { rows: allRows, total: allRows.length });
+      }
+    }
+
+    let filtered = allRows;
+    if (rOpts.semelYeshuv !== undefined && rOpts.semelYeshuv !== null && String(rOpts.semelYeshuv).trim() !== '') {
+      const targetCode = String(Number(String(rOpts.semelYeshuv).trim()) || String(rOpts.semelYeshuv).trim());
+      filtered = filtered.filter((r) => {
+        const rc = String(r.SemelYeshuv || '').trim();
+        return rc && String(Number(rc) || rc) === targetCode;
+      });
+    } else if (rOpts.city && String(rOpts.city).trim()) {
+      const targetCity = cleanTabularString(String(rOpts.city));
+      filtered = filtered.filter((r) => cleanTabularString(r.Yeshuv) === targetCity);
+    }
+
+    return {
+      ok: true,
+      data: filtered,
+      total: filtered.length,
+      totalAll: allRows.length,
+      fromCache,
+      retries: totalRetries
+    };
+  }
+
+  async function getCadastralParcelsInBbox(minLon, minLat, maxLon, maxLat, reqOpts = {}) {
+    const a = Number(minLon), b = Number(minLat), c = Number(maxLon), d = Number(maxLat);
+    if (!Number.isFinite(a) || !Number.isFinite(b) || !Number.isFinite(c) || !Number.isFinite(d)) {
+      return { ok: false, offline: false, status: 400, error: 'Invalid bbox coordinates' };
+    }
+    const bbox = [a.toFixed(5), b.toFixed(5), c.toFixed(5), d.toFixed(5)].join(',');
+    const path = '/tables/append_shape_ff3176b1/features' + buildQueryString({ bbox });
+    const res = await fetchJson(path, reqOpts);
+    if (!res.ok) return res;
+    const fc = res.data && Array.isArray(res.data.features) ? res.data : { type: 'FeatureCollection', features: [] };
+    return { ok: true, data: fc, fromCache: res.fromCache, retries: res.retries || 0, durationMs: res.durationMs || 0 };
+  }
+
   return {
     getSettlements,
     getAreas,
@@ -523,6 +636,8 @@ export function createClient(options = {}) {
     getParcelDeals,
     getUrbanRenewalPolygons,
     getUrbanRenewalPolygonsInBbox,
+    getUrbanRenewalTabularRows,
+    getCadastralParcelsInBbox,
     fetchJson,
     clearCache,
     buildQueryString
@@ -540,10 +655,13 @@ export const getParcelDossier = defaultClient.getParcelDossier;
 export const getParcelDeals = defaultClient.getParcelDeals;
 export const getUrbanRenewalPolygons = defaultClient.getUrbanRenewalPolygons;
 export const getUrbanRenewalPolygonsInBbox = defaultClient.getUrbanRenewalPolygonsInBbox;
+export const getUrbanRenewalTabularRows = defaultClient.getUrbanRenewalTabularRows;
+export const getCadastralParcelsInBbox = defaultClient.getCadastralParcelsInBbox;
 export const clearCache = defaultClient.clearCache;
 
 const OverAPI = {
   DEFAULT_BASE_URL,
+  cleanTabularString,
   createClient,
   buildQueryString,
   parseRetryAfterMs,
@@ -556,6 +674,8 @@ const OverAPI = {
   getParcelDeals,
   getUrbanRenewalPolygons,
   getUrbanRenewalPolygonsInBbox,
+  getUrbanRenewalTabularRows,
+  getCadastralParcelsInBbox,
   clearCache
 };
 

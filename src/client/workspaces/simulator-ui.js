@@ -122,7 +122,9 @@ export function createSimulatorUI(deps = {}) {
       : target;
     state.activeWorkspace = resolved;
 
-    const wsIds = ['simulator', 'market', 'ranker'];
+    const wsIds = typeof appStore.getWorkspaces === 'function'
+      ? appStore.getWorkspaces()
+      : ['simulator', 'market', 'ranker', 'complexes'];
     const activeTabCls = 'px-3.5 py-1.5 rounded-md bg-[#1e212b] text-white font-semibold shadow-sm transition';
     const idleTabCls = 'px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition';
 

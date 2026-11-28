@@ -166,4 +166,62 @@ describe('OverAPI — Caching, Pagination, Backoff & Resilience', () => {
     expect(calls404).toBe(1);
     expect(r404.retries).toBe(0);
   });
+
+  it('Phase N5 endpoints: getUrbanRenewalTabularRows paginates, trims padding/NBSP & caches, and getCadastralParcelsInBbox fetches parcels', async () => {
+    const requested = [];
+    const mockFetch = async (url) => {
+      requested.push(url);
+      if (url.includes('/append/7224f67f-c7ea-467d-af2e-871c3334141a/rows')) {
+        const isOffset2 = url.includes('offset=2');
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            total: 3,
+            rows: isOffset2
+              ? [{ MisparMitham: '4105', Yeshuv: 'רמת גן   \u00a0', SemelYeshuv: '8600', ShemMitcham: 'ביאליק בנימין  ', Status: 'תכנית מאושרת לפני מימוש   ', SachHeterim: '', YachadMutza: '170' }]
+              : [
+                  { MisparMitham: '4054', Yeshuv: 'רמת גן   ', SemelYeshuv: '8600', ShemMitcham: 'מגדלי הגפן 2\u00a0', Status: 'תכנית מאושרת - אחרי רישוי   ', SachHeterim: '268', YachadMutza: '268' },
+                  { MisparMitham: '5001', Yeshuv: 'תל אביב יפו   ', SemelYeshuv: '5000', ShemMitcham: 'דפנה', Status: 'תכנון סטטוטורי', SachHeterim: '', YachadMutza: '400' }
+                ]
+          })
+        };
+      }
+      if (url.includes('/tables/append_shape_ff3176b1/features')) {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({
+            type: 'FeatureCollection',
+            features: [{ type: 'Feature', properties: { GUSH_NUM: '6125', PARCEL: '166' }, geometry: null }]
+          })
+        };
+      }
+      return { ok: false, status: 404 };
+    };
+
+    const client = createClient({ fetchImpl: mockFetch, storageImpl: null });
+    const t1 = await client.getUrbanRenewalTabularRows({ pageSize: 2, semelYeshuv: '8600' });
+    expect(t1.ok).toBe(true);
+    expect(t1.totalAll).toBe(3);
+    expect(t1.data).toHaveLength(2);
+    expect(t1.data[0].Yeshuv).toBe('רמת גן');
+    expect(t1.data[0].ShemMitcham).toBe('מגדלי הגפן 2');
+    expect(t1.data[1].Status).toBe('תכנית מאושרת לפני מימוש');
+
+    // Second call with different city reuses cached full registry!
+    const t2 = await client.getUrbanRenewalTabularRows({ city: 'תל אביב יפו' });
+    expect(t2.ok).toBe(true);
+    expect(t2.fromCache).toBe(true);
+    expect(t2.data).toHaveLength(1);
+    expect(requested).toHaveLength(2);
+
+    const badBbox = await client.getCadastralParcelsInBbox(NaN, 32, 34.8, 32.1);
+    expect(badBbox.ok).toBe(false);
+
+    const pRes = await client.getCadastralParcelsInBbox(34.81, 32.08, 34.82, 32.09);
+    expect(pRes.ok).toBe(true);
+    expect(pRes.data.features).toHaveLength(1);
+    expect(pRes.data.features[0].properties.GUSH_NUM).toBe('6125');
+  });
 });

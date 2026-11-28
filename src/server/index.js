@@ -218,7 +218,7 @@ function serveStaticDist(distDir, pathname, res) {
 }
 
 function getOverProxyTtlMs(subPath) {
-  if (subPath.startsWith('/tables/')) return 24 * 60 * 60 * 1000;
+  if (subPath.startsWith('/tables/') || subPath.startsWith('/append/')) return 24 * 60 * 60 * 1000;
   if (subPath.startsWith('/deals/settlements') || subPath.startsWith('/deals/areas') || subPath.startsWith('/nadlan/parcel')) {
     return 6 * 60 * 60 * 1000;
   }
@@ -246,7 +246,7 @@ function sanitizeOverPathAndQuery(rawSubPath, searchParams) {
   ) {
     return null;
   }
-  if (!/^\/(?:deals|nadlan|tables)\//.test(decodedSub)) {
+  if (!/^\/(?:deals|nadlan|tables|append)\//.test(decodedSub)) {
     return null;
   }
   const forwardedParams = new URLSearchParams();
@@ -652,23 +652,52 @@ export function createAppServer(options = {}) {
       await ensureFreshBuild(rootDir, logger);
     }
 
-    await new Promise((resolve, reject) => {
-      server.once('error', reject);
-      server.listen(requestedPort, host, () => {
-        server.off('error', reject);
-        const addr = server.address();
-        if (addr && typeof addr === 'object') {
-          actualPort = addr.port;
-        }
-        resolve(actualPort);
+    let alreadyRunning = false;
+    try {
+      await new Promise((resolve, reject) => {
+        server.once('error', reject);
+        server.listen(requestedPort, host, () => {
+          server.off('error', reject);
+          const addr = server.address();
+          if (addr && typeof addr === 'object') {
+            actualPort = addr.port;
+          }
+          resolve(actualPort);
+        });
       });
-    });
+    } catch (listenErr) {
+      if (listenErr && listenErr.code === 'EADDRINUSE' && requestedPort > 0) {
+        try {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 1500);
+          const healthResp = await fetch(`http://${host}:${requestedPort}/api/health`, { signal: controller.signal });
+          clearTimeout(timer);
+          const healthJson = healthResp.ok ? await healthResp.json().catch(() => null) : null;
+          if (healthJson && healthJson.ok === true && healthJson.dbReady !== undefined) {
+            alreadyRunning = true;
+            actualPort = requestedPort;
+            logger.info('server', 'server_already_running', {
+              url: `http://${host}:${actualPort}`,
+              existingPid: healthJson.pid || null
+            });
+            return { port: actualPort, url: `http://${host}:${actualPort}`, alreadyRunning: true };
+          }
+        } catch (probeErr) {
+          logger.warn('server', 'port_in_use_probe_failed', {
+            port: requestedPort,
+            error: probeErr?.message || String(probeErr)
+          });
+        }
+        throw Object.assign(new Error(`Port ${requestedPort} is already in use`), { code: 'EADDRINUSE' });
+      }
+      throw listenErr;
+    }
 
     logger.info('server', 'server_started', {
       url: `http://${host}:${actualPort}`,
       mode: dev ? 'dev' : 'production'
     });
-    return { port: actualPort, url: `http://${host}:${actualPort}` };
+    return { port: actualPort, url: `http://${host}:${actualPort}`, alreadyRunning };
   }
 
   async function close() {
@@ -711,16 +740,27 @@ const isDirect = process.argv[1] && pathToFileURL(path.resolve(process.argv[1]))
 if (isDirect) {
   const isDev = process.argv.includes('--dev');
   const app = createAppServer({ dev: isDev });
-  const info = await app.start();
-  console.log(`RE / EQUITY running at ${info.url} (${isDev ? 'dev HMR' : 'dist'})`);
+  try {
+    const info = await app.start();
+    if (info.alreadyRunning) {
+      console.log(`RE / EQUITY already running at ${info.url}`);
+      await app.close();
+      process.exit(0);
+    }
+    console.log(`RE / EQUITY running at ${info.url} (${isDev ? 'dev HMR' : 'dist'})`);
 
-  const shutdown = async (signal) => {
-    app.logger.info('server', 'server_stopping', { signal });
+    const shutdown = async (signal) => {
+      app.logger.info('server', 'server_stopping', { signal });
+      await app.close();
+      process.exit(0);
+    };
+    process.on('SIGINT', () => { void shutdown('SIGINT'); });
+    process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+  } catch (err) {
+    console.error(`Failed to start RE / EQUITY server: ${err?.message || String(err)}`);
     await app.close();
-    process.exit(0);
-  };
-  process.on('SIGINT', () => { void shutdown('SIGINT'); });
-  process.on('SIGTERM', () => { void shutdown('SIGTERM'); });
+    process.exit(1);
+  }
 }
 
 export default createAppServer;

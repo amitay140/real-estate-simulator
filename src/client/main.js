@@ -17,6 +17,7 @@ import { createApiClient } from './api-client.js';
 import { createSimulatorUI } from './workspaces/simulator-ui.js';
 import { createMarketUI } from './workspaces/market-ui.js';
 import { createDealRankerUI } from './workspaces/deal-ranker-ui.js';
+import { createComplexExplorerUI } from './workspaces/complex-explorer-ui.js';
 import { createDebugUI } from './workspaces/debug-ui.js';
 
 /**
@@ -250,6 +251,17 @@ export function bootstrapClientApp(options = {}) {
       : undefined
   });
 
+  const complexExplorerUI = createComplexExplorerUI({
+    marketEngine: market,
+    overApi: effectiveOverApi,
+    appStore: store,
+    appLogger: logger,
+    document: doc,
+    marketUI,
+    simulatorUI,
+    getListings: () => dealRankerUI.getState().listings
+  });
+
   const debugUI = createDebugUI({
     appLogger: logger,
     appStore: store,
@@ -421,6 +433,18 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-load-sim':
           dealRankerUI.loadListingIntoSimulator(actionEl.dataset.canonicalId || '');
           break;
+        case 'complexes-load':
+          void complexExplorerUI.loadComplexes();
+          break;
+        case 'complexes-set-stage':
+          complexExplorerUI.setStageFilter(actionEl.dataset.stage || 'all');
+          break;
+        case 'complexes-reveal-parcels':
+          void complexExplorerUI.revealComplexParcels(actionEl.dataset.projectId || '');
+          break;
+        case 'complexes-inspect-parcel':
+          complexExplorerUI.inspectComplexParcel(actionEl.dataset.gush || '', actionEl.dataset.helka || '');
+          break;
         case 'debug-toggle':
           debugUI.toggleDrawer(
             actionEl.dataset.open === 'false' ? false : (actionEl.dataset.open === 'true' ? true : undefined)
@@ -470,6 +494,7 @@ export function bootstrapClientApp(options = {}) {
   simulatorUI.init();
   marketUI.init();
   dealRankerUI.init();
+  complexExplorerUI.init();
   debugUI.init();
 
   let isBootstrapped = !apiClient;
@@ -522,6 +547,7 @@ export function bootstrapClientApp(options = {}) {
             rankerMeta: boot?.rankerMeta || {},
             searchMeta: boot?.rankerMeta?.searchMeta || {}
           });
+          complexExplorerUI.refreshWs3CrossMatches();
           isBootstrapped = true;
           logger.log('info', 'main', 'sqlite_hydrated', {
             hasState: Boolean(boot?.state),
@@ -544,6 +570,7 @@ export function bootstrapClientApp(options = {}) {
     simulatorUI,
     marketUI,
     dealRankerUI,
+    complexExplorerUI,
     debugUI,
     simulatorBridge,
     readyPromise,

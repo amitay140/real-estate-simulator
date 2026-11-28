@@ -13,6 +13,100 @@ export const LEGACY_APT_NATURE = 'ד. מגורים';
 export const COMBINATION_NATURE = 'קומבינציה';
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 
+export const COMPLEX_STAGE_META = {
+  approved_pre_permit: {
+    order: 1,
+    labelHe: 'מאושר לפני היתר (חלון הזהב)',
+    shortLabelHe: 'מאושר לפני היתר'
+  },
+  phased_execution: {
+    order: 2,
+    labelHe: 'ביצוע שלבי — בדוק תת-מתחם',
+    shortLabelHe: 'ביצוע שלבי — בדוק תת-מתחם'
+  },
+  in_planning: {
+    order: 3,
+    labelHe: 'בהליך תכנוני / סטטוטורי',
+    shortLabelHe: 'בהליך תכנוני'
+  },
+  completed_or_fully_permitted: {
+    order: 4,
+    labelHe: 'אחרי רישוי / הושלם',
+    shortLabelHe: 'אחרי רישוי / הושלם'
+  }
+};
+
+export const CITY_CATALOG = [
+  { key: 'רמת גן', label: 'רמת גן', semelYeshuv: '8600', aliases: ['רמת-גן'], bbox: { minLon: 34.795, minLat: 32.045, maxLon: 34.858, maxLat: 32.108 } },
+  { key: 'תל אביב -יפו', label: 'תל אביב-יפו', semelYeshuv: '5000', aliases: ['תל אביב יפו', 'תל אביב', 'תל-אביב', 'תל אביב - יפו', 'תל-אביב-יפו'], bbox: { minLon: 34.740, minLat: 32.025, maxLon: 34.855, maxLat: 32.145 } },
+  { key: 'גבעתיים', label: 'גבעתיים', semelYeshuv: '6300', aliases: ['גבעתים'], bbox: { minLon: 34.798, minLat: 32.060, maxLon: 34.825, maxLat: 32.084 } },
+  { key: 'חולון', label: 'חולון', semelYeshuv: '6600', aliases: [], bbox: { minLon: 34.745, minLat: 31.995, maxLon: 34.820, maxLat: 32.035 } },
+  { key: 'בת ים', label: 'בת ים', semelYeshuv: '6200', aliases: ['בת-ים'], bbox: { minLon: 34.730, minLat: 31.995, maxLon: 34.770, maxLat: 32.035 } },
+  { key: 'פתח תקווה', label: 'פתח תקווה', semelYeshuv: '7900', aliases: ['פתח תקוה', 'פתח-תקווה'], bbox: { minLon: 34.845, minLat: 32.060, maxLon: 34.935, maxLat: 32.125 } },
+  { key: 'ראשון לציון', label: 'ראשון לציון', semelYeshuv: '8300', aliases: ['ראשון-לציון'], bbox: { minLon: 34.730, minLat: 31.930, maxLon: 34.845, maxLat: 32.005 } },
+  { key: 'בני ברק', label: 'בני ברק', semelYeshuv: '6100', aliases: ['בני-ברק'], bbox: { minLon: 34.820, minLat: 32.070, maxLon: 34.855, maxLat: 32.105 } },
+  { key: 'הרצליה', label: 'הרצליה', semelYeshuv: '6400', aliases: [], bbox: { minLon: 34.790, minLat: 32.145, maxLon: 34.875, maxLat: 32.195 } },
+  { key: 'נתניה', label: 'נתניה', semelYeshuv: '7400', aliases: [], bbox: { minLon: 34.825, minLat: 32.265, maxLon: 34.900, maxLat: 32.365 } },
+  { key: 'ירושלים', label: 'ירושלים', semelYeshuv: '3000', aliases: [], bbox: { minLon: 35.140, minLat: 31.720, maxLon: 35.270, maxLat: 31.835 } },
+  { key: 'חיפה', label: 'חיפה', semelYeshuv: '4000', aliases: [], bbox: { minLon: 34.950, minLat: 32.765, maxLon: 35.060, maxLat: 32.845 } },
+  { key: 'קריית אונו', label: 'קריית אונו', semelYeshuv: '2620', aliases: ['קרית אונו'], bbox: { minLon: 34.842, minLat: 32.045, maxLon: 34.880, maxLat: 32.076 } },
+  { key: 'אשדוד', label: 'אשדוד', semelYeshuv: '70', aliases: ['0070'], bbox: { minLon: 34.620, minLat: 31.765, maxLon: 34.685, maxLat: 31.835 } },
+  { key: 'רמלה', label: 'רמלה', semelYeshuv: '8500', aliases: [], bbox: { minLon: 34.845, minLat: 31.905, maxLon: 34.895, maxLat: 31.950 } },
+  { key: 'לוד', label: 'לוד', semelYeshuv: '7000', aliases: [], bbox: { minLon: 34.865, minLat: 31.930, maxLon: 34.925, maxLat: 31.975 } },
+  { key: 'יבנה', label: 'יבנה', semelYeshuv: '2660', aliases: [], bbox: { minLon: 34.715, minLat: 31.855, maxLon: 34.765, maxLat: 31.900 } },
+  { key: 'רחובות', label: 'רחובות', semelYeshuv: '8400', aliases: [], bbox: { minLon: 34.780, minLat: 31.865, maxLon: 34.845, maxLat: 31.915 } },
+  { key: 'באר שבע', label: 'באר שבע', semelYeshuv: '9000', aliases: ['באר-שבע'], bbox: { minLon: 34.745, minLat: 31.210, maxLon: 34.845, maxLat: 31.290 } },
+  { key: 'כפר סבא', label: 'כפר סבא', semelYeshuv: '6900', aliases: ['כפר-סבא'], bbox: { minLon: 34.880, minLat: 32.160, maxLon: 34.950, maxLat: 32.205 } },
+  { key: 'חדרה', label: 'חדרה', semelYeshuv: '6500', aliases: [], bbox: { minLon: 34.875, minLat: 32.415, maxLon: 34.960, maxLat: 32.475 } },
+  { key: 'אור יהודה', label: 'אור יהודה', semelYeshuv: '2400', aliases: [], bbox: { minLon: 34.840, minLat: 32.015, maxLon: 34.880, maxLat: 32.042 } },
+  { key: 'יהוד-מונוסון', label: 'יהוד-מונוסון', semelYeshuv: '9400', aliases: ['יהוד', 'יהוד מונוסון'], bbox: { minLon: 34.865, minLat: 32.018, maxLon: 34.908, maxLat: 32.045 } },
+  { key: 'נס ציונה', label: 'נס ציונה', semelYeshuv: '7200', aliases: [], bbox: { minLon: 34.770, minLat: 31.910, maxLon: 34.825, maxLat: 31.948 } }
+];
+
+function cleanCityMatchStr(v) {
+  return String(v ?? '').replace(/[\s\u00a0]+/g, ' ').trim().replace(/[-–]/g, ' ');
+}
+
+export function resolveCityCatalogEntry(cityOrCode) {
+  const raw = String(cityOrCode ?? '').replace(/[\s\u00a0]+/g, ' ').trim();
+  if (!raw) return null;
+  const numCode = /^\d+$/.test(raw) ? String(Number(raw)) : '';
+  const norm = cleanCityMatchStr(raw);
+  for (let i = 0; i < CITY_CATALOG.length; i++) {
+    const entry = CITY_CATALOG[i];
+    if (numCode && String(Number(entry.semelYeshuv)) === numCode) return entry;
+    if (entry.key === raw || entry.label === raw || cleanCityMatchStr(entry.key) === norm || cleanCityMatchStr(entry.label) === norm) {
+      return entry;
+    }
+    if (Array.isArray(entry.aliases)) {
+      for (let j = 0; j < entry.aliases.length; j++) {
+        if (entry.aliases[j] === raw || cleanCityMatchStr(entry.aliases[j]) === norm) return entry;
+      }
+    }
+  }
+  return null;
+}
+
+export function buildNationalYad2SearchUrl(semelYeshuv, options = {}) {
+  const codeRaw = String(semelYeshuv ?? '').trim();
+  const code = /^\d+$/.test(codeRaw) ? String(Number(codeRaw)) : codeRaw;
+  if (!code) return '';
+  const opts = options || {};
+  const params = new URLSearchParams();
+  params.set('multiCity', code);
+  params.set('property', opts.property || '1');
+  params.set('propertyCondition', opts.propertyCondition || '2,3,5');
+  params.set('priceOnly', String(opts.priceOnly ?? 1));
+  params.set('sort', opts.sort || 'price-asc');
+  if (opts.maxPrice) params.set('maxPrice', String(opts.maxPrice));
+  if (opts.minRooms) params.set('minRooms', String(opts.minRooms));
+  if (opts.maxRooms) params.set('maxRooms', String(opts.maxRooms));
+  if (opts.maxFloor !== undefined && opts.maxFloor !== null && opts.maxFloor !== '') {
+    params.set('maxFloor', String(opts.maxFloor));
+  }
+  return 'https://www.yad2.co.il/realestate/forsale?' + params.toString();
+}
+
 export function parseDealDate(rawDate) {
   if (!rawDate) return { dateIso: '', timestamp: NaN, year: 0 };
   const str = String(rawDate).trim();
@@ -1170,6 +1264,311 @@ export function summarizeUrbanRenewalComplexes(featureCollection, options = {}) 
   };
 }
 
+function classifyComplexStage({ tabStatus, approvalDate, permitsCount, proposedUnits, inExecution }) {
+  const st = trimStr(tabStatus);
+  const permits = Number(permitsCount) || 0;
+  const proposed = Number(proposedUnits) || 0;
+  const inExec = inExecution === true || trimStr(inExecution) === 'כן';
+
+  if (st.includes('אחרי רישוי') || (permits > 0 && proposed > 0 && permits >= proposed)) {
+    return 'completed_or_fully_permitted';
+  }
+  if (st.includes('במימוש') || inExec || (permits > 0 && (!proposed || permits < proposed))) {
+    return 'phased_execution';
+  }
+  if (st.includes('לפני מימוש') || (st.includes('מאושר') && permits === 0) || (Boolean(trimStr(approvalDate)) && permits === 0)) {
+    return 'approved_pre_permit';
+  }
+  return 'in_planning';
+}
+
+function cityMatchesTarget(candidateCity, candidateSemel, targetEntry, targetCityRaw) {
+  if (!targetCityRaw && !targetEntry) return true;
+  if (targetEntry) {
+    const cCode = /^\d+$/.test(trimStr(candidateSemel)) ? String(Number(trimStr(candidateSemel))) : '';
+    if (cCode && cCode === String(Number(targetEntry.semelYeshuv))) return true;
+    const cEntry = resolveCityCatalogEntry(candidateCity);
+    if (cEntry && cEntry.semelYeshuv === targetEntry.semelYeshuv) return true;
+  }
+  const cleanCand = cleanCityMatchStr(candidateCity);
+  const cleanTarget = cleanCityMatchStr(targetEntry ? targetEntry.key : targetCityRaw);
+  return Boolean(cleanCand && cleanTarget && cleanCand === cleanTarget);
+}
+
+export function enrichAndClassifyComplexes(featureCollection, tabularRows = [], options = {}) {
+  const opts = {
+    city: '',
+    semelYeshuv: '',
+    includeCompleted: false,
+    listings: [],
+    ...(options || {})
+  };
+
+  const features = featureCollection && Array.isArray(featureCollection.features)
+    ? featureCollection.features
+    : (Array.isArray(featureCollection) ? featureCollection : []);
+  const rows = Array.isArray(tabularRows) ? tabularRows : [];
+  const listings = Array.isArray(opts.listings) ? opts.listings : [];
+
+  const targetEntry = resolveCityCatalogEntry(opts.semelYeshuv || opts.city);
+  const targetCityRaw = trimStr(opts.city);
+
+  const tabById = new Map();
+  const tabByPlan = new Map();
+  const tabByName = new Map();
+
+  const cleanCell = (v) => String(v ?? '').replace(/[\s\u00a0]+/g, ' ').trim();
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    if (!r || typeof r !== 'object') continue;
+    const pid = cleanCell(r.MisparMitham);
+    const cityStr = cleanCell(r.Yeshuv);
+    const cityCanon = resolveCityCatalogEntry(r.SemelYeshuv || cityStr)?.key || cleanCityMatchStr(cityStr);
+    const plan = cleanCell(r.MisparTochnit);
+    const name = cleanCell(r.ShemMitcham);
+    const cleanedRow = {
+      projectId: pid,
+      city: cityStr,
+      semelYeshuv: cleanCell(r.SemelYeshuv),
+      name,
+      existingUnits: toNum(r.YachadKayam) || null,
+      addedUnits: toNum(r.YachadTosafti) || null,
+      proposedUnits: toNum(r.YachadMutza) || null,
+      declarationDate: cleanCell(r.TaarichHachraza),
+      planName: plan,
+      mavatUrl: cleanCell(r.KishurLatar),
+      permitsCount: toNum(r.SachHeterim),
+      govMapUrl: cleanCell(r.KishurLaMapa),
+      subTrack: cleanCell(r.Maslul),
+      approvalYear: cleanCell(r.ShnatMatanTokef),
+      inExecution: cleanCell(r.Bebitzua),
+      tabularStatus: cleanCell(r.Status)
+    };
+    if (pid) tabById.set(pid, cleanedRow);
+    if (plan) tabByPlan.set(cityCanon + '|' + plan, cleanedRow);
+    if (name) tabByName.set(cityCanon + '|' + name, cleanedRow);
+  }
+
+  const allComplexes = [];
+  const seenKeys = new Set();
+  const matchedTabIds = new Set();
+
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    if (!feat) continue;
+    const meta = normalizeUrbanRenewalFeature(feat);
+    const featCityEntry = resolveCityCatalogEntry(meta.city);
+    const featCityCanon = featCityEntry?.key || cleanCityMatchStr(meta.city);
+
+    const tab = (meta.projectId && tabById.get(meta.projectId))
+      || (meta.planName && tabByPlan.get(featCityCanon + '|' + meta.planName))
+      || (meta.name && tabByName.get(featCityCanon + '|' + meta.name))
+      || null;
+
+    if (tab && tab.projectId) matchedTabIds.add(tab.projectId);
+
+    const effectiveCity = tab?.city || meta.city || '';
+    const candidateSemel = tab?.semelYeshuv || featCityEntry?.semelYeshuv || '';
+    if ((targetEntry || targetCityRaw) && !cityMatchesTarget(effectiveCity, candidateSemel, targetEntry, targetCityRaw)) {
+      continue;
+    }
+    const effectiveSemel = candidateSemel || targetEntry?.semelYeshuv || '';
+
+    const dedupKey = meta.projectId || tab?.projectId || (featCityCanon + '|' + meta.name + '|' + meta.planName);
+    if (dedupKey && seenKeys.has(dedupKey)) continue;
+    if (dedupKey) seenKeys.add(dedupKey);
+
+    const existingUnits = tab?.existingUnits || meta.existingUnits;
+    const proposedUnits = tab?.proposedUnits || meta.proposedUnits;
+    const addedUnits = tab?.addedUnits || meta.addedUnits || (existingUnits && proposedUnits ? Math.max(0, proposedUnits - existingUnits) : null);
+    const unitMultiplier = existingUnits && proposedUnits ? (proposedUnits / existingUnits) : meta.unitMultiplier;
+    const approvalDate = meta.approvalDate || (tab?.approvalYear ? tab.approvalYear : '');
+
+    const stage = classifyComplexStage({
+      tabStatus: tab?.tabularStatus || '',
+      approvalDate,
+      permitsCount: tab?.permitsCount || 0,
+      proposedUnits,
+      inExecution: tab?.inExecution || ''
+    });
+    const stageMeta = COMPLEX_STAGE_META[stage] || COMPLEX_STAGE_META.in_planning;
+
+    const matchedListings = [];
+    for (let j = 0; j < listings.length; j++) {
+      const l = listings[j];
+      if (!l || l.disqualified) continue;
+      const g = l.gov || {};
+      const insideGeom = Number.isFinite(g.lon) && Number.isFinite(g.lat) && pointInPolygon(g.lon, g.lat, feat);
+      const sameProj = Boolean(meta.projectId && g.gisComplex?.projectId && String(g.gisComplex.projectId) === String(meta.projectId));
+      if (insideGeom || sameProj) {
+        matchedListings.push({
+          canonicalId: l.canonicalId,
+          displayAddress: l.displayAddress || l.street || l.canonicalId,
+          price: l.price || 0,
+          rooms: l.rooms || 0,
+          sqm: l.sqm || 0,
+          url: l.url || '',
+          dealGrade: l.score?.dealGrade || null,
+          pbIrrPct: l.score?.pbIrrPct ?? null
+        });
+      }
+    }
+
+    allComplexes.push({
+      ...meta,
+      projectId: meta.projectId || tab?.projectId || '',
+      city: effectiveCity,
+      semelYeshuv: effectiveSemel,
+      name: tab?.name || meta.name,
+      planName: meta.planName || tab?.planName || '',
+      subTrack: meta.subTrack || tab?.subTrack || '',
+      approvalDate,
+      declarationDate: tab?.declarationDate || '',
+      approvalYear: tab?.approvalYear || (approvalDate ? approvalDate.slice(0, 4) : ''),
+      existingUnits,
+      proposedUnits,
+      addedUnits,
+      unitMultiplier,
+      permitsCount: tab?.permitsCount || 0,
+      inExecution: tab?.inExecution || '',
+      tabularStatus: tab?.tabularStatus || '',
+      mavatUrl: meta.mavatUrl || tab?.mavatUrl || '',
+      govMapUrl: tab?.govMapUrl || (meta.projectId ? `https://www.govmap.gov.il/map.html?lay=ADD_PROJECTS_UR_MUCHRAZ&bs=moch_projects|MISPARPROJECT~${encodeURIComponent(meta.projectId)}` : ''),
+      yad2SearchUrl: buildNationalYad2SearchUrl(effectiveSemel),
+      stage,
+      stageOrder: stageMeta.order,
+      stageLabelHe: stageMeta.labelHe,
+      stageShortLabelHe: stageMeta.shortLabelHe,
+      hiddenByDefault: stage === 'completed_or_fully_permitted',
+      hasPolygon: true,
+      centroid: getGeometryCentroid(feat),
+      bbox: getGeometryBbox(feat),
+      geometry: feat.geometry || feat,
+      matchedListings
+    });
+  }
+
+  // Append tabular-only complexes in the selected city that lacked a polygon feature
+  for (const r of tabById.values()) {
+    if (matchedTabIds.has(r.projectId) || seenKeys.has(r.projectId)) continue;
+    if ((targetEntry || targetCityRaw) && !cityMatchesTarget(r.city, r.semelYeshuv, targetEntry, targetCityRaw)) {
+      continue;
+    }
+    const mult = r.existingUnits && r.proposedUnits ? (r.proposedUnits / r.existingUnits) : null;
+    const stage = classifyComplexStage({
+      tabStatus: r.tabularStatus,
+      approvalDate: r.approvalYear,
+      permitsCount: r.permitsCount,
+      proposedUnits: r.proposedUnits,
+      inExecution: r.inExecution
+    });
+    const stageMeta = COMPLEX_STAGE_META[stage] || COMPLEX_STAGE_META.in_planning;
+    allComplexes.push({
+      projectId: r.projectId,
+      name: r.name || 'מתחם ללא שם',
+      city: r.city,
+      semelYeshuv: r.semelYeshuv,
+      planName: r.planName,
+      track: 'פינוי בינוי',
+      subTrack: r.subTrack,
+      approvalDate: r.approvalYear,
+      declarationDate: r.declarationDate,
+      approvalYear: r.approvalYear,
+      existingUnits: r.existingUnits,
+      proposedUnits: r.proposedUnits,
+      addedUnits: r.addedUnits,
+      unitMultiplier: mult,
+      permitsCount: r.permitsCount,
+      inExecution: r.inExecution,
+      tabularStatus: r.tabularStatus,
+      mavatUrl: r.mavatUrl,
+      govMapUrl: r.govMapUrl,
+      yad2SearchUrl: buildNationalYad2SearchUrl(r.semelYeshuv),
+      stage,
+      stageOrder: stageMeta.order,
+      stageLabelHe: stageMeta.labelHe,
+      stageShortLabelHe: stageMeta.shortLabelHe,
+      hiddenByDefault: stage === 'completed_or_fully_permitted',
+      hasPolygon: false,
+      centroid: null,
+      bbox: null,
+      geometry: null,
+      matchedListings: []
+    });
+  }
+
+  allComplexes.sort((a, b) => {
+    if (a.stageOrder !== b.stageOrder) return a.stageOrder - b.stageOrder;
+    const mDiff = (b.matchedListings?.length || 0) - (a.matchedListings?.length || 0);
+    if (mDiff !== 0) return mDiff;
+    const ma = Number.isFinite(a.unitMultiplier) ? a.unitMultiplier : -1;
+    const mb = Number.isFinite(b.unitMultiplier) ? b.unitMultiplier : -1;
+    if (Math.abs(mb - ma) > 0.01) return mb - ma;
+    return (b.addedUnits || 0) - (a.addedUnits || 0);
+  });
+
+  const visibleComplexes = opts.includeCompleted
+    ? allComplexes
+    : allComplexes.filter((c) => c.stage !== 'completed_or_fully_permitted');
+
+  return {
+    totalAll: allComplexes.length,
+    total: visibleComplexes.length,
+    approvedPrePermitCount: allComplexes.filter((c) => c.stage === 'approved_pre_permit').length,
+    phasedExecutionCount: allComplexes.filter((c) => c.stage === 'phased_execution').length,
+    inPlanningCount: allComplexes.filter((c) => c.stage === 'in_planning').length,
+    completedCount: allComplexes.filter((c) => c.stage === 'completed_or_fully_permitted').length,
+    matchedListingsCount: allComplexes.reduce((sum, c) => sum + (c.matchedListings?.length || 0), 0),
+    allComplexes,
+    complexes: visibleComplexes
+  };
+}
+
+export function extractComplexParcels(parcelFeatureCollection, complexGeometry = null) {
+  const features = parcelFeatureCollection && Array.isArray(parcelFeatureCollection.features)
+    ? parcelFeatureCollection.features
+    : (Array.isArray(parcelFeatureCollection) ? parcelFeatureCollection : []);
+
+  const parcels = [];
+  const seen = new Set();
+  for (let i = 0; i < features.length; i++) {
+    const feat = features[i];
+    if (!feat) continue;
+    const p = feat.properties || {};
+    const gush = trimStr(p.GUSH_NUM || p.gush);
+    const helka = trimStr(p.PARCEL || p.helka || p.chelka);
+    if (!gush || !helka) continue;
+    const parcelKey = `${gush}/${helka}`;
+    if (seen.has(parcelKey)) continue;
+
+    if (complexGeometry) {
+      const c = getGeometryCentroid(feat);
+      if (!c || !pointInPolygon(c.lon, c.lat, complexGeometry)) {
+        continue;
+      }
+    }
+
+    seen.add(parcelKey);
+    parcels.push({
+      gush,
+      helka,
+      parcelKey,
+      legalArea: p.LEGAL_AREA ? Number(p.LEGAL_AREA) : null,
+      locality: trimStr(p.LOCALITY_N || p.Yeshuv),
+      govMapUrl: `https://www.govmap.gov.il/?q=${encodeURIComponent(parcelKey)}`
+    });
+  }
+
+  parcels.sort((a, b) => {
+    const ga = Number(a.gush) || 0;
+    const gb = Number(b.gush) || 0;
+    if (ga !== gb) return ga - gb;
+    return (Number(a.helka) || 0) - (Number(b.helka) || 0);
+  });
+
+  return parcels;
+}
+
 export function buildParcelSummary(dossier, rawDeals) {
   const id = (dossier && dossier.identity) || {};
   const sources = (dossier && dossier.sources) || {};
@@ -1272,6 +1671,10 @@ const MarketEngine = {
   PRIMARY_APT_NATURE,
   LEGACY_APT_NATURE,
   COMBINATION_NATURE,
+  COMPLEX_STAGE_META,
+  CITY_CATALOG,
+  resolveCityCatalogEntry,
+  buildNationalYad2SearchUrl,
   parseDealDate,
   parseCSV,
   normalizeDeal,
@@ -1292,6 +1695,8 @@ const MarketEngine = {
   normalizeUrbanRenewalFeature,
   findUrbanRenewalMatches,
   summarizeUrbanRenewalComplexes,
+  enrichAndClassifyComplexes,
+  extractComplexParcels,
   buildParcelSummary
 };
 

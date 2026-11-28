@@ -31,6 +31,9 @@
           <button id="ws-tab-ranker" type="button" data-action="switch-workspace" data-ws="ranker" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">
             3. סורק עסקאות (יד2)
           </button>
+          <button id="ws-tab-complexes" type="button" data-action="switch-workspace" data-ws="complexes" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">
+            4. חוקר מתחמים (GIS)
+          </button>
         </nav>
       </div>
 
@@ -1067,6 +1070,54 @@
         </table>
       </div>
     </div>
+  </section>
+
+  <!-- WORKSPACE 4: GIS-FIRST PINUI-BINUI COMPLEX EXPLORER -->
+  <section id="workspace-complexes" class="hidden max-w-7xl mx-auto px-4 md:px-6 mt-5 space-y-4">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <div class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">GIS-First Complex Explorer · רשות להתחדשות עירונית + טאבו</div>
+        <h1 class="text-xl font-bold text-white mt-0.5">חוקר מתחמי פינוי-בינוי ארצי — חלון ההזדמנות (לפני היתר), שלבי ביצוע וגושים/חלקות</h1>
+      </div>
+      <div class="flex flex-wrap items-center gap-2 text-xs">
+        <select id="cx-city" class="bg-[#13151c] border border-[#262a36] rounded-lg px-3 py-1.5 text-white font-semibold outline-none"></select>
+        <button id="cx-btn-load" type="button" data-action="complexes-load" class="px-4 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
+          טען מתחמי פינוי-בינוי
+        </button>
+        <a id="cx-yad2-city-link" href="https://www.yad2.co.il/realestate/forsale?multiCity=8600&property=1&propertyCondition=2%2C3%2C5&priceOnly=1&sort=price-asc" target="_blank" rel="noopener noreferrer"
+          class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-emerald-300 font-semibold transition">
+          חפש ביד2 ↗
+        </a>
+      </div>
+    </div>
+
+    <div id="cx-status-banner" class="hidden"></div>
+
+    <div class="flex flex-wrap items-center justify-between gap-3 text-xs">
+      <div class="flex flex-wrap items-center gap-2 tnum">
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">מוצגים:</span><strong id="cx-kpi-total" class="text-white">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">מאושר לפני היתר:</span><strong id="cx-kpi-pre-permit" class="text-emerald-400">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">ביצוע שלבי:</span><strong id="cx-kpi-phased" class="text-amber-300">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">בתכנון:</span><strong id="cx-kpi-planning" class="text-indigo-300">0</strong></div>
+        <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">מודעות Tab 3 תואמות:</span><strong id="cx-kpi-matched" class="text-emerald-300">0</strong></div>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex flex-wrap bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5">
+          <button id="cx-stage-all" type="button" data-action="complexes-set-stage" data-stage="all" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white transition">הכל</button>
+          <button id="cx-stage-approved_pre_permit" type="button" data-action="complexes-set-stage" data-stage="approved_pre_permit" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">1. מאושר לפני היתר</button>
+          <button id="cx-stage-phased_execution" type="button" data-action="complexes-set-stage" data-stage="phased_execution" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">2. ביצוע שלבי</button>
+          <button id="cx-stage-in_planning" type="button" data-action="complexes-set-stage" data-stage="in_planning" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">3. בתכנון</button>
+          <button id="cx-stage-completed_or_fully_permitted" type="button" data-action="complexes-set-stage" data-stage="completed_or_fully_permitted" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">4. אחרי רישוי</button>
+        </div>
+        <label class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#13151c] border border-[#22252f] text-slate-300 cursor-pointer select-none">
+          <input id="cx-show-completed" type="checkbox" class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+          <span>הצג מתחמים אחרי רישוי</span>
+        </label>
+      </div>
+    </div>
+
+    <div id="cx-complexes-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
   </section>
 
   <!-- HIDDEN QUANT TERMINAL DEBUG DRAWER (Ctrl+Shift+D or ?debug=1) -->
