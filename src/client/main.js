@@ -56,8 +56,8 @@ function createServerLogForwarder(appLogger, win) {
     }
   }
 
-  const unsubscribe = appLogger.subscribe((entry) => {
-    if (!entry || entry.module === 'log-forwarder') return;
+  const unsubscribe = appLogger.subscribe((changeType, entry) => {
+    if (changeType !== 'log' || !entry || typeof entry !== 'object' || entry.module === 'log-forwarder') return;
     queue.push(entry);
     if (queue.length >= 20 || entry.level === 'error') {
       if (timer) {
@@ -134,10 +134,19 @@ export function bootstrapClientApp(options = {}) {
     injectMarketParams: (params) => {
       const state = store.getState();
       state.mode = 'yad2';
-      state.noPb = false;
+      state.noPb = params?.noPb !== undefined ? Boolean(params.noPb) : false;
       if (params?.propertyPrice) state.propertyPrice = Math.round(params.propertyPrice);
-      if (params?.pbUplift !== undefined) state.advanced.pbUplift = Number(params.pbUplift);
+      if (params?.pbUplift !== undefined && params?.pbUplift !== null) {
+        state.advanced.pbUplift = Math.max(0, Number(params.pbUplift));
+      }
       if (params?.pbYear) state.pbYear = Number(params.pbYear);
+      if (params?.horizon) state.horizon = Math.max(2, Math.min(25, Number(params.horizon)));
+      if (params?.monthlyRent !== undefined && params?.monthlyRent !== null) {
+        state.advanced.monthlyRent = Number(params.monthlyRent);
+      }
+      if (params?.buyCosts !== undefined && params?.buyCosts !== null) {
+        state.advanced.buyCosts = Number(params.buyCosts);
+      }
       if (params?.appreciation !== null && params?.appreciation !== undefined) {
         state.advanced.appreciation = Number(params.appreciation);
       }
@@ -165,6 +174,8 @@ export function bootstrapClientApp(options = {}) {
     switchWorkspace: simulatorUI.switchWorkspace
   });
 
+  let listingsMutationSeq = 0;
+
   const dealRankerUI = createDealRankerUI({
     dealRanker: ranker,
     yad2Parser: yad2,
@@ -183,8 +194,10 @@ export function bootstrapClientApp(options = {}) {
     startHydrated: !apiClient,
     onListingsImported: apiClient
       ? async ({ listings, searchMeta }) => {
+          const seq = ++listingsMutationSeq;
           try {
             const res = await apiClient.upsertListings(listings, searchMeta);
+            if (seq !== listingsMutationSeq) return;
             if (res && Array.isArray(res.listings)) {
               const st = dealRankerUI.getState();
               st.listings = res.listings;
@@ -199,6 +212,7 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onClearListings: apiClient
       ? async () => {
+          listingsMutationSeq++;
           try {
             await apiClient.clearListings();
           } catch (err) {
@@ -206,10 +220,19 @@ export function bootstrapClientApp(options = {}) {
           }
         }
       : undefined,
+    onMetaChanged: apiClient
+      ? async (metaPatch) => {
+          try {
+            await apiClient.saveRankerMeta(metaPatch);
+          } catch (err) {
+            logger.warn('main', 'save_ranker_meta_failed', { error: err?.message || String(err) });
+          }
+        }
+      : undefined,
     onVerifyRequested: apiClient
       ? async ({ retryFailed, canonicalIds, onProgress }) => {
-          const city = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
-          return apiClient.verifyListings({ retryFailed, canonicalIds, city, onProgress });
+          const fallbackCity = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
+          return apiClient.verifyListings({ retryFailed, canonicalIds, city: fallbackCity, onProgress });
         }
       : undefined
   });
@@ -220,6 +243,7 @@ export function bootstrapClientApp(options = {}) {
     overApi: effectiveOverApi,
     document: doc,
     window: win,
+    showSimToast: simulatorUI.showSimToast,
     getMarketState: () => marketUI.getUiState(),
     getRankerState: () => dealRankerUI.getState(),
     onClearCaches: apiClient
@@ -476,6 +500,7 @@ export function bootstrapClientApp(options = {}) {
           }
           dealRankerUI.hydrate({
             listings: Array.isArray(boot?.listings) ? boot.listings : [],
+            rankerMeta: boot?.rankerMeta || {},
             searchMeta: boot?.rankerMeta?.searchMeta || {}
           });
           isBootstrapped = true;

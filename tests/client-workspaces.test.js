@@ -230,10 +230,292 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     document.dispatchEvent(keyEvt);
     expect(drawer.classList.contains('hidden')).toBe(false);
 
+    expect(document.getElementById('dbg-btn-mode')).not.toBeNull();
     document.getElementById('dbg-btn-mode').click();
     expect(app.appLogger.isDebugMode()).toBe(true);
     const bundle = app.debugUI.exportDebugBundle();
     expect(bundle.stateSnapshot.simulator.propertyPrice).toBe(2400000);
+
+    // Scorecard Strip reads appLogger.getLatestRun() directly (no nested .scorecard bug)
+    const runId = app.appLogger.startRun('deal-ranker', {});
+    app.appLogger.endRun(runId, { total: 4, verified: 3, gisInside: 2, cacheHits: 2, cacheMisses: 2, apiErrors: 0 });
+    app.debugUI.renderDrawer();
+    const stripHtml = document.getElementById('dbg-scorecard-strip').innerHTML;
+    expect(stripHtml).toContain('3/4');
+    expect(stripHtml).toContain('50%');
+
+    app.destroy();
+  });
+
+  it('Workspace 1: loadPreset emits state:saved, Kablan idle cash subtracts buyCosts, yearly table drops Year 1', () => {
+    const { document, store, app } = createDomTestRig();
+    let savedEvents = 0;
+    store.on('state:saved', () => { savedEvents++; });
+
+    // Yearly table drops Year 1 (starts at Year 2) and renders >= 19 rows
+    const firstYearCell = document.getElementById('yearly-table-body').querySelector('tr td');
+    expect(firstYearCell.textContent.trim().startsWith('2')).toBe(true);
+
+    // Switch to Kablan 10/90 preset (test3): equity 600K - upfront 240K - buyCosts 120K = 240K idle cash
+    app.simulatorUI.loadPreset('test3');
+    expect(savedEvents).toBeGreaterThanOrEqual(1);
+    expect(store.getState().mode).toBe('kablan');
+    expect(document.getElementById('lbl-kablan-idle').textContent).toBe('₪240K');
+
+    app.destroy();
+  });
+
+  it('Workspace 2: runLiveAnalysis, inspectByAddress (identity.gush), inspectByGushHelka & datalist population work end-to-end', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { window } = dom;
+    const { document } = window;
+    if (window.HTMLCanvasElement) window.HTMLCanvasElement.prototype.getContext = () => null;
+
+    const mockFetch = async (url) => {
+      if (url.includes('/deals/settlements')) {
+        return new Response(JSON.stringify([{ settlement: 'רמת גן' }, { settlement: 'גבעתיים' }]), { status: 200 });
+      }
+      if (url.includes('/deals/areas')) {
+        return new Response(JSON.stringify({ settlement: 'רמת גן', neighbourhoods: [{ name: 'הלל', parcels: 50 }] }), { status: 200 });
+      }
+      if (url.includes('/deals/search')) {
+        return new Response(JSON.stringify({
+          total: 4,
+          data: [
+            { deal_date: '2025-02-01', deal_amount: 2100000, deal_nature: 'דירה בבית קומות', asset_area: 70, room_num: 3, year_built: 1968, portion: 1, gush: '6200', chelka: '1', sub_chelka: '1' },
+            { deal_date: '2025-03-01', deal_amount: 2150000, deal_nature: 'דירה בבית קומות', asset_area: 70, room_num: 3, year_built: 1970, portion: 1, gush: '6200', chelka: '2', sub_chelka: '1' },
+            { deal_date: '2025-04-01', deal_amount: 3420000, deal_nature: 'דירה בבית קומות', asset_area: 95, room_num: 4, year_built: 2023, portion: 1, gush: '6200', chelka: '3', sub_chelka: '1' },
+            { deal_date: '2025-05-01', deal_amount: 3450000, deal_nature: 'דירה בבית קומות', asset_area: 95, room_num: 4, year_built: 2024, portion: 1, gush: '6200', chelka: '4', sub_chelka: '1' }
+          ]
+        }), { status: 200 });
+      }
+      if (url.includes('/deals/series')) {
+        expect(url).toContain(encodeURIComponent(MarketEngine.PRIMARY_APT_NATURE));
+        return new Response(JSON.stringify([
+          { year: 2016, deals: 20, median_ppsqm_normalized: 22000 },
+          { year: 2025, deals: 20, median_ppsqm_normalized: 36000 }
+        ]), { status: 200 });
+      }
+      if (url.includes('/nadlan/address')) {
+        return new Response(JSON.stringify({
+          data: [{
+            identity: { gush: 6204, helka: 410, settlement: 'רמת גן', point: { lon: 34.8163, lat: 32.0921 }, addresses: [{ street: 'ביאליק', house: 10 }] },
+            sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 16, floors_max: 4 } } },
+            stat_area: { socio: { eshkol: 7 } }
+          }]
+        }), { status: 200 });
+      }
+      if (url.includes('/nadlan/parcel/6204/410/deals')) {
+        return new Response(JSON.stringify({
+          total: 1,
+          data: [{ date: '2025-01-15', amount: 2300000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1965, portion_fraction: 1 }]
+        }), { status: 200 });
+      }
+      if (url.includes('append_gis_urban_renewal')) {
+        return new Response(JSON.stringify({
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            properties: { ShemMitcha: 'מתחם ביאליק', TeurMaslul: 'פינוי בינוי', taarichTok: '2020-01-01', yachadKaya: '40', yachadMutz: '120', Kishur: 'https://mavat.example/plan' },
+            geometry: { type: 'Polygon', coordinates: [[[34.810, 32.088], [34.822, 32.088], [34.822, 32.096], [34.810, 32.096], [34.810, 32.088]]] }
+          }]
+        }), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    };
+
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+    const overApi = createOverClient({ fetchImpl: mockFetch, storageImpl: null, logger, maxRetries: 0 });
+
+    const app = bootstrapClientApp({
+      document,
+      window,
+      appLogger: logger,
+      appStore: store,
+      simEngine: SimEngine,
+      marketEngine: MarketEngine,
+      overApi,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      dealRanker: DealRanker,
+      enableServerLogs: false
+    });
+
+    // Switching workspace loads cities & areas datalists
+    app.simulatorUI.switchWorkspace('market');
+    await new Promise((r) => setTimeout(r, 30));
+    expect(document.getElementById('me-cities-datalist').innerHTML).toContain('רמת גן');
+    expect(document.getElementById('me-neighbourhoods-datalist').innerHTML).toContain('הלל');
+
+    // Run live market analysis & check transparency bar uses stats.raw/stats.clean
+    await app.marketUI.runLiveAnalysis();
+    expect(document.getElementById('me-results-area').classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('me-transparency-bar').textContent).toContain('4');
+    expect(document.getElementById('me-pb-uplift').textContent).toContain('%');
+
+    // Inspect by address (uses first.identity.gush/helka and renders row.dateIso + GIS mavat link)
+    document.getElementById('me-insp-street').value = 'ביאליק';
+    document.getElementById('me-insp-number').value = '10';
+    await app.marketUI.inspectByAddress();
+    expect(document.getElementById('me-insp-gush').value).toBe('6204');
+    expect(document.getElementById('me-insp-helka').value).toBe('410');
+    expect(document.getElementById('me-insp-gis-banner').innerHTML).toContain('מתחם ביאליק');
+    expect(document.getElementById('me-insp-gis-banner').innerHTML).toContain('https://mavat.example/plan');
+    expect(document.getElementById('me-insp-deals-tbody').innerHTML).toContain('2025-01-15');
+
+    // Non-existent parcel surfaces warning instead of rendering an empty card
+    document.getElementById('me-insp-gush').value = '9999';
+    document.getElementById('me-insp-helka').value = '999';
+    await app.marketUI.inspectByGushHelka();
+    expect(document.getElementById('me-status-banner').textContent).toContain('9999/999');
+
+    app.destroy();
+  });
+
+  it('Workspace 3: Search URLs, searchMeta dictionary sync, Gemini {ok,enrichedByCanonicalId} & loadListingIntoSimulator', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { window } = dom;
+    const { document } = window;
+    if (window.HTMLCanvasElement) window.HTMLCanvasElement.prototype.getContext = () => null;
+
+    const openedTabs = [];
+    window.open = (u) => {
+      openedTabs.push(u);
+      return /** @type {any} */ ({});
+    };
+
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+    const overApi = createOverClient({
+      fetchImpl: async (url) => {
+        if (url.includes('/deals/search')) {
+          return new Response(JSON.stringify({
+            total: 2,
+            data: [
+              { deal_date: '2025-02-01', deal_amount: 3600000, deal_nature: 'דירה בבית קומות', asset_area: 90, room_num: 4, year_built: 2024, portion: 1 }
+            ]
+          }), { status: 200 });
+        }
+        return new Response('[]', { status: 200 });
+      },
+      storageImpl: null,
+      logger
+    });
+
+    const app = bootstrapClientApp({
+      document,
+      window,
+      appLogger: logger,
+      appStore: store,
+      simEngine: SimEngine,
+      marketEngine: MarketEngine,
+      overApi,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      dealRanker: DealRanker,
+      enableServerLogs: false
+    });
+
+    // 1. Search URL must be valid https://www.yad2.co.il/... (not [object Object])
+    const activeUrl = app.dealRankerUI.getActiveYad2SearchUrl();
+    expect(activeUrl.startsWith('https://www.yad2.co.il/')).toBe(true);
+    expect(activeUrl).toContain('multiCity=8600');
+    expect(activeUrl).toContain('multiNeighborhood=1477');
+    expect(activeUrl).toContain('propertyCondition=2%2C3%2C5');
+
+    // 2. Dictionary searchMeta + capturedSearches sync populates progress chips & openNextPagesBatch
+    const searchKey = Yad2PassiveParser.normalizeSearchKey(activeUrl);
+    app.dealRankerUI.handleExtensionSyncMessage(/** @type {any} */ ({
+      data: {
+        type: 'RE_SIM_EXTENSION_SYNC',
+        protocolVersion: 2,
+        extVersion: '1.3.3',
+        msgId: 'sync_meta_1',
+        recording: true,
+        capturedSearches: [{ url: activeUrl + '&page=1' }],
+        searchMeta: {
+          [searchKey]: {
+            searchKey,
+            url: activeUrl,
+            totalResults: 120,
+            totalPages: 4,
+            capturedPages: [1],
+            highestCapturedPrice: 2100000,
+            updatedAt: '2026-11-28T12:00:00Z'
+          }
+        },
+        listings: [
+          {
+            sourceId: 'ad_mid',
+            url: 'https://www.yad2.co.il/realestate/item/ad_mid',
+            street: 'הרצל',
+            houseNumber: '5',
+            city: 'רמת גן',
+            price: 2100000,
+            rooms: 3,
+            sqm: 70,
+            description: 'דירה משופצת ומרווחת עם 85% חתימות לפינוי בינוי ותוספת 18 מ"ר מובטחת',
+            gov: { status: 'verified', ageClass: 'mid_age', gisStatus: 'outside', buildingYearMin: 2005 }
+          }
+        ]
+      }
+    }));
+
+    expect(document.getElementById('dr-search-progress').innerHTML).toContain('1 / 4');
+    expect(document.getElementById('dr-search-progress').innerHTML).toContain('עמ׳ 2');
+    app.dealRankerUI.openNextPagesBatch();
+    expect(openedTabs.length).toBeGreaterThan(0);
+    expect(openedTabs[0]).toContain('https://www.yad2.co.il/');
+    expect(openedTabs[0]).toContain('page=2');
+
+    // 3. Benchmark fetch updates #dr-new-ppsqm
+    await app.dealRankerUI.fetchNeighborhoodBenchmark();
+    expect(Number(document.getElementById('dr-new-ppsqm').value)).toBe(40000);
+
+    // 4. Browser Gemini analysis parses { ok, enrichedByCanonicalId } & renders LLM badges
+    document.getElementById('dr-gemini-key').value = 'fake-gemini-key';
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => new Response(JSON.stringify({
+      candidates: [{
+        content: {
+          parts: [{
+            text: JSON.stringify({
+              results: [{
+                canonicalId: 'yad2:ad_mid',
+                pb_stage_claimed: 'approved',
+                claimed_extra_sqm: 18,
+                claimed_developer: 'אזורים',
+                condition: 'renovated',
+                red_flags: ['ללא מעלית'],
+                summary_he: 'דירה מטופחת בבניין עם חתימות.'
+              }]
+            })
+          }]
+        }
+      }]
+    }), { status: 200 });
+
+    try {
+      await app.dealRankerUI.runBrowserGeminiAnalysis();
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+
+    const storedItem = app.dealRankerUI.getState().listings[0];
+    expect(storedItem.llm?.claimed_developer).toBe('אזורים');
+    const tblHtml = document.getElementById('dr-table-body').innerHTML;
+    expect(tblHtml).toContain('אזורים');
+    expect(tblHtml).toContain('ללא מעלית');
+    expect(tblHtml).toContain('סתירה');
+
+    // 5. loadListingIntoSimulator preserves noPb=true & 0% appreciation & monthlyRent via SimulatorBridge
+    app.dealRankerUI.loadListingIntoSimulator('yad2:ad_mid');
+    expect(store.getState().noPb).toBe(true);
+    expect(store.getState().propertyPrice).toBe(2100000);
+    expect(store.getState().advanced.appreciation).toBe(0);
+    expect(store.getState().advanced.monthlyRent).toBeGreaterThan(0);
+
     app.destroy();
   });
 });

@@ -78,6 +78,23 @@ describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
     expect(violations).toEqual([]);
   });
 
+  it('All data-action attributes in index.html and src/client/**/*.js are handled in src/client/main.js', () => {
+    const actions = new Set();
+    for (const m of html.matchAll(/data-action="([^"]+)"/g)) {
+      actions.add(m[1]);
+    }
+    for (const file of clientFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      for (const m of src.matchAll(/data-action="([^"]+)"/g)) {
+        actions.add(m[1]);
+      }
+    }
+    const mainSrc = fs.readFileSync(path.join(rootDir, 'src/client/main.js'), 'utf8');
+    const handledCases = new Set([...mainSrc.matchAll(/case\s+['"]([^'"]+)['"]\s*:/g)].map((m) => m[1]));
+    const unhandled = [...actions].filter((a) => !handledCases.has(a));
+    expect(unhandled).toEqual([]);
+  });
+
   it('Zero emojis across index.html, src/**/*.js, and chrome-extension/*.{html,js}', () => {
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const violations = [];

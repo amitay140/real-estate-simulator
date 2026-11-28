@@ -293,16 +293,24 @@ export function createAppDb(options = {}) {
   }
 
   function saveRankerMeta(metaPatch) {
-    const current = getRankerMeta();
-    const merged = {
-      ...current,
-      ...(metaPatch || {}),
-      searchMeta: {
-        ...(current.searchMeta || {}),
-        ...(metaPatch?.searchMeta || {})
-      }
-    };
-    return saveAppState('ranker_meta', merged);
+    const now = new Date().toISOString();
+    return runTransaction(() => {
+      const current = getAppState('ranker_meta') || {};
+      const merged = {
+        ...current,
+        ...(metaPatch || {}),
+        searchMeta: metaPatch && 'searchMeta' in metaPatch
+          ? (metaPatch.searchMeta === null
+              ? {}
+              : {
+                  ...(current.searchMeta || {}),
+                  ...(metaPatch.searchMeta || {})
+                })
+          : (current.searchMeta || {})
+      };
+      stmtSetAppState.run('ranker_meta', JSON.stringify(merged), now);
+      return { ok: true, updatedAt: now };
+    });
   }
 
   function getListings() {
@@ -322,6 +330,20 @@ export function createAppDb(options = {}) {
    */
   function upsertListings(incomingListings, searchMetaPatch = null) {
     const incoming = Array.isArray(incomingListings) ? incomingListings : [];
+    const hasSearchMetaPatch = Boolean(
+      searchMetaPatch &&
+      typeof searchMetaPatch === 'object' &&
+      Object.keys(searchMetaPatch).length > 0
+    );
+    if (incoming.length === 0 && !hasSearchMetaPatch) {
+      return {
+        listings: getListings(),
+        addedCount: 0,
+        updatedCount: 0,
+        priceDropsCount: 0
+      };
+    }
+
     const now = new Date().toISOString();
 
     return runTransaction(() => {
@@ -412,6 +434,11 @@ export function createAppDb(options = {}) {
   function clearListings() {
     return runTransaction(() => {
       const res = stmtDeleteAllListings.run();
+      const currentMeta = getAppState('ranker_meta') || {};
+      if (currentMeta.searchMeta && Object.keys(currentMeta.searchMeta).length > 0) {
+        const now = new Date().toISOString();
+        stmtSetAppState.run('ranker_meta', JSON.stringify({ ...currentMeta, searchMeta: {} }), now);
+      }
       return { removedCount: Number(res.changes || 0) };
     });
   }

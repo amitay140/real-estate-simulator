@@ -301,8 +301,9 @@ export function createSimulatorUI(deps = {}) {
     setText('heatmap-stock-lbl', fmtPct(state.stockReturn, 1));
 
     const upfront = state.propertyPrice * (state.paymentPlanUpfront ?? 0.10);
-    const idle = Math.max(0, reqEquity - upfront);
-    setText('lbl-kablan-upfront', fmtShortILS(upfront));
+    const buyCosts = Number(adv.buyCosts) || 0;
+    const idle = Math.max(0, reqEquity - upfront - buyCosts);
+    setText('lbl-kablan-upfront', fmtShortILS(upfront + buyCosts));
     setText('lbl-kablan-idle', fmtShortILS(idle));
 
     updateHeaderSummary();
@@ -479,7 +480,7 @@ export function createSimulatorUI(deps = {}) {
     const state = getState();
     const profile = state.advanced.taxProfile || 'single';
     const tax = simEngine.calcIsraeliPurchaseTax(state.propertyPrice, profile);
-    const totalBuyCosts = Math.round(tax + 35000);
+    const totalBuyCosts = Math.round((tax + 35000) / 1000) * 1000;
     state.advanced.buyCosts = totalBuyCosts;
     const inp = getEl('adv-buy-costs');
     if (inp) inp.value = String(totalBuyCosts);
@@ -856,8 +857,8 @@ export function createSimulatorUI(deps = {}) {
     const tbody = getEl('yearly-table-body');
     if (!tbody) return;
     const state = getState();
-    const maxRow = Math.max(state.horizon || 10, 10);
-    const rows = sim.yearsData.slice(0, Math.min(sim.yearsData.length, Math.max(maxRow, state.horizon)));
+    const maxTableYears = Math.min(25, Math.max(20, state.horizon || 10));
+    const rows = sim.yearsData.slice(1, maxTableYears);
 
     tbody.innerHTML = rows.map((d) => {
       const isHorizon = d.year === state.horizon;
@@ -948,6 +949,7 @@ export function createSimulatorUI(deps = {}) {
     if (!ok) return;
     syncInputsFromState();
     recalculateAndRender();
+    appStore.save();
     showSimToast(`נטען תרחיש: ${name}`);
   }
 
@@ -964,8 +966,20 @@ export function createSimulatorUI(deps = {}) {
     const hud = getEl('floating-heatmap-hud');
     if (!strip || !hud || !doc || !win) return;
 
+    let hudHideTimer = null;
+
     const showHud = () => {
       if (!getEl('chk-floating-hud')?.checked) return;
+      if (hudHideTimer) {
+        clearTimeout(hudHideTimer);
+        hudHideTimer = null;
+      }
+      if (typeof strip.getBoundingClientRect === 'function') {
+        const rect = strip.getBoundingClientRect();
+        if (rect && Number.isFinite(rect.bottom) && rect.bottom > 0) {
+          hud.style.top = Math.max(140, Math.round(rect.bottom + 8)) + 'px';
+        }
+      }
       sliderDragging = true;
       renderHeatmap('hud-heatmap-head', 'hud-heatmap-body', true);
       hud.classList.remove('hidden');
@@ -973,25 +987,51 @@ export function createSimulatorUI(deps = {}) {
       hud.classList.add('opacity-100', 'translate-y-0');
     };
 
-    const hideHud = () => {
-      if (!sliderDragging) return;
+    const scheduleHideHud = (delayMs = 260) => {
       sliderDragging = false;
-      hud.classList.add('opacity-0', 'translate-y-2');
-      hud.classList.remove('opacity-100', 'translate-y-0');
-      setTimeout(() => {
-        if (!sliderDragging) hud.classList.add('hidden');
-      }, 200);
+      if (hudHideTimer) clearTimeout(hudHideTimer);
+      hudHideTimer = setTimeout(() => {
+        if (sliderDragging) return;
+        hud.classList.add('opacity-0', 'translate-y-2');
+        hud.classList.remove('opacity-100', 'translate-y-0');
+        setTimeout(() => {
+          if (!sliderDragging && hud.classList.contains('opacity-0')) {
+            hud.classList.add('hidden');
+          }
+        }, 200);
+      }, delayMs);
     };
 
     strip.addEventListener('pointerdown', (e) => {
       const target = /** @type {HTMLInputElement|null} */ (e.target);
-      if (target && target.tagName === 'INPUT' && target.type === 'range') {
+      if (!target || target.closest('#capital-sources-panel') || target.closest('#advanced-settings-panel')) return;
+      if (target.tagName === 'INPUT' && (target.type === 'range' || target.type === 'number')) {
         showHud();
       }
     });
-    win.addEventListener('pointerup', hideHud);
-    win.addEventListener('pointercancel', hideHud);
-    win.addEventListener('blur', hideHud);
+    strip.addEventListener('input', (e) => {
+      const target = /** @type {HTMLInputElement|null} */ (e.target);
+      if (!target || target.closest('#capital-sources-panel') || target.closest('#advanced-settings-panel')) return;
+      if (target.tagName === 'INPUT' && (target.type === 'range' || target.type === 'number')) {
+        const wasDragging = sliderDragging;
+        showHud();
+        if (!wasDragging) {
+          scheduleHideHud(600);
+        }
+      }
+    });
+    win.addEventListener('pointerup', () => {
+      if (sliderDragging) scheduleHideHud(260);
+    });
+    win.addEventListener('pointercancel', () => {
+      if (sliderDragging) scheduleHideHud(260);
+    });
+    win.addEventListener('touchend', () => {
+      if (sliderDragging) scheduleHideHud(260);
+    });
+    win.addEventListener('blur', () => {
+      if (sliderDragging) scheduleHideHud(100);
+    });
   }
 
   function init() {

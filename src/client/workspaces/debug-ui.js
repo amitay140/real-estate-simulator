@@ -55,12 +55,13 @@ export function createDebugUI(deps = {}) {
     if (!appLogger) return;
     const stats = appLogger.getStats();
     const isDebug = appLogger.isDebugMode();
+    const btn = getEl('btn-debug-drawer');
 
     const dot = getEl('dbg-hdr-mode-dot');
     if (dot) {
       dot.className = isDebug
-        ? 'w-1.5 h-1.5 rounded-full bg-indigo-400'
-        : 'w-1.5 h-1.5 rounded-full bg-slate-600';
+        ? 'w-1.5 h-1.5 rounded-full bg-emerald-400'
+        : ((stats.errors || 0) > 0 ? 'w-1.5 h-1.5 rounded-full bg-rose-400' : 'w-1.5 h-1.5 rounded-full bg-slate-600');
     }
 
     const badge = getEl('dbg-hdr-error-badge');
@@ -68,6 +69,11 @@ export function createDebugUI(deps = {}) {
       const errCount = stats.errors || 0;
       badge.textContent = String(errCount);
       badge.classList.toggle('hidden', errCount === 0);
+    }
+
+    if (btn) {
+      btn.classList.toggle('border-indigo-500/60', uiState.open);
+      btn.classList.toggle('border-rose-500/45', !uiState.open && (stats.errors || 0) > 0);
     }
 
     const modeBtn = getEl('dbg-btn-mode');
@@ -87,7 +93,8 @@ export function createDebugUI(deps = {}) {
     if (syncEl) {
       const sh = appLogger.getSyncHealth();
       if (sh && sh.connected) {
-        syncEl.innerHTML = `<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10.5px] tnum">Ext v${escHtml(sh.protocolVersion)} · ${sh.totalStored || 0} מודעות</span>`;
+        const count = sh.totalSynced ?? sh.totalStored ?? 0;
+        syncEl.innerHTML = `<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10.5px] tnum">Ext${sh.extVersion ? ' v' + escHtml(sh.extVersion) : ''} (P${escHtml(sh.protocolVersion)}) · ${count} מודעות</span>`;
       } else {
         syncEl.innerHTML = '<span class="text-[10.5px] text-slate-500">תוסף לא מסונכרן עדיין</span>';
       }
@@ -95,12 +102,12 @@ export function createDebugUI(deps = {}) {
 
     if (strip) {
       const latest = appLogger.getLatestRun();
-      if (!latest || !latest.scorecard) {
+      const sc = latest ? (latest.scorecard || latest) : null;
+      if (!sc || !sc.runId) {
         strip.innerHTML = '<span class="text-[11px] text-slate-500">טרם הורצה צינורית אימות בסשן זה.</span>';
       } else {
-        const sc = latest.scorecard;
         strip.innerHTML = `
-          <span class="text-[11px] font-semibold text-indigo-300">ריצה אחרונה (${escHtml(latest.runId)}):</span>
+          <span class="text-[11px] font-semibold text-indigo-300">ריצה אחרונה (${escHtml(sc.runId)}):</span>
           <span class="text-[11px] text-slate-300 tnum">מאומתות ${sc.verified ?? 0}/${sc.total ?? 0}</span>
           <span class="text-[11px] text-emerald-300 tnum">GIS: ${sc.gisInside ?? 0}</span>
           <span class="text-[11px] text-slate-300 tnum">Cache: ${sc.cacheHitRate ?? 0}%</span>
@@ -172,6 +179,7 @@ export function createDebugUI(deps = {}) {
     uiState.open = nextOpen;
     panel.classList.toggle('hidden', !nextOpen);
     if (nextOpen) renderDrawer();
+    else updateHeaderPill();
   }
 
   function toggleDebugMode() {
@@ -211,14 +219,17 @@ export function createDebugUI(deps = {}) {
     renderDrawer();
   }
 
-  function clearAllCaches() {
+  async function clearAllCaches() {
     if (overApi && typeof overApi.clearCache === 'function') {
       overApi.clearCache();
     }
     if (typeof deps.onClearCaches === 'function') {
-      deps.onClearCaches();
+      await deps.onClearCaches();
     }
     log('info', 'debug_caches_cleared', {});
+    if (typeof deps.showSimToast === 'function') {
+      deps.showSimToast('ה-Cache של over.org.il ושל אימות חלקות נוקה.');
+    }
     renderDrawer();
   }
 

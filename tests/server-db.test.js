@@ -429,13 +429,392 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       expect(sentAck[0].ackMsgId).toBe('early_boot_1');
       expect(db.getListings()).toHaveLength(2);
 
-      // Modify slider via UI & flush immediately on pagehide/flushStateSave(true)
+      // Modify slider via UI & loadPreset, then flush immediately and confirm SQLite persists
+      app.simulatorUI.loadPreset('test3');
+      expect(store.getState().mode).toBe('kablan');
+      await app.flushStateSave(true);
+      expect(db.getSimulatorState().mode).toBe('kablan');
+
       app.simulatorUI.syncFromNumber('propertyPrice', 3450000);
       await app.flushStateSave(true);
       expect(db.getSimulatorState().propertyPrice).toBe(3450000);
 
       app.destroy();
     } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('/api/over/* returns 502 on malformed JSON, DELETE /api/listings clears searchMeta, multi-city GIS isolates caches, SSE client & log forwarder work end-to-end', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    const logFile = path.join(dir, 'data/logs/app.jsonl');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), htmlTemplate, 'utf8');
+
+    const gisCitiesBboxRequested = [];
+    const multiMockOver = {
+      async searchDeals() { return { ok: true, data: [] }; },
+      async lookupAddress({ city, street, number }) {
+        const isTlv = city && city.includes('תל');
+        return {
+          ok: true,
+          first: {
+            identity: {
+              gush: isTlv ? '7001' : '6204',
+              helka: isTlv ? '10' : '410',
+              point: isTlv ? { lon: 34.775, lat: 32.075 } : { lon: 34.815, lat: 32.075 }
+            },
+            streets: [street],
+            addresses: [`${street} ${number}`],
+            gazetteer: { building_year_min: 1968, dwellings: 12 }
+          }
+        };
+      },
+      async getParcelDeals() { return { ok: true, data: [] }; },
+      async getUrbanRenewalPolygonsInBbox(minLon, minLat, maxLon, maxLat) {
+        gisCitiesBboxRequested.push({ minLon, minLat, maxLon, maxLat });
+        return {
+          ok: true,
+          data: {
+            type: 'FeatureCollection',
+            features: [{
+              type: 'Feature',
+              properties: { ShemMitcha: 'מתחם בדיקה', taarichTok: '2022-01-01' },
+              geometry: {
+                type: 'Polygon',
+                coordinates: [[[minLon, minLat], [maxLon, minLat], [maxLon, maxLat], [minLon, maxLat], [minLon, minLat]]]
+              }
+            }]
+          }
+        };
+      }
+    };
+
+    const serverLogger = createServerLogger({ logFile });
+    const db = createAppDb({ dbPath: path.join(dir, 'multi.db'), logger: serverLogger });
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logger: serverLogger,
+      overApi: multiMockOver,
+      upstreamFetch: async () => new Response('<html>Maintenance</html>', { status: 200, headers: { 'Content-Type': 'text/html' } }),
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+
+      // 1. Upstream non-JSON 200 returns clean 502 instead of 500
+      const badJsonRes = await fetch(`${base}/api/over/deals/settlements`);
+      expect(badJsonRes.status).toBe(502);
+      expect((await badJsonRes.json()).error).toContain('malformed JSON');
+
+      // 2. DELETE /api/listings clears searchMeta in SQLite too
+      db.upsertListings(
+        [{ sourceId: 's1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 }],
+        { rg_key: { searchKey: 'rg_key', totalPages: 5, capturedPages: [1, 2] } }
+      );
+      expect(db.getRankerMeta().searchMeta.rg_key.totalPages).toBe(5);
+      const delRes = await fetch(`${base}/api/listings`, { method: 'DELETE' });
+      expect(delRes.status).toBe(200);
+      expect(db.getListings()).toHaveLength(0);
+      expect(Object.keys(db.getRankerMeta().searchMeta || {})).toHaveLength(0);
+
+      // 3. Multi-city verify splits Tel Aviv and Ramat Gan into separate canonical GIS bbox lookups
+      db.upsertListings([
+        { sourceId: 'rg1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 },
+        { sourceId: 'tlv1', street: 'דיזנגוף', houseNumber: '100', city: 'תל אביב -יפו', price: 3200000, rooms: 3, sqm: 72 }
+      ]);
+
+      // Exercise client apiClient.verifyListings({ onProgress }) SSE path via a fetch-backed EventSource shim
+      class FetchEventSource {
+        constructor(url) {
+          this.handlers = new Map();
+          this.closed = false;
+          this._run(url);
+        }
+        addEventListener(evt, fn) {
+          if (!this.handlers.has(evt)) this.handlers.set(evt, []);
+          this.handlers.get(evt).push(fn);
+        }
+        _emit(evt, data) {
+          for (const fn of (this.handlers.get(evt) || [])) fn({ data });
+        }
+        close() { this.closed = true; }
+        async _run(url) {
+          try {
+            const resp = await fetch(url);
+            const txt = await resp.text();
+            for (const block of txt.split('\n\n')) {
+              if (!block.trim()) continue;
+              const evMatch = block.match(/^event:\s*(.+)$/m);
+              const dataMatch = block.match(/^data:\s*(.+)$/m);
+              if (evMatch && dataMatch) this._emit(evMatch[1].trim(), dataMatch[1].trim());
+            }
+          } catch (err) {
+            this._emit('error', JSON.stringify({ error: err.message }));
+          }
+        }
+      }
+
+      const clientLogger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+      const clientStore = createStore({ simEngine: SimEngine, storageImpl: null, logger: clientLogger });
+      const apiClient = createApiClient({
+        baseUrl: base,
+        fetchImpl: globalThis.fetch,
+        EventSourceImpl: FetchEventSource,
+        logger: clientLogger
+      });
+
+      const progressEvents = [];
+      const verifySseRes = await apiClient.verifyListings({
+        onProgress: (p) => progressEvents.push(p)
+      });
+      expect(verifySseRes.ok).toBe(true);
+      expect(verifySseRes.listings).toHaveLength(2);
+      expect(progressEvents).toHaveLength(2);
+      expect(gisCitiesBboxRequested).toHaveLength(2);
+      expect(db.getStats().gisCache).toBe(2);
+
+      // 4. Client createServerLogForwarder posts structured entries (NOT 'log' strings!)
+      const dom = new JSDOM(htmlTemplate, { url: `${base}/` });
+      if (dom.window.HTMLCanvasElement) dom.window.HTMLCanvasElement.prototype.getContext = () => null;
+      const app = bootstrapClientApp({
+        document: dom.window.document,
+        window: dom.window,
+        appLogger: clientLogger,
+        appStore: clientStore,
+        apiClient,
+        enableServerLogs: true
+      });
+      await app.readyPromise;
+      // Trigger an error entry to force immediate log flush to base/api/logs -> actually fetchImpl in log forwarder uses relative '/api/logs' in JSDOM
+      // So verify via apiClient.sendLogs + serverLogger directly, and verify listener forwards object entry when win.fetch handles relative path:
+      const forwardedBodies = [];
+      const dom2 = new JSDOM(htmlTemplate, { url: `${base}/` });
+      if (dom2.window.HTMLCanvasElement) dom2.window.HTMLCanvasElement.prototype.getContext = () => null;
+      dom2.window.fetch = async (u, init) => {
+        if (String(u) === '/api/logs' && init?.body) forwardedBodies.push(JSON.parse(init.body));
+        return fetch(`${base}${u}`, init);
+      };
+      const fwdLogger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+      const fwdApp = bootstrapClientApp({
+        document: dom2.window.document,
+        window: dom2.window,
+        appLogger: fwdLogger,
+        appStore: createStore({ simEngine: SimEngine, storageImpl: null, logger: fwdLogger }),
+        apiClient: createApiClient({ baseUrl: base, fetchImpl: globalThis.fetch, window: dom2.window, logger: fwdLogger }),
+        enableServerLogs: true
+      });
+      await fwdApp.readyPromise;
+      fwdLogger.error('test-forwarder', 'real_structured_event', { detail: 'preserved' });
+      await new Promise((r) => setTimeout(r, 40));
+
+      expect(forwardedBodies.length).toBeGreaterThan(0);
+      const errEntry = forwardedBodies.flatMap((b) => b.entries).find((e) => e.event === 'real_structured_event');
+      expect(errEntry).toBeDefined();
+      expect(errEntry.module).toBe('test-forwarder');
+      expect(errEntry.meta.detail).toBe('preserved');
+
+      const serverLogMatches = serverLogger.queryLogs({ module: 'test-forwarder' });
+      expect(serverLogMatches).toHaveLength(1);
+      expect(serverLogMatches[0].event).toBe('real_structured_event');
+
+      app.destroy();
+      fwdApp.destroy();
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('retryFailed: true defaults bypassParcelCache to true so stale parcel_cache entries are bypassed, while explicit bypassParcelCache: false still overrides', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    const db = createAppDb({ dbPath: path.join(dir, 'retry-bypass.db') });
+    const mockOver = makeMockOverApi();
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logFile: path.join(dir, 'app.jsonl'),
+      overApi: mockOver,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      const now = Date.now();
+
+      // Seed stale parcel_cache entries (building_year_min: 1998 / 1999) for two addresses
+      db.parcelCacheAdapter.set('רמת גן|ביאליק|10', {
+        cachedAt: now,
+        dossier: {
+          identity: { gush: '6204', helka: '410', point: { lon: 34.815, lat: 32.075 } },
+          sources: { gazetteer: { fields: { building_year_min: 1998, building_year_max: 1998, n_dwellings: 8, floors_max: 4 } } },
+          stat_area: { socio: { eshkol: 7 } }
+        },
+        rawDeals: []
+      });
+      db.parcelCacheAdapter.set('רמת גן|הרואה|20', {
+        cachedAt: now,
+        dossier: {
+          identity: { gush: '6204', helka: '411', point: { lon: 34.815, lat: 32.075 } },
+          sources: { gazetteer: { fields: { building_year_min: 1999, building_year_max: 1999, n_dwellings: 8, floors_max: 4 } } },
+          stat_area: { socio: { eshkol: 7 } }
+        },
+        rawDeals: []
+      });
+
+      const up = db.upsertListings([
+        { sourceId: 'ok1', street: 'רוטשילד', houseNumber: '1', city: 'רמת גן', price: 2200000, rooms: 3, sqm: 65 },
+        { sourceId: 'retry1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 },
+        { sourceId: 'retry2', street: 'הרואה', houseNumber: '20', city: 'רמת גן', price: 2500000, rooms: 3, sqm: 72 }
+      ]);
+      const cidOk = up.listings.find((l) => l.sourceId === 'ok1').canonicalId;
+      const cid1 = up.listings.find((l) => l.sourceId === 'retry1').canonicalId;
+      const cid2 = up.listings.find((l) => l.sourceId === 'retry2').canonicalId;
+
+      db.mergeListingGov(cidOk, { status: 'verified', gisStatus: 'approved', buildingYearMin: 1970 });
+      db.mergeListingGov(cid1, { status: 'api_error', gisStatus: 'unknown', error: 'timeout' });
+      db.mergeListingGov(cid2, { status: 'verified', gisStatus: 'approved', buildingYearMin: 1999 });
+
+      // 1. UI "Retry Failed" sends { retryFailed: true } without canonicalIds -> skips ok1/retry2, retries retry1, and bypasses stale parcel_cache
+      const res1 = await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryFailed: true })
+      });
+      expect(res1.status).toBe(200);
+      const body1 = await res1.json();
+      expect(body1.processedCount).toBe(1);
+      expect(body1.scorecard.cacheHits).toBe(0);
+      expect(body1.scorecard.cacheMisses).toBe(1);
+      expect(mockOver.getCounts().addressCalls).toBe(1);
+      const updated1 = body1.listings.find((l) => l.canonicalId === cid1);
+      expect(updated1.gov.status).toBe('verified');
+      expect(updated1.gov.buildingYearMin).toBe(1968);
+      expect(updated1.gov.fromParcelCache).toBeUndefined();
+
+      // 2. Explicit bypassParcelCache: false must override retryFailed: true and still read parcel_cache
+      db.mergeListingGov(cid2, { status: 'verified', gisStatus: 'gis_error', buildingYearMin: 1999 });
+      const res2 = await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryFailed: true, bypassParcelCache: false })
+      });
+      expect(res2.status).toBe(200);
+      const body2 = await res2.json();
+      expect(body2.processedCount).toBe(1);
+      expect(body2.scorecard.cacheHits).toBe(1);
+      expect(body2.scorecard.cacheMisses).toBe(0);
+      expect(mockOver.getCounts().addressCalls).toBe(1); // No new address API call
+      const updated2 = body2.listings.find((l) => l.canonicalId === cid2);
+      expect(updated2.gov.fromParcelCache).toBe(true);
+      expect(updated2.gov.buildingYearMin).toBe(1999);
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('subscribeJobStream flushes SSE headers and emits : connected immediately for running jobs before first listing completes', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    /** @type {() => void} */
+    let releaseLookup = () => {};
+    const lookupGate = new Promise((resolve) => {
+      releaseLookup = () => resolve(undefined);
+    });
+    /** @type {() => void} */
+    let lookupStartedResolve = () => {};
+    const lookupStarted = new Promise((resolve) => {
+      lookupStartedResolve = () => resolve(undefined);
+    });
+
+    const baseMock = makeMockOverApi();
+    const slowOverApi = {
+      ...baseMock,
+      async lookupAddress(args) {
+        lookupStartedResolve();
+        await lookupGate;
+        return baseMock.lookupAddress(args);
+      }
+    };
+
+    const db = createAppDb({ dbPath: path.join(dir, 'sse-flush.db') });
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logFile: path.join(dir, 'app.jsonl'),
+      overApi: slowOverApi,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      db.upsertListings([
+        { sourceId: 'sse_slow_1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 }
+      ]);
+
+      const startRes = await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ async: true })
+      });
+      expect(startRes.status).toBe(202);
+      const { streamUrl } = await startRes.json();
+
+      // Wait until verification is actively blocked in lookupAddress
+      await lookupStarted;
+
+      // Connect to SSE stream while job is still running and 0 listings have completed
+      const sseResp = await Promise.race([
+        fetch(`${base}${streamUrl}`),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE headers timed out before first listing completed')), 1500))
+      ]);
+      expect(sseResp.status).toBe(200);
+      expect(sseResp.headers.get('content-type')).toContain('text/event-stream');
+
+      const reader = sseResp.body.getReader();
+      const decoder = new TextDecoder();
+      const firstRead = await Promise.race([
+        reader.read(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('SSE initial : connected chunk timed out')), 1500))
+      ]);
+      expect(firstRead.done).toBe(false);
+      let fullStreamText = decoder.decode(firstRead.value, { stream: true });
+      expect(fullStreamText).toContain(': connected\n\n');
+
+      // Now unblock lookupAddress and verify progress + completed events arrive cleanly
+      releaseLookup();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        fullStreamText += decoder.decode(value, { stream: true });
+      }
+      fullStreamText += decoder.decode();
+      expect(fullStreamText).toContain('event: progress');
+      expect(fullStreamText).toContain('event: completed');
+      expect(fullStreamText).toContain('sse_slow_1');
+    } finally {
+      releaseLookup?.();
       await srv.close();
       db.close();
     }

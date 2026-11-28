@@ -198,4 +198,73 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
     fs.utimesSync(path.join(dir, 'index.html'), nowSec + 10, nowSec + 10);
     expect(isDistStale(dir)).toBe(true);
   });
+
+  it('ensureFreshBuild builds missing dist/ and parser.js on start() and Vite --dev middleware serves ESM modules cleanly', async () => {
+    // 1. Real isolated build fixture where dist/ and chrome-extension/parser.js are initially missing
+    const buildDir = makeTempDir('re-sim-autobuild-');
+    fs.mkdirSync(path.join(buildDir, 'src/client'), { recursive: true });
+    fs.mkdirSync(path.join(buildDir, 'src/core'), { recursive: true });
+    fs.writeFileSync(path.join(buildDir, 'package.json'), JSON.stringify({ name: 'tmp-build', type: 'module' }), 'utf8');
+    fs.writeFileSync(
+      path.join(buildDir, 'index.html'),
+      '<!doctype html><html><body><script type="module" src="/src/client/main.js"></script></body></html>',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(buildDir, 'src/client/main.js'),
+      'export const appBooted = true;\ndocument.body.dataset.boot = "1";\n',
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(buildDir, 'src/core/yad2-parser.js'),
+      'export function pingParser() { return "ok"; }\nexport default { pingParser };\n',
+      'utf8'
+    );
+
+    const autoSrv = createAppServer({
+      rootDir: buildDir,
+      dbPath: path.join(buildDir, 'auto.db'),
+      logFile: path.join(buildDir, 'auto.jsonl'),
+      port: 0,
+      skipBuildCheck: false
+    });
+    const autoInfo = await autoSrv.start();
+    try {
+      expect(fs.existsSync(path.join(buildDir, 'dist/index.html'))).toBe(true);
+      expect(fs.existsSync(path.join(buildDir, 'chrome-extension/parser.js'))).toBe(true);
+      const htmlRes = await fetch(`http://127.0.0.1:${autoInfo.port}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(await htmlRes.text()).toContain('<script type="module"');
+    } finally {
+      await autoSrv.close();
+    }
+
+    // 2. Real project Vite --dev middleware serves / and transforms ESM modules
+    const devStateDir = makeTempDir('re-sim-dev-');
+    const realRoot = path.resolve(process.cwd());
+    const srvDev = createAppServer({
+      rootDir: realRoot,
+      dbPath: path.join(devStateDir, 'dev.db'),
+      logFile: path.join(devStateDir, 'dev.jsonl'),
+      dev: true,
+      port: 0
+    });
+    const devInfo = await srvDev.start();
+    try {
+      const base = `http://127.0.0.1:${devInfo.port}`;
+      const htmlRes = await fetch(`${base}/`);
+      expect(htmlRes.status).toBe(200);
+      expect(await htmlRes.text()).toContain('/src/client/main.js');
+
+      const jsRes = await fetch(`${base}/src/client/main.js`);
+      expect(jsRes.status).toBe(200);
+      expect(jsRes.headers.get('content-type')).toContain('javascript');
+
+      const viteClientRes = await fetch(`${base}/@vite/client`);
+      expect(viteClientRes.status).toBe(200);
+      await new Promise((r) => setTimeout(r, 250));
+    } finally {
+      await srvDev.close();
+    }
+  });
 });

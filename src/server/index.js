@@ -74,22 +74,23 @@ export function isDistStale(rootDir) {
  * @param {any} [logger]
  */
 export async function ensureFreshBuild(rootDir, logger) {
-  const yad2Src = path.join(rootDir, 'src/core/yad2-parser.js');
-  const extOut = path.join(rootDir, 'chrome-extension/parser.js');
+  const resolvedRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+  const yad2Src = path.join(resolvedRoot, 'src/core/yad2-parser.js');
+  const extOut = path.join(resolvedRoot, 'chrome-extension/parser.js');
   if (fs.existsSync(yad2Src)) {
     const extMtime = fs.existsSync(extOut) ? fs.statSync(extOut).mtimeMs : 0;
     if (fs.statSync(yad2Src).mtimeMs > extMtime) {
       const { buildExtensionParser } = await import('../../scripts/build-ext.js');
-      await buildExtensionParser({ rootDir });
+      await buildExtensionParser({ rootDir: resolvedRoot });
       logger?.info('server', 'extension_parser_rebuilt', { outFile: extOut });
     }
   }
 
-  if (isDistStale(rootDir)) {
+  if (isDistStale(resolvedRoot)) {
     logger?.info('server', 'dist_rebuild_started', { reason: 'missing_or_stale' });
     const { build } = await import('vite');
-    await build({ root: rootDir, logLevel: 'warn' });
-    logger?.info('server', 'dist_rebuild_finished', { outDir: path.join(rootDir, 'dist') });
+    await build({ root: resolvedRoot, logLevel: 'warn' });
+    logger?.info('server', 'dist_rebuild_finished', { outDir: path.join(resolvedRoot, 'dist') });
   }
 }
 
@@ -263,7 +264,8 @@ function sanitizeOverPathAndQuery(rawSubPath, searchParams) {
  */
 export function createAppServer(options = {}) {
   const opts = options || {};
-  const rootDir = opts.rootDir || process.cwd();
+  const rawRootDir = opts.rootDir || process.cwd();
+  const rootDir = fs.existsSync(rawRootDir) ? fs.realpathSync(rawRootDir) : path.resolve(rawRootDir);
   const distDir = opts.distDir || path.join(rootDir, 'dist');
   const dev = Boolean(opts.dev);
   const host = opts.host || '127.0.0.1';
@@ -294,10 +296,13 @@ export function createAppServer(options = {}) {
   const server = http.createServer(async (req, res) => {
     const method = (req.method || 'GET').toUpperCase();
     const rawHost = req.headers.host || `${host}:${actualPort}`;
-    const urlObj = new URL(req.url || '/', `http://${rawHost}`);
-    const pathname = urlObj.pathname;
+    let pathname = '/';
+    /** @type {URL} */
+    let urlObj;
 
     try {
+      urlObj = new URL(req.url || '/', `http://${rawHost}`);
+      pathname = urlObj.pathname;
       if ((method === 'GET' || method === 'HEAD') && pathname === '/' && String(req.headers.host || '').toLowerCase().startsWith('localhost')) {
         const target = `http://127.0.0.1:${actualPort}${urlObj.pathname}${urlObj.search}`;
         res.writeHead(302, { Location: target });
@@ -457,7 +462,7 @@ export function createAppServer(options = {}) {
 
             if (resp.status === 429 || (resp.status >= 500 && resp.status <= 599)) {
               if (attempt < 2) {
-                const retryMs = parseRetryAfterMs(resp, 3000) ?? (300 * Math.pow(2, attempt));
+                const retryMs = parseRetryAfterMs(resp, 1500) ?? (250 * Math.pow(2, attempt));
                 await new Promise((r) => setTimeout(r, retryMs));
                 continue;
               }
@@ -466,12 +471,27 @@ export function createAppServer(options = {}) {
             }
 
             if (!resp.ok) {
-              const errText = await resp.text().catch(() => '');
+              const errText = await resp.text().catch((readErr) => {
+                logger.debug('over-proxy', 'upstream_error_text_failed', { error: readErr?.message || String(readErr) });
+                return '';
+              });
               sendJson(res, resp.status, { ok: false, error: errText || `Upstream HTTP ${resp.status}` });
               return;
             }
 
-            const data = await resp.json();
+            const rawText = await resp.text();
+            let data;
+            try {
+              data = JSON.parse(rawText);
+            } catch (parseErr) {
+              logger.warn('over-proxy', 'upstream_malformed_json', {
+                cacheKey,
+                status: resp.status,
+                error: parseErr?.message || String(parseErr)
+              });
+              sendJson(res, 502, { ok: false, error: 'Upstream returned malformed JSON' });
+              return;
+            }
             db.setOverHttpCache(cacheKey, data, getOverProxyTtlMs(subPath), 200);
             res.writeHead(200, {
               'Content-Type': 'application/json; charset=utf-8',
@@ -553,7 +573,7 @@ export function createAppServer(options = {}) {
       const { createServer } = await import('vite');
       viteServer = await createServer({
         root: rootDir,
-        server: { middlewareMode: true },
+        server: { middlewareMode: true, hmr: { server } },
         appType: 'spa'
       });
     } else if (!opts.skipBuildCheck) {

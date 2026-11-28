@@ -89,11 +89,10 @@ export function createEnrichService(deps) {
     const opts = options || {};
     const allListings = Array.isArray(opts.listingsOverride) ? opts.listingsOverride : db.getListings();
     const targetList = selectListingsForVerification(allListings, opts);
-    const primaryCity = resolveCanonicalCity(opts.city || targetList[0]?.city || allListings[0]?.city || 'רמת גן') || 'רמת גן';
-    const cityBbox = opts.cityBbox || getCanonicalCityBbox(primaryCity);
     const runId = opts.runId || ('verify_' + Date.now().toString(36) + '_' + (++jobSeq));
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
+    const bypassParcelCache = Boolean(opts.bypassParcelCache !== undefined ? opts.bypassParcelCache : opts.retryFailed);
 
     if (targetList.length === 0) {
       const emptyScorecard = {
@@ -127,40 +126,90 @@ export function createEnrichService(deps) {
       targetCount: targetList.length,
       totalStored: allListings.length,
       retryFailed: Boolean(opts.retryFailed),
-      forceAll: Boolean(opts.forceAll)
+      forceAll: Boolean(opts.forceAll),
+      bypassParcelCache
     });
 
-    const enriched = await enrichListingsWithGovData(targetList, {
-      overApi,
-      marketEngine: MarketEngine,
-      city: primaryCity,
-      cityBbox,
-      parcelCacheAdapter: db.parcelCacheAdapter,
-      gisCacheAdapter: db.gisCacheAdapter,
-      bypassParcelCache: Boolean(opts.bypassParcelCache),
-      bypassGisCache: Boolean(opts.bypassGisCache),
-      concurrency: opts.concurrency || 3,
-      neighborhoodOldMedianPpsqm: opts.neighborhoodOldMedianPpsqm,
-      onProgress: (p) => {
-        if (typeof opts.onProgress === 'function') {
-          opts.onProgress(p);
-        }
-      }
-    });
-
-    for (let i = 0; i < enriched.length; i++) {
-      const item = enriched[i];
-      if (item && item.canonicalId && item.gov) {
-        db.mergeListingGov(item.canonicalId, item.gov);
-      }
+    const byCity = new Map();
+    for (let i = 0; i < targetList.length; i++) {
+      const item = targetList[i];
+      const itemCity = resolveCanonicalCity(item?.city || opts.city || allListings[0]?.city || 'רמת גן') || 'רמת גן';
+      if (!byCity.has(itemCity)) byCity.set(itemCity, []);
+      byCity.get(itemCity).push({ idx: i, item });
     }
 
-    const sc = enriched.scorecard || {};
+    const enriched = new Array(targetList.length);
+    let completedTotal = 0;
+    const aggSc = {
+      total: targetList.length,
+      verified: 0,
+      unverified: 0,
+      apiErrors: 0,
+      retries: 0,
+      cacheHits: 0,
+      cacheMisses: 0,
+      gisCallMs: null,
+      gisFeatures: 0,
+      gisInside: 0,
+      benchmarksLoaded: 0
+    };
+
+    for (const [groupCity, groupEntries] of byCity.entries()) {
+      const cityBbox = (byCity.size === 1 && opts.cityBbox) ? opts.cityBbox : getCanonicalCityBbox(groupCity);
+      const groupItems = groupEntries.map((e) => e.item);
+      const groupEnriched = await enrichListingsWithGovData(groupItems, {
+        overApi,
+        marketEngine: MarketEngine,
+        city: groupCity,
+        cityBbox,
+        parcelCacheAdapter: db.parcelCacheAdapter,
+        gisCacheAdapter: db.gisCacheAdapter,
+        bypassParcelCache,
+        bypassGisCache: Boolean(opts.bypassGisCache),
+        concurrency: opts.concurrency || 3,
+        neighborhoodOldMedianPpsqm: opts.neighborhoodOldMedianPpsqm,
+        onProgress: (p) => {
+          completedTotal++;
+          if (typeof opts.onProgress === 'function') {
+            opts.onProgress({
+              completed: completedTotal,
+              total: targetList.length,
+              listing: p.listing
+            });
+          }
+        }
+      });
+
+      for (let j = 0; j < groupEntries.length; j++) {
+        const resItem = groupEnriched[j];
+        enriched[groupEntries[j].idx] = resItem;
+        if (resItem && resItem.canonicalId && resItem.gov) {
+          db.mergeListingGov(resItem.canonicalId, resItem.gov);
+        }
+      }
+
+      const gsc = groupEnriched.scorecard || {};
+      aggSc.verified += gsc.verified || 0;
+      aggSc.unverified += gsc.unverified || 0;
+      aggSc.apiErrors += gsc.apiErrors || 0;
+      aggSc.retries += gsc.retries || 0;
+      aggSc.cacheHits += gsc.cacheHits || 0;
+      aggSc.cacheMisses += gsc.cacheMisses || 0;
+      if (typeof gsc.gisCallMs === 'number') {
+        aggSc.gisCallMs = (aggSc.gisCallMs || 0) + gsc.gisCallMs;
+      }
+      aggSc.gisFeatures += gsc.gisFeatures || 0;
+      aggSc.gisInside += gsc.gisInside || 0;
+      aggSc.benchmarksLoaded += gsc.benchmarksLoaded || 0;
+    }
+
+    const totalLookups = aggSc.cacheHits + aggSc.cacheMisses;
     const scorecard = {
-      ...sc,
+      ...aggSc,
+      cacheHitRate: totalLookups > 0 ? Math.round((aggSc.cacheHits / totalLookups) * 1000) / 10 : 0,
       runId,
       type: 'deal-ranker',
-      status: (sc.apiErrors || 0) > 0 ? 'partial' : 'completed',
+      status: aggSc.apiErrors > 0 ? 'partial' : 'completed',
       startedAt,
       finishedAt: new Date().toISOString(),
       elapsedMs: Date.now() - t0
@@ -200,6 +249,14 @@ export function createEnrichService(deps) {
       history: []
     };
     jobs.set(id, job);
+    if (jobs.size > 50) {
+      for (const [oldId, oldJob] of jobs.entries()) {
+        if (jobs.size <= 50) break;
+        if (oldJob.status !== 'running' && oldId !== id) {
+          jobs.delete(oldId);
+        }
+      }
+    }
 
     setTimeout(() => {
       void verifyListings({
@@ -250,6 +307,12 @@ export function createEnrichService(deps) {
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive'
     });
+    if (typeof res.flushHeaders === 'function') {
+      res.flushHeaders();
+    }
+    if (job.status === 'running' && !res.writableEnded) {
+      res.write(': connected\n\n');
+    }
 
     for (const h of job.history) {
       res.write(`event: ${h.eventName}\ndata: ${JSON.stringify(h.payload)}\n\n`);
