@@ -1,0 +1,33 @@
+{
+  "name": "real-estate-simulator",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Local Israeli Real Estate vs. Stock Simulator with Tax Authority & Urban Renewal GIS Pipeline",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "dev": "node --disable-warning=ExperimentalWarning src/server/index.js --dev",
+    "build:ext": "node scripts/build-ext.js",
+    "build": "npm run build:ext && vite build",
+    "start": "node --disable-warning=ExperimentalWarning src/server/index.js",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "diagnose": "node scripts/diagnose.js"
+  },
+  "dependencies": {
+    "chart.js": "^4.4.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "autoprefixer": "^10.4.20",
+    "esbuild": "^0.24.2",
+    "jsdom": "^26.0.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.0",
+    "vitest": "^3.0.0"
+  }
+}

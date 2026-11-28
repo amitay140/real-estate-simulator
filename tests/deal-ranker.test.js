@@ -1,0 +1,380 @@
+import { describe, it, expect } from 'vitest';
+import * as DealRanker from '../src/core/deal-ranker.js';
+import * as MarketEngine from '../src/core/market-engine.js';
+import * as SimEngine from '../src/core/sim-engine.js';
+import { createLogger } from '../src/core/app-logger.js';
+
+describe('DealRanker — Address Parsing, Snapshots, Gov Enrichment, Cache Adapters & Ranking', () => {
+  it('parseIsraeliAddress splits Hebrew streets, house numbers, suffixes & detects incomplete addresses', () => {
+    const p1 = DealRanker.parseIsraeliAddress('רחוב החשמונאים 10, רמת גן');
+    expect(p1.street).toBe('החשמונאים');
+    expect(p1.houseNumber).toBe('10');
+    expect(p1.city).toBe('רמת גן');
+    expect(p1.hasExactAddress).toBe(true);
+
+    const p2 = DealRanker.parseIsraeliAddress('ביאליק 25א, רמת גן');
+    expect(p2.street).toBe('ביאליק');
+    expect(p2.houseNumber).toBe('25');
+    expect(p2.suffix).toBe('א');
+    expect(p2.hasExactAddress).toBe(true);
+
+    const p3 = DealRanker.parseIsraeliAddress('מרכז העיר א, רמת גן');
+    expect(p3.hasExactAddress).toBe(false);
+    expect(p3.houseNumber).toBe('');
+  });
+
+  it('mergeListingSnapshots tracks price drops, days on market & preserves Pass-2 descriptions', () => {
+    const week1 = [{
+      url: 'https://www.yad2.co.il/item/abc123',
+      address: 'החשמונאים 10, רמת גן',
+      price: '₪2,350,000',
+      sqm: 68,
+      rooms: 3,
+      description: 'דירה ישנה עם 80% חתימות לפינוי בינוי',
+      capturedAt: '2026-10-01T10:00:00Z'
+    }];
+    const r1 = DealRanker.mergeListingSnapshots([], week1);
+    expect(r1.listings).toHaveLength(1);
+    expect(r1.addedCount).toBe(1);
+    expect(r1.listings[0].canonicalId).toBe('yad2:abc123');
+
+    const week3 = [{
+      url: 'https://www.yad2.co.il/item/abc123',
+      address: 'החשמונאים 10, רמת גן',
+      price: 2200000,
+      sqm: 68,
+      rooms: 3,
+      description: '',
+      capturedAt: '2026-10-15T10:00:00Z'
+    }];
+    const r2 = DealRanker.mergeListingSnapshots(r1.listings, week3);
+    expect(r2.listings).toHaveLength(1);
+    expect(r2.priceDropsCount).toBe(1);
+    const item = r2.listings[0];
+    expect(item.snapshots).toHaveLength(2);
+    expect(item.priceDeltaIls).toBeCloseTo(-150000, 5);
+    expect(item.daysOnMarket).toBe(14);
+    expect(item.description).toContain('80% חתימות');
+  });
+
+  it('Enriches via OverAPI + ranks GIS-approved old above unapproved & disqualifies already-renewed', async () => {
+    const mockOverApi = {
+      lookupAddress: async ({ street, number }) => {
+        if (street === 'המבדיל' && number === '22') {
+          return { ok: true, first: { identity: { gush: 6204, helka: 410, point: { lon: 34.8163, lat: 32.0921 } }, sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 19 } } }, stat_area: { socio: { eshkol: 7 } } } };
+        }
+        if (street === 'סמדר' && number === '3') {
+          return { ok: true, first: { identity: { gush: 6203, helka: 138, point: { lon: 34.8142, lat: 32.0941 } }, sources: { gazetteer: { fields: { building_year_min: 2024, n_dwellings: 67 } } }, stat_area: { socio: { eshkol: 9 } } } };
+        }
+        if (street === 'החשמונאים' && number === '10') {
+          return { ok: true, first: { identity: { gush: 6128, helka: 733, point: { lon: 34.8120, lat: 32.0810 } }, sources: { gazetteer: { fields: { building_year_min: 1968, n_dwellings: 12 } } }, stat_area: { socio: { eshkol: 8 } } } };
+        }
+        return { ok: true, first: null };
+      },
+      getParcelDeals: async () => ({ ok: true, data: [] }),
+      getUrbanRenewalPolygons: async (lon, lat, opts) => {
+        const d = (opts && opts.delta) || 0.005;
+        if (Math.abs(lon - 34.8163) <= d) {
+          return {
+            ok: true,
+            data: {
+              type: 'FeatureCollection',
+              features: [{
+                type: 'Feature',
+                properties: { ShemMitcha: 'המבדיל', TeurMaslul: 'פינוי בינוי', taarichTok: '2017-07-18', yachadKaya: '55', yachadMutz: '180' },
+                geometry: { type: 'Polygon', coordinates: [[[34.815, 32.091], [34.818, 32.091], [34.818, 32.093], [34.815, 32.093], [34.815, 32.091]]] }
+              }]
+            }
+          };
+        }
+        return { ok: true, data: { type: 'FeatureCollection', features: [] } };
+      }
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: '1', address: 'המבדיל 22, רמת גן', price: 1850000, sqm: 65, rooms: 3 },
+      { id: '2', address: 'סמדר 3, רמת גן', price: 3200000, sqm: 95, rooms: 4 },
+      { id: '3', address: 'החשמונאים 10, רמת גן', price: 2250000, sqm: 68, rooms: 3, llm: { pb_stage_claimed: 'approved' } }
+    ]).listings;
+
+    const enriched = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockOverApi,
+      marketEngine: MarketEngine,
+      neighborhoodOldMedianPpsqm: 31000
+    });
+
+    const ranked = DealRanker.scoreAndRankListings(enriched, {
+      runSimulation: SimEngine.runSimulation,
+      calcIsraeliPurchaseTax: SimEngine.calcIsraeliPurchaseTax,
+      neighborhoodNewPpsqm: 38000,
+      extraInteriorSqm: 12
+    });
+
+    expect(ranked).toHaveLength(3);
+    expect(ranked[0].street).toBe('המבדיל');
+    expect(ranked[0].gov.gisStatus).toBe('approved');
+    expect(ranked[0].score.inferredPbYear).toBe(6);
+    expect(['A', 'B']).toContain(ranked[0].score.dealGrade);
+
+    expect(ranked[1].street).toBe('החשמונאים');
+    expect(ranked[1].score.inferredPbYear).toBe(12);
+    expect(ranked[1].credibilityWarning).toContain('סתירה');
+
+    expect(ranked[2].street).toBe('סמדר');
+    expect(ranked[2].disqualified).toBe(true);
+    expect(ranked[2].score.dealGrade).toBe('Disqualified');
+  });
+
+  it('Phase 5F Real-World Audit Regressions: 1-shot city GIS, per-neighborhood benchmarks, sqm cap, suspicious price & duplicate demotion', async () => {
+    let gisCalls = 0;
+    const mockOverApi5F = {
+      searchDeals: async ({ neighbourhood }) => {
+        if (neighbourhood === 'מרכז העיר ג') {
+          return {
+            ok: true,
+            data: [
+              { date: '2025-05-01', amount: 2200000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1965, portion_fraction: 1 },
+              { date: '2025-06-01', amount: 3650000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-07-01', amount: 3700000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-08-01', amount: 2250000, nature: 'דירה בבית קומות', area_sqm: 70, rooms: 3, year_built: 1968, portion_fraction: 1 },
+              { date: '2025-09-01', amount: 3680000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2025, portion_fraction: 1 }
+            ]
+          };
+        }
+        if (neighbourhood === 'רמת עמידר') {
+          return {
+            ok: true,
+            data: [
+              { date: '2025-05-01', amount: 2000000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1960, portion_fraction: 1 },
+              { date: '2025-06-01', amount: 2600000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-07-01', amount: 2650000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2024, portion_fraction: 1 },
+              { date: '2025-08-01', amount: 2050000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1965, portion_fraction: 1 },
+              { date: '2025-09-01', amount: 2610000, nature: 'דירה בבית קומות', area_sqm: 90, rooms: 4, year_built: 2025, portion_fraction: 1 }
+            ]
+          };
+        }
+        return { ok: true, data: [] };
+      },
+      lookupAddress: async ({ street, number }) => {
+        if (street === 'דרך בן גוריון' && number === '104') {
+          return { ok: true, first: { identity: { gush: 6125, helka: 492, point: { lon: 34.8215, lat: 32.0842 } }, sources: { gazetteer: { fields: { building_year_min: 1950, n_dwellings: 12 } } } } };
+        }
+        if (street === 'שדרות הרב לוין' && number === '16') {
+          return { ok: true, first: { identity: { gush: 6183, helka: 71, point: { lon: 34.8348, lat: 32.0700 } }, sources: { gazetteer: { fields: { building_year_min: 1980, n_dwellings: 16 } } } } };
+        }
+        return { ok: true, first: null };
+      },
+      getParcelDeals: async (gush, helka) => {
+        if (String(gush) === '6125' && String(helka) === '492') {
+          return { ok: true, data: [{ date: '2016-06-20', amount: 600000, nature: 'דירה בבית קומות', area_sqm: 47, rooms: 2.5, year_built: 1950, portion_fraction: 0.5 }] };
+        }
+        return { ok: true, data: [{ date: '2021-07-01', amount: 1800000, nature: 'דירה בבית קומות', area_sqm: 74, rooms: 4, year_built: 1980, portion_fraction: 1 }] };
+      },
+      getUrbanRenewalPolygonsInBbox: async () => {
+        gisCalls++;
+        return {
+          ok: true,
+          data: {
+            type: 'FeatureCollection',
+            features: [{
+              type: 'Feature',
+              properties: { ShemMitcha: 'הרואה הגת רמת גן', TeurMaslul: 'פינוי בינוי', taarichTok: '', yachadKaya: '107', yachadMutz: '326' },
+              geometry: { type: 'Polygon', coordinates: [[[34.820, 32.083], [34.823, 32.083], [34.823, 32.085], [34.820, 32.085], [34.820, 32.083]]] }
+            }]
+          }
+        };
+      }
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: 'levin', address: 'שדרות הרב לוין 16, רמת גן', neighbourhood: 'רמת עמידר', price: 1000000, sqm: 76, rooms: 3 },
+      { id: 'bg104', address: 'דרך בן גוריון 104, רמת גן', neighbourhood: "שכונת בן גוריון, מרכז העיר ג'", price: 1899000, sqm: 95, rooms: 3 },
+      { id: 'unv1', address: 'רמת גן, רמת עמידר, רמת גן', neighbourhood: 'רמת עמידר', price: 1990000, sqm: 110, rooms: 4 },
+      { id: 'unv2', address: 'אריה בן אליעזר, רמת גן', neighbourhood: 'רמת עמידר', price: 1990000, sqm: 110, rooms: 4 }
+    ]).listings;
+
+    const unv1Norm = batch.find((b) => b.sourceId === 'unv1');
+    expect(unv1Norm.street).toBe('');
+    expect(unv1Norm.hasExactAddress).toBe(false);
+
+    const enriched = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockOverApi5F,
+      marketEngine: MarketEngine
+    });
+    expect(gisCalls).toBe(1);
+
+    const ranked = DealRanker.scoreAndRankListings(enriched, {
+      runSimulation: SimEngine.runSimulation,
+      calcIsraeliPurchaseTax: SimEngine.calcIsraeliPurchaseTax,
+      neighborhoodNewPpsqm: 36000,
+      extraInteriorSqm: 12
+    });
+
+    expect(ranked[0].sourceId).toBe('bg104');
+    expect(ranked[0].gov.gisStatus).toBe('declared_in_progress');
+    expect(ranked[0].isSqmInflated).toBe(true);
+    expect(ranked[0].score.effectiveSqm).toBe(54);
+    expect(ranked[0].score.usedNewPpsqm).toBeGreaterThan(40000);
+
+    const levin = ranked.find((r) => r.sourceId === 'levin');
+    expect(levin.isSuspiciousPrice).toBe(true);
+    expect(levin.score.rankTier).toBe(2);
+    expect(levin.score.usedNewPpsqm).toBeLessThan(31000);
+
+    const unv1 = ranked.find((r) => r.sourceId === 'unv1');
+    const unv2 = ranked.find((r) => r.sourceId === 'unv2');
+    expect(unv1.isLikelyDuplicate).toBe(true);
+    expect(unv1.score.rankTier).toBe(2);
+    expect(unv2.isLikelyDuplicate).toBe(false);
+    expect(unv2.score.rankTier).toBe(1);
+  });
+
+  it('Persistent 30d/LRU Parcel Cache avoids repeat API calls, enforces TTL & LRU cap, and emits Pipeline Scorecard', async () => {
+    const storeMem = {};
+    const mockParcelStore = {
+      getItem: (k) => (k in storeMem ? storeMem[k] : null),
+      setItem: (k, v) => { storeMem[k] = String(v); },
+      removeItem: (k) => { delete storeMem[k]; }
+    };
+    let lookupCalls = 0;
+    const mockApi = {
+      lookupAddress: async ({ number }) => {
+        lookupCalls++;
+        return {
+          ok: true,
+          first: {
+            identity: { gush: 6204, helka: Number(number) || 10, point: { lon: 34.8163, lat: 32.0921 } },
+            sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 16 } } }
+          }
+        };
+      },
+      getParcelDeals: async () => ({ ok: true, data: [{ date: '2025-05-01', amount: 2200000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1965, portion_fraction: 1 }] }),
+      getUrbanRenewalPolygonsInBbox: async () => ({ ok: true, data: { type: 'FeatureCollection', features: [] } })
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: 'c1', address: 'המבדיל 22, רמת גן', price: 1950000, sqm: 68, rooms: 3 }
+    ]).listings;
+
+    const testLogger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const t0 = 1700000000000;
+
+    const r1 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0
+    });
+    expect(lookupCalls).toBe(1);
+    expect(r1.scorecard.cacheMisses).toBe(1);
+    expect(r1.scorecard.cacheHits).toBe(0);
+
+    const r2 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0 + 10 * 24 * 60 * 60 * 1000
+    });
+    expect(lookupCalls).toBe(1);
+    expect(r2[0].gov.fromParcelCache).toBe(true);
+    expect(r2.scorecard.cacheHits).toBe(1);
+    expect(r2.scorecard.cacheHitRate).toBe(100);
+    expect(testLogger.getLatestRun().cacheHitRate).toBe(100);
+
+    const r3 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0 + 31 * 24 * 60 * 60 * 1000
+    });
+    expect(lookupCalls).toBe(2);
+    expect(r3.scorecard.cacheMisses).toBe(1);
+
+    const stats = DealRanker.getParcelCacheStats(mockParcelStore, t0 + 31 * 24 * 60 * 60 * 1000);
+    expect(stats.active).toBe(1);
+    expect(stats.maxEntries).toBe(800);
+    expect(stats.ttlDays).toBe(30);
+  });
+
+  it('Pluggable parcelCacheAdapter + gisCacheAdapter + canonical cityBbox reuse across delta runs', async () => {
+    const parcelMap = new Map();
+    const gisMap = new Map();
+    let gisCalls = 0;
+    let parcelLookups = 0;
+    /** @type {{ minLon: number, minLat: number, maxLon: number, maxLat: number } | null} */
+    let lastGisBbox = null;
+
+    const parcelCacheAdapter = {
+      get: async (key) => parcelMap.get(key) || null,
+      set: async (key, entry) => { parcelMap.set(key, entry); }
+    };
+    const gisCacheAdapter = {
+      get: async (cityKey) => gisMap.get(cityKey) || null,
+      set: async (cityKey, fc) => { gisMap.set(cityKey, fc); }
+    };
+
+    const mockApi = {
+      lookupAddress: async ({ street, number }) => {
+        parcelLookups++;
+        return {
+          ok: true,
+          first: {
+            identity: { gush: 6204, helka: Number(number), point: { lon: 34.8163, lat: 32.0921 } },
+            sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 12 } } }
+          }
+        };
+      },
+      getParcelDeals: async () => ({ ok: true, data: [] }),
+      getUrbanRenewalPolygonsInBbox: async (minLon, minLat, maxLon, maxLat) => {
+        gisCalls++;
+        lastGisBbox = { minLon, minLat, maxLon, maxLat };
+        return {
+          ok: true,
+          data: {
+            type: 'FeatureCollection',
+            features: [{
+              type: 'Feature',
+              properties: { ShemMitcha: 'המבדיל', taarichTok: '2017-07-18', yachadKaya: '55', yachadMutz: '180' },
+              geometry: { type: 'Polygon', coordinates: [[[34.815, 32.091], [34.818, 32.091], [34.818, 32.093], [34.815, 32.093], [34.815, 32.091]]] }
+            }]
+          }
+        };
+      }
+    };
+
+    expect(DealRanker.resolveCanonicalCity('תל-אביב')).toBe('תל אביב -יפו');
+    expect(DealRanker.getCanonicalCityBbox('רמת גן')).toBeTruthy();
+
+    const batch1 = DealRanker.mergeListingSnapshots([], [
+      { id: 'p1', address: 'המבדיל 22, רמת גן', price: 1900000, sqm: 65, rooms: 3 }
+    ]).listings;
+    await DealRanker.enrichListingsWithGovData(batch1, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelCacheAdapter,
+      gisCacheAdapter
+    });
+    expect(gisCalls).toBe(1);
+    expect(parcelLookups).toBe(1);
+    // Expanded to canonical Ramat Gan bbox even for a 1-building batch
+    expect(lastGisBbox.minLon).toBeLessThanOrEqual(34.795);
+    expect(lastGisBbox.maxLon).toBeGreaterThanOrEqual(34.858);
+
+    // Second run with a DIFFERENT building in Ramat Gan reuses city-wide GIS cache -> 0 GIS calls!
+    const batch2 = DealRanker.mergeListingSnapshots([], [
+      { id: 'p2', address: 'המבדיל 24, רמת גן', price: 1950000, sqm: 67, rooms: 3 }
+    ]).listings;
+    const res2 = await DealRanker.enrichListingsWithGovData(batch2, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelCacheAdapter,
+      gisCacheAdapter
+    });
+    expect(gisCalls).toBe(1);
+    expect(parcelLookups).toBe(2);
+    expect(res2[0].gov.gisStatus).toBe('approved');
+  });
+});
