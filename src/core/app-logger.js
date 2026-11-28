@@ -25,7 +25,8 @@ const SECRET_KEY_RE = /api.?key|token|secret|password|authorization|bearer/i;
 export function redactString(str) {
   return String(str)
     .replace(/([?&](?:key|api_key|apikey|token|secret)=)[^&\s"']+/gi, '$1[REDACTED]')
-    .replace(/(AIza[0-9A-Za-z\-_]{20,})/g, '[REDACTED_API_KEY]');
+    .replace(/(AIza[0-9A-Za-z\-_]{20,})/g, '[REDACTED_API_KEY]')
+    .replace(/(Bearer\s+)[A-Za-z0-9._\-~+/]+=*/gi, '$1[REDACTED]');
 }
 
 export function redactSecrets(val, depth = 0) {

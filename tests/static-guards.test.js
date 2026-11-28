@@ -1,0 +1,104 @@
+import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const rootDir = path.resolve(__dirname, '..');
+
+function walkJsFiles(dir) {
+  const out = [];
+  if (!fs.existsSync(dir)) return out;
+  const entries = fs.readdirSync(dir, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      out.push(...walkJsFiles(full));
+    } else if (entry.isFile() && entry.name.endsWith('.js')) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
+  const html = fs.readFileSync(path.join(rootDir, 'index.html'), 'utf8');
+  const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
+  const clientFiles = walkJsFiles(path.join(rootDir, 'src/client'));
+  const allSrcFiles = walkJsFiles(path.join(rootDir, 'src'));
+  const extFiles = walkJsFiles(path.join(rootDir, 'chrome-extension'));
+
+  it('All getElementById(...) and getEl(...) references in src/client/**/*.js match an id="..." in index.html', () => {
+    const missing = [];
+    for (const file of clientFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      const rel = path.relative(rootDir, file);
+      for (const m of src.matchAll(/\b(?:getElementById|getEl)\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+        if (!htmlIds.has(m[1])) {
+          missing.push(`${rel}:${m[1]}`);
+        }
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('index.html has zero inline <script> bodies and zero inline on*= event attributes', () => {
+    const inlineScripts = [...html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].filter(
+      (m) => m[2].trim().length > 0 || !/\bsrc=/.test(m[1])
+    );
+    expect(inlineScripts).toHaveLength(0);
+
+    const inlineOnHandlers = html.match(/\son(?:click|input|change|submit|focus|blur|keydown|keyup|pointerdown|mousedown)=/gi) || [];
+    expect(inlineOnHandlers).toHaveLength(0);
+  });
+
+  it('src/client/**/*.js emits zero inline on*= HTML attributes', () => {
+    const violations = [];
+    const inlineHandlerRe = /\son(?:click|input|change|submit|focus|blur|keydown|keyup|pointerdown|mousedown)=/gi;
+    for (const file of clientFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      const hits = src.match(inlineHandlerRe);
+      if (hits && hits.length > 0) {
+        violations.push(`${path.relative(rootDir, file)} (${hits.length})`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('Zero silent empty catch blocks across src/**/*.js and chrome-extension/*.js', () => {
+    const emptyCatchRe = /catch\s*(?:\([^)]*\))?\s*\{\s*\}/g;
+    const violations = [];
+    for (const file of [...allSrcFiles, ...extFiles]) {
+      const src = fs.readFileSync(file, 'utf8');
+      const hits = src.match(emptyCatchRe);
+      if (hits && hits.length > 0) {
+        violations.push(`${path.relative(rootDir, file)} (${hits.length})`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+
+  it('Zero emojis across index.html, src/**/*.js, and chrome-extension/*.{html,js}', () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
+    const violations = [];
+
+    const htmlHits = html.match(emojiRe);
+    if (htmlHits && htmlHits.length > 0) violations.push(`index.html (${htmlHits.length})`);
+
+    const extHtmlPath = path.join(rootDir, 'chrome-extension/popup.html');
+    if (fs.existsSync(extHtmlPath)) {
+      const popHtml = fs.readFileSync(extHtmlPath, 'utf8');
+      const hits = popHtml.match(emojiRe);
+      if (hits && hits.length > 0) violations.push(`chrome-extension/popup.html (${hits.length})`);
+    }
+
+    for (const file of [...allSrcFiles, ...extFiles]) {
+      const src = fs.readFileSync(file, 'utf8');
+      const hits = src.match(emojiRe);
+      if (hits && hits.length > 0) {
+        violations.push(`${path.relative(rootDir, file)} (${hits.length})`);
+      }
+    }
+    expect(violations).toEqual([]);
+  });
+});

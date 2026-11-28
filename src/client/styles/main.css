@@ -1,0 +1,72 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  font-family: 'Heebo', system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: #0d0e12;
+  color: #e2e8f0;
+}
+
+.tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+.terminal-card {
+  background: #13151c;
+  border: 1px solid #22252f;
+}
+
+input[type='range'] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: #232632;
+  height: 4px;
+  border-radius: 999px;
+  outline: none;
+}
+
+input[type='range']::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 2px solid #6366f1;
+  cursor: pointer;
+}
+
+.heatmap-cell {
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+  cursor: pointer;
+}
+
+.heatmap-cell:hover {
+  transform: scale(1.03);
+  box-shadow: 0 0 0 1.5px #818cf8;
+  z-index: 10;
+}
+
+.heatmap-active {
+  box-shadow: 0 0 0 2px #818cf8 !important;
+  font-weight: 700;
+}
+
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+::-webkit-scrollbar-track {
+  background: #0d0e12;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #262a36;
+  border-radius: 4px;
+}
