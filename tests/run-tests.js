@@ -1863,6 +1863,18 @@
     const extManifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
     assert(extManifest.version === '1.3.3', 'Extension manifest bumped to v1.3.3');
     assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
+
+    // Verify 1-click Pass-2 batch opener picks only non-disqualified top ads missing descriptions (capped at 5)
+    const openedUrls = [];
+    mockScope.open = (u) => { openedUrls.push(u); return {}; };
+    drUi.rankerState.ranked = [
+      { canonicalId: '1', url: 'https://www.yad2.co.il/realestate/item/a1', description: 'תיאור קיים ארוך מספיק', disqualified: false },
+      { canonicalId: '2', url: 'https://www.yad2.co.il/realestate/item/a2', description: '', disqualified: true },
+      { canonicalId: '3', url: 'https://www.yad2.co.il/realestate/item/a3', description: '', disqualified: false },
+      { canonicalId: '4', url: 'https://www.yad2.co.il/realestate/item/a4', description: '', disqualified: false }
+    ];
+    const openRes = drUi.openTopAdsForPass2(5);
+    assert(openRes.opened === 2 && openedUrls.length === 2 && openedUrls[0].endsWith('/a3') && openedUrls[1].endsWith('/a4'), 'Opened only active top ads missing Pass-2 descriptions');
   });
 
   log('\n=== Redesign Phase R5: Phase 6 GIS-First Explorer Seam & Full Guardrails ===');

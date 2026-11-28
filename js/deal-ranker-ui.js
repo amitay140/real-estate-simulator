@@ -651,6 +651,70 @@
     );
   }
 
+  function getTopShortlistMissingPass2(topN) {
+    const cap = Math.max(1, Number(topN) || 10);
+    const topActive = rankerState.ranked
+      .filter(function (r) { return r && !r.disqualified && r.url; })
+      .slice(0, cap);
+    const missing = topActive.filter(function (r) {
+      return !r.description || String(r.description).trim().length < 10;
+    });
+    return { topActive, missing };
+  }
+
+  function updateOpenTopPass2Button() {
+    const btn = getEl('dr-btn-open-top-pass2');
+    if (!btn) return;
+    const info = getTopShortlistMissingPass2(10);
+    if (info.topActive.length === 0) {
+      btn.classList.add('hidden');
+      return;
+    }
+    btn.classList.remove('hidden');
+    if (info.missing.length === 0) {
+      btn.textContent = info.topActive.length + '/' + info.topActive.length + ' מובילות עם תיאור';
+      btn.className = 'px-3 py-2 rounded-lg bg-emerald-500/10 border border-emerald-500/35 text-emerald-300 font-semibold transition tnum';
+    } else {
+      const nextCount = Math.min(5, info.missing.length);
+      btn.textContent = 'פתח ' + nextCount + ' מובילות ללא תיאור (' + (info.topActive.length - info.missing.length) + '/' + info.topActive.length + ') ↗';
+      btn.className = 'px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-200 font-semibold transition tnum';
+    }
+  }
+
+  function openTopAdsForPass2(batchLimit) {
+    const cap = Math.max(1, Math.min(5, Number(batchLimit) || 5));
+    const info = getTopShortlistMissingPass2(10);
+    if (info.topActive.length === 0) {
+      setStatus('אין מודעות פעילות לפתיחה.', 'warn');
+      return { opened: 0, blocked: 0 };
+    }
+    if (info.missing.length === 0) {
+      setStatus('לכל ' + info.topActive.length + ' המודעות המובילות כבר יש תיאור (Pass 2) — ניתן לייצא ל-LLM.', 'success');
+      return { opened: 0, blocked: 0 };
+    }
+    const targets = info.missing.slice(0, cap);
+    let opened = 0;
+    let blocked = 0;
+    targets.forEach(function (item) {
+      const win = typeof globalRoot.open === 'function' ? globalRoot.open(item.url, '_blank', 'noopener') : null;
+      if (win) opened++;
+      else blocked++;
+    });
+    logUi('info', 'open_top_pass2_batch', { requested: targets.length, opened, blocked });
+    if (blocked > 0) {
+      setStatus(
+        'כרום חסם ' + blocked + ' חלונות קופצים — אשר "אפשר תמיד חלונות קופצים" בשורת הכתובת ולחץ שוב.',
+        'warn'
+      );
+    } else {
+      setStatus(
+        'נפתחו ' + opened + ' המודעות המובילות ללא תיאור — ההקלטה הפסיבית תקלוט את התיאורים ותסנכרן אוטומטית.',
+        'info'
+      );
+    }
+    return { opened, blocked };
+  }
+
   function rescoreAndRender() {
     if (!globalRoot.DealRanker) return;
     const cfg = getControlsConfig();
@@ -658,6 +722,7 @@
     rankerState.ranked = globalRoot.DealRanker.scoreAndRankListings(rankerState.listings, cfg);
     renderTable();
     updateRetryFailedButton();
+    updateOpenTopPass2Button();
   }
 
   function exportShortlistJson() {
@@ -1060,6 +1125,7 @@
     toggleLlmDrawer,
     renderSearchProgress,
     openNextPagesBatch,
+    openTopAdsForPass2,
     fetchNeighborhoodBenchmark,
     importRawListings,
     clearAllListings,
