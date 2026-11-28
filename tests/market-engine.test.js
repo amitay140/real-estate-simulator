@@ -462,4 +462,64 @@ describe('MarketEngine — Cleaning, Standard-21 Uplift, GIS & Parcels', () => {
     expect(insideParcels).toHaveLength(1);
     expect(insideParcels[0].parcelKey).toBe('6126/10');
   });
+
+  it('enrichAndClassifyComplexes guards against column-shifted tabular rows (live over.org.il 5009236 regression) & non-HTTP URLs', () => {
+    const fc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: {
+            MisparProj: '5009236',
+            ShemMitcha: 'רג/1811 - קריניצי 109, 111; יוסף הגלילי 20 ; פינוי בינוי',
+            Yeshuv: 'רמת גן',
+            plan_name: '506-0696336',
+            Kishur: 'https://mavat.iplan.gov.il/SV4/1/5000969891/310',
+            TeurMaslul: 'פינוי בינוי',
+            TeurSugMas: 'מיסוי',
+            taarichTok: '2025-06-22',
+            yachadKaya: '59',
+            yachadMutz: '190',
+            YachadTosa: '131'
+          },
+          geometry: { type: 'Polygon', coordinates: [[[34.815, 32.080], [34.817, 32.080], [34.817, 32.082], [34.815, 32.082], [34.815, 32.080]]] }
+        }
+      ]
+    };
+
+    const shiftedRows = [
+      {
+        MisparMitham: '5009236',
+        Yeshuv: 'רמת גן',
+        SemelYeshuv: '8600',
+        ShemMitcham: 'רג/1811 - קריניצי 109, 111',
+        YachadKayam: 'יוסף הגלילי 20',
+        YachadTosafti: 'פינוי בינוי',
+        YachadMutza: '59',
+        TaarichHachraza: '118',
+        MisparTochnit: '190',
+        KishurLatar: '29/04/2026',
+        SachHeterim: '506-0696336',
+        KishurLaMapa: 'https://mavat.iplan.gov.il/SV4/1/5000969891/310',
+        Maslul: '',
+        ShnatMatanTokef: 'https://www.govmap.gov.il/map.html?lay=ADD_PROJECTS_UR_MUCHRAZ&bs=moch_projects|MISPARPROJECT~5009236',
+        Bebitzua: 'מיסוי',
+        Status: '2025'
+      }
+    ];
+
+    const res = MarketEngine.enrichAndClassifyComplexes(fc, shiftedRows, { city: 'רמת גן' });
+    expect(res.totalAll).toBe(1);
+    const c = res.complexes[0];
+    expect(c.stage).toBe('approved_pre_permit');
+    expect(c.existingUnits).toBe(59);
+    expect(c.proposedUnits).toBe(190);
+    expect(c.addedUnits).toBe(131);
+    expect(c.unitMultiplier).toBeCloseTo(190 / 59, 2);
+    expect(c.approvalYear).toBe('2025');
+    expect(c.planName).toBe('506-0696336');
+    expect(c.mavatUrl).toBe('https://mavat.iplan.gov.il/SV4/1/5000969891/310');
+    expect(c.govMapUrl).toContain('https://www.govmap.gov.il/');
+    expect(c.tabularStatus).toBe('');
+  });
 });

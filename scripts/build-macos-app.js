@@ -85,7 +85,7 @@ export PATH="$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:
 if ! /usr/bin/curl -sf --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
   /bin/mkdir -p "$REPO_ROOT/data/logs"
   cd "$REPO_ROOT" || exit 1
-  nohup "$NODE_BIN" --disable-warning=ExperimentalWarning "$REPO_ROOT/src/server/index.js" >> "$REPO_ROOT/data/logs/app-launcher.log" 2>&1 </dev/null &
+  nohup "$NODE_BIN" --disable-warning=ExperimentalWarning "$REPO_ROOT/src/server/index.js" >> "$REPO_ROOT/data/logs/app-launcher.log" 2>&1 </dev/null &!
   for i in {1..30}; do
     if /usr/bin/curl -sf --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
       break
@@ -95,7 +95,7 @@ if ! /usr/bin/curl -sf --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
 fi
 
 focus_chrome_tab() {
-  /usr/bin/osascript - "$APP_URL" <<'APPLESCRIPT'
+  exec /usr/bin/osascript - "$APP_URL" <<'APPLESCRIPT'
 on run argv
   set targetUrl to item 1 of argv
   if application "Google Chrome" is not running then
@@ -107,7 +107,8 @@ on run argv
       set tabIdx to 0
       repeat with t in tabs of w
         set tabIdx to tabIdx + 1
-        if (URL of t) starts with "http://127.0.0.1:${port}" then
+        set tabUrl to URL of t
+        if (tabUrl starts with "http://127.0.0.1:${port}/") or (tabUrl is "http://127.0.0.1:${port}") or (tabUrl starts with "http://localhost:${port}/") then
           set active tab index of w to tabIdx
           set index of w to 1
           return "focused"

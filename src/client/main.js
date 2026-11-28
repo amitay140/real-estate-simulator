@@ -259,7 +259,10 @@ export function bootstrapClientApp(options = {}) {
     document: doc,
     marketUI,
     simulatorUI,
-    getListings: () => dealRankerUI.getState().listings
+    getListings: () => {
+      const st = dealRankerUI.getState();
+      return st.scored.length > 0 ? st.scored : st.listings;
+    }
   });
 
   const debugUI = createDebugUI({

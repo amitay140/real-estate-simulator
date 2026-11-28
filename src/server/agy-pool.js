@@ -326,8 +326,8 @@ export function createAgyPool(options = {}) {
         '--disable-slash-commands',
         '--print-timeout', `${timeoutSec}s`,
         '--model', job.model,
-        '--print', prompt,
-        '--log-file', slotLogFile
+        '--log-file', slotLogFile,
+        '--print', prompt
       ];
 
       let child;
@@ -436,6 +436,7 @@ export function createAgyPool(options = {}) {
     });
 
     if (job.queue.length === 0) {
+      job.finalized = true;
       job.status = 'completed';
       job.finishedMs = Date.now();
       job.finishedAt = new Date().toISOString();
@@ -732,6 +733,7 @@ export function createAgyPool(options = {}) {
         pendingTimers.delete(timer);
         if (closed) return;
         void executeJob(job).catch((err) => {
+          job.finalized = true;
           job.status = 'error';
           job.finishedMs = Date.now();
           job.finishedAt = new Date().toISOString();
@@ -812,7 +814,7 @@ export function createAgyPool(options = {}) {
     if (typeof res.flushHeaders === 'function') {
       res.flushHeaders();
     }
-    if (job.status === 'running' && !res.writableEnded) {
+    if (!job.finalized && !res.writableEnded) {
       res.write(': connected\n\n');
     }
 
@@ -821,7 +823,7 @@ export function createAgyPool(options = {}) {
       const h = job.history[i];
       res.write(`event: ${h.eventName}\ndata: ${JSON.stringify(h.payload)}\n\n`);
     }
-    if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'error') {
+    if (job.finalized) {
       if (!res.writableEnded) res.end();
       return true;
     }
@@ -829,7 +831,7 @@ export function createAgyPool(options = {}) {
     activeStreams.add(res);
     const writeChunk = (chunk) => {
       if (!res.writableEnded) res.write(chunk);
-      if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'error') {
+      if (job.finalized) {
         job.listeners.delete(writeChunk);
         activeStreams.delete(res);
         if (!res.writableEnded) res.end();

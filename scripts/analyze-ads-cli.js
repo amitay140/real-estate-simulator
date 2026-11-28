@@ -13,7 +13,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createAgyPool, DEFAULT_AGY_MODEL } from '../src/server/agy-pool.js';
 
 function expandHome(rawPath) {
@@ -122,7 +122,7 @@ export async function runAnalyzeAdsCli(argv = process.argv.slice(2), deps = {}) 
     savePipelineRun: () => true
   };
 
-  const rootDir = deps.rootDir || path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+  const rootDir = deps.rootDir || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   const pool = createAgyPool({
     db: memDb,
     rootDir,

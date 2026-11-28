@@ -555,6 +555,9 @@ export function createDealRankerUI(deps = {}) {
     clearAutoTimers();
     rankerState.pendingAutoVerify = false;
     rankerState.clearSeq++;
+    if (rankerState.activeAgyJobId) {
+      void cancelAgyAnalysis();
+    }
     rankerState.listings = [];
     rankerState.scored = [];
     rankerState.searchMeta = {};
@@ -824,8 +827,18 @@ export function createDealRankerUI(deps = {}) {
 
       if (rankerState.clearSeq !== startClearSeq) return res;
       if (res && Array.isArray(res.listings)) {
+        const localById = new Map(rankerState.listings.map((item) => [item.canonicalId, item]));
         const serverById = new Map(res.listings.map((item) => [item.canonicalId, item]));
-        const merged = res.listings.slice();
+        const merged = res.listings.map((srvItem) => {
+          const localItem = localById.get(srvItem.canonicalId);
+          if (!localItem) return srvItem;
+          return {
+            ...localItem,
+            ...srvItem,
+            gov: srvItem.gov || localItem.gov,
+            llm: srvItem.llm || localItem.llm
+          };
+        });
         for (let i = 0; i < rankerState.listings.length; i++) {
           const localItem = rankerState.listings[i];
           if (localItem && !serverById.has(localItem.canonicalId)) {
@@ -913,8 +926,18 @@ export function createDealRankerUI(deps = {}) {
         });
         if (rankerState.clearSeq !== startClearSeq) return;
         if (res && Array.isArray(res.listings)) {
+          const localById = new Map(rankerState.listings.map((item) => [item.canonicalId, item]));
           const serverById = new Map(res.listings.map((item) => [item.canonicalId, item]));
-          const merged = res.listings.slice();
+          const merged = res.listings.map((srvItem) => {
+            const localItem = localById.get(srvItem.canonicalId);
+            if (!localItem) return srvItem;
+            return {
+              ...localItem,
+              ...srvItem,
+              gov: srvItem.gov || localItem.gov,
+              llm: srvItem.llm || localItem.llm
+            };
+          });
           for (let i = 0; i < rankerState.listings.length; i++) {
             const localItem = rankerState.listings[i];
             if (localItem && !serverById.has(localItem.canonicalId)) {
@@ -964,6 +987,7 @@ export function createDealRankerUI(deps = {}) {
         }
       });
 
+      if (rankerState.clearSeq !== startClearSeq) return;
       const byId = new Map(enrichedSubset.map((item) => [item.canonicalId, item]));
       rankerState.listings = rankerState.listings.map((item) => byId.get(item.canonicalId) || item);
       rescoreAndRender();
@@ -1034,6 +1058,12 @@ export function createDealRankerUI(deps = {}) {
     const cfg = getUnderwritingConfig();
     rankerState.scored = dealRanker.scoreAndRankListings(rankerState.listings, cfg);
     renderTable();
+    if (appStore && typeof appStore.emit === 'function') {
+      appStore.emit('ranker:updated', {
+        listings: rankerState.scored,
+        count: rankerState.scored.length
+      });
+    }
   }
 
   function exportShortlistJson() {
@@ -1584,7 +1614,8 @@ export function createDealRankerUI(deps = {}) {
     if (rankerState.pendingExtensionQueue.length > 0) {
       const queued = rankerState.pendingExtensionQueue.splice(0);
       queued.forEach((evt) => handleExtensionSyncMessage(evt));
-    } else if (isAutoVerifyEnabled() && rankerState.listings.some(needsDeltaVerify)) {
+    }
+    if (isAutoVerifyEnabled() && rankerState.listings.some(needsDeltaVerify)) {
       scheduleAutoVerify();
     }
   }

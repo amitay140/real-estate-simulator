@@ -493,4 +493,23 @@ describe('DealRanker — Address Parsing, Snapshots, Gov Enrichment, Cache Adapt
     expect(verdict.topPicks.some((p) => p.hasSevereRedFlag)).toBe(false);
     expect(verdict.topPicks[0].nextStepHe).toContain('506-111');
   });
+
+  it('detectSevereRedFlags handles Hebrew plurals, masculine נקי, and chained negations accurately', () => {
+    expect(DealRanker.detectSevereRedFlags({ description: 'דירה עם דיירים מוגנים בבניין' })).toEqual({
+      hasSevereRedFlag: true,
+      matchedFlags: ['דייר מוגן']
+    });
+    expect(DealRanker.detectSevereRedFlags({ description: 'נמכר חלק מהדירה בלבד' })).toEqual({
+      hasSevereRedFlag: true,
+      matchedFlags: ['חלק מדירה']
+    });
+    expect(DealRanker.detectSevereRedFlags({ description: 'נכס נקי מדייר מוגן, ללא דייר מוגן ודמי מפתח, ללא זכות מגורים לכל החיים' })).toEqual({
+      hasSevereRedFlag: false,
+      matchedFlags: []
+    });
+    // Positive trap after negated clause must still trigger!
+    const mixed = DealRanker.detectSevereRedFlags({ description: 'ללא דייר מוגן, אך נמכרת בדמי מפתח' });
+    expect(mixed.hasSevereRedFlag).toBe(true);
+    expect(mixed.matchedFlags).toEqual(['דמי מפתח']);
+  });
 });

@@ -180,6 +180,7 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
         expect(c.opts.detached).toBe(true);
         expect(c.opts.env.LANG).toBe('en_US.UTF-8');
         expect(c.logFile).toMatch(/agy-worker-[1-4]\.log$/);
+        expect(c.args.indexOf('--log-file')).toBeLessThan(c.args.indexOf('--print'));
       }
 
       const stored = db.getListings();
@@ -416,5 +417,67 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
     const enriched = JSON.parse(fs.readFileSync(outPath, 'utf8'));
     expect(enriched.listings[0].llm.pb_stage_claimed).toBe('approved');
     expect(enriched.listings[0].llm.condition).toBe('needs_renovation');
+  });
+
+  it('SSE stream emits event: cancelled even when child exits asynchronously after cancelJob', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    const db = createAppDb({ dbPath: path.join(dir, 'async-cancel.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'app.jsonl') });
+    db.upsertListings([{
+      sourceId: 'ac1',
+      street: 'ביאליק',
+      houseNumber: '10',
+      city: 'רמת גן',
+      price: 2100000,
+      rooms: 3,
+      sqm: 68,
+      description: 'בניין עם תב"ע מאושרת'
+    }]);
+
+    let pidSeq = 61000;
+    const delayedKillSpawn = () => {
+      /** @type {any} */
+      const child = new EventEmitter();
+      child.pid = ++pidSeq;
+      child.stdout = new EventEmitter();
+      child.stderr = new EventEmitter();
+      child.kill = () => {
+        // Simulate real OS child taking 40ms to exit after SIGTERM
+        setTimeout(() => child.emit('close', null), 40);
+      };
+      return child;
+    };
+
+    const agyPool = createAgyPool({ db, logger, rootDir: dir, agyBin: fakeBin, staggerMs: 0, spawnImpl: delayedKillSpawn });
+    const srv = createAppServer({ rootDir: dir, distDir, db, logger, agyPool, port: 0, skipBuildCheck: true });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      const startRes = await fetch(`${base}/api/analyze-agy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true })
+      });
+      const { jobId, streamUrl } = await startRes.json();
+      await new Promise((r) => setTimeout(r, 30));
+
+      const cancelRes = await fetch(`${base}/api/agy/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' });
+      expect(cancelRes.status).toBe(200);
+
+      // Connect SSE right after cancel while child has not exited yet -> must still receive event: cancelled
+      const sseRes = await fetch(`${base}${streamUrl}`);
+      const sseText = await sseRes.text();
+      expect(sseText).toContain('event: cancelled');
+    } finally {
+      await srv.close();
+      db.close();
+    }
   });
 });

@@ -1012,15 +1012,15 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
   return results;
 }
 
-const SEVERE_RED_FLAG_TERMS = [
-  'דייר מוגן',
-  'דמי מפתח',
-  'זכות מגורים',
-  'ללא שכירות',
-  'לכל החיים',
-  'בעלות חלקית',
-  'חלק מדירה',
-  'שותפות במושע'
+const SEVERE_RED_FLAG_MATCHERS = [
+  { label: 'דייר מוגן', re: /דייר(?:ים)?\s*מוג(?:ן|נים)/ },
+  { label: 'דמי מפתח', re: /דמי\s*מפתח/ },
+  { label: 'זכות מגורים', re: /זכות\s*מגורים/ },
+  { label: 'ללא שכירות', re: /ללא\s*שכירות/ },
+  { label: 'לכל החיים', re: /לכל\s*החיים/ },
+  { label: 'בעלות חלקית', re: /בעלות\s*חלקית/ },
+  { label: 'חלק מדירה', re: /חלק\s*מ(?:ה)?דירה/ },
+  { label: 'שותפות במושע', re: /שותפות\s*במושע/ }
 ];
 
 const PB_MENTION_RE = /(?:פינוי[\s-]*בינוי|התחדשות\s*עירונית|תמ["״']א|פ["״']ב|תב["״']ע|מתחם\s*מאושר)/;
@@ -1043,9 +1043,10 @@ export function detectSevereRedFlags(item) {
   for (let i = 0; i < sources.length; i++) {
     const txt = sources[i];
     if (!txt) continue;
-    for (let j = 0; j < SEVERE_RED_FLAG_TERMS.length; j++) {
-      if (txt.includes(SEVERE_RED_FLAG_TERMS[j])) {
-        matched.add(SEVERE_RED_FLAG_TERMS[j]);
+    for (let j = 0; j < SEVERE_RED_FLAG_MATCHERS.length; j++) {
+      const m = SEVERE_RED_FLAG_MATCHERS[j];
+      if (m.re.test(txt)) {
+        matched.add(m.label);
       }
     }
   }

@@ -1318,31 +1318,65 @@ export function enrichAndClassifyComplexes(featureCollection, tabularRows = [], 
   const tabByName = new Map();
 
   const cleanCell = (v) => String(v ?? '').replace(/[\s\u00a0]+/g, ' ').trim();
+  const safeHttpUrl = (v) => {
+    const s = cleanCell(v);
+    return /^https?:\/\//i.test(s) ? s : '';
+  };
+  const isDigitsOnlyOrEmpty = (v) => {
+    const s = cleanCell(v).replace(/,/g, '');
+    return s === '' || /^\d+$/.test(s);
+  };
   for (let i = 0; i < rows.length; i++) {
     const r = rows[i];
     if (!r || typeof r !== 'object') continue;
     const pid = cleanCell(r.MisparMitham);
     const cityStr = cleanCell(r.Yeshuv);
     const cityCanon = resolveCityCatalogEntry(r.SemelYeshuv || cityStr)?.key || cleanCityMatchStr(cityStr);
-    const plan = cleanCell(r.MisparTochnit);
+    const rawExisting = cleanCell(r.YachadKayam);
+    const rawAdded = cleanCell(r.YachadTosafti);
+    const rawProposed = cleanCell(r.YachadMutza);
+    const rawDecl = cleanCell(r.TaarichHachraza);
+    const rawPlan = cleanCell(r.MisparTochnit);
+    const rawMavat = cleanCell(r.KishurLatar);
+    const rawPermits = cleanCell(r.SachHeterim);
+    const rawGovMap = cleanCell(r.KishurLaMapa);
+    const rawMaslul = cleanCell(r.Maslul);
+    const rawApprovalYear = cleanCell(r.ShnatMatanTokef);
+    const rawInExec = cleanCell(r.Bebitzua);
+    const rawStatus = cleanCell(r.Status);
     const name = cleanCell(r.ShemMitcham);
+
+    const isShiftedRow =
+      /^https?:\/\//i.test(rawApprovalYear) ||
+      !isDigitsOnlyOrEmpty(rawExisting) ||
+      !isDigitsOnlyOrEmpty(rawAdded) ||
+      !isDigitsOnlyOrEmpty(rawPermits) ||
+      (rawMavat !== '' && !/^https?:\/\//i.test(rawMavat));
+
+    const validApprovalYear = /^\d{4}$/.test(rawApprovalYear) ? rawApprovalYear : '';
+    const plan = isShiftedRow ? '' : rawPlan;
+    const mavatUrl = isShiftedRow
+      ? (safeHttpUrl(rawGovMap).includes('mavat') ? safeHttpUrl(rawGovMap) : '')
+      : safeHttpUrl(rawMavat);
+    const govMapUrl = isShiftedRow ? safeHttpUrl(rawApprovalYear) : safeHttpUrl(rawGovMap);
+
     const cleanedRow = {
       projectId: pid,
       city: cityStr,
       semelYeshuv: cleanCell(r.SemelYeshuv),
       name,
-      existingUnits: toNum(r.YachadKayam) || null,
-      addedUnits: toNum(r.YachadTosafti) || null,
-      proposedUnits: toNum(r.YachadMutza) || null,
-      declarationDate: cleanCell(r.TaarichHachraza),
+      existingUnits: isShiftedRow ? null : (toNum(rawExisting) || null),
+      addedUnits: isShiftedRow ? null : (toNum(rawAdded) || null),
+      proposedUnits: isShiftedRow ? null : (toNum(rawProposed) || null),
+      declarationDate: isShiftedRow ? '' : rawDecl,
       planName: plan,
-      mavatUrl: cleanCell(r.KishurLatar),
-      permitsCount: toNum(r.SachHeterim),
-      govMapUrl: cleanCell(r.KishurLaMapa),
-      subTrack: cleanCell(r.Maslul),
-      approvalYear: cleanCell(r.ShnatMatanTokef),
-      inExecution: cleanCell(r.Bebitzua),
-      tabularStatus: cleanCell(r.Status)
+      mavatUrl,
+      permitsCount: isShiftedRow ? 0 : toNum(rawPermits),
+      govMapUrl,
+      subTrack: isShiftedRow ? rawInExec : rawMaslul,
+      approvalYear: validApprovalYear,
+      inExecution: isShiftedRow ? '' : rawInExec,
+      tabularStatus: (isShiftedRow && /^\d{4}$/.test(rawStatus)) ? '' : rawStatus
     };
     if (pid) tabById.set(pid, cleanedRow);
     if (plan) tabByPlan.set(cityCanon + '|' + plan, cleanedRow);
@@ -1432,7 +1466,7 @@ export function enrichAndClassifyComplexes(featureCollection, tabularRows = [], 
       permitsCount: tab?.permitsCount || 0,
       inExecution: tab?.inExecution || '',
       tabularStatus: tab?.tabularStatus || '',
-      mavatUrl: meta.mavatUrl || tab?.mavatUrl || '',
+      mavatUrl: safeHttpUrl(meta.mavatUrl) || tab?.mavatUrl || '',
       govMapUrl: tab?.govMapUrl || (meta.projectId ? `https://www.govmap.gov.il/map.html?lay=ADD_PROJECTS_UR_MUCHRAZ&bs=moch_projects|MISPARPROJECT~${encodeURIComponent(meta.projectId)}` : ''),
       yad2SearchUrl: buildNationalYad2SearchUrl(effectiveSemel),
       stage,

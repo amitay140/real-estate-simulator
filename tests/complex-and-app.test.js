@@ -250,6 +250,82 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
     expect(/** @type {HTMLInputElement} */ (document.getElementById('me-insp-gush')).value).toBe('6126');
     expect(/** @type {HTMLInputElement} */ (document.getElementById('me-insp-helka')).value).toBe('622');
 
+    // WS3 verification/clear syncs dynamically to WS4 (excluding disqualified & showing dealGrade)
+    app.dealRankerUI.hydrate({
+      listings: [
+        {
+          canonicalId: 'yad2:c_match',
+          sourceId: 'c_match',
+          displayAddress: 'ביאליק 20, רמת גן',
+          price: 1850000,
+          rooms: 3,
+          sqm: 68,
+          gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved', lon: 34.816, lat: 32.086 }
+        },
+        {
+          canonicalId: 'yad2:c_disq',
+          sourceId: 'c_disq',
+          displayAddress: 'ביאליק 22, רמת גן',
+          price: 2900000,
+          rooms: 4,
+          sqm: 95,
+          gov: { status: 'verified', ageClass: 'already_new_or_renewed', gisStatus: 'approved', lon: 34.816, lat: 32.086 }
+        }
+      ]
+    });
+    const updatedHtml = document.getElementById('cx-complexes-grid').innerHTML;
+    expect(updatedHtml).toContain('ביאליק 20, רמת גן');
+    expect(updatedHtml).not.toContain('ביאליק 22, רמת גן');
+
+    app.dealRankerUI.clearAllListings();
+    expect(document.getElementById('cx-kpi-matched').textContent).toBe('0');
+
+    app.destroy();
+  });
+
+  it('revealComplexParcels handles unexpected errors gracefully without unhandled rejection', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { window } = dom;
+    const { document } = window;
+    if (window.HTMLCanvasElement) window.HTMLCanvasElement.prototype.getContext = () => null;
+
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+    const overApi = {
+      ...createOverClient({ fetchImpl: async () => new Response('[]', { status: 200 }), logger }),
+      getUrbanRenewalPolygonsInBbox: async () => ({
+        ok: true,
+        data: {
+          type: 'FeatureCollection',
+          features: [{
+            type: 'Feature',
+            properties: { MisparProj: '4105', ShemMitcha: 'ביאליק בנימין', Yeshuv: 'רמת גן', taarichTok: '2023-01-01' },
+            geometry: { type: 'Polygon', coordinates: [[[34.814, 32.084], [34.818, 32.084], [34.818, 32.088], [34.814, 32.088], [34.814, 32.084]]] }
+          }]
+        }
+      }),
+      getUrbanRenewalTabularRows: async () => ({ ok: true, data: [] }),
+      getCadastralParcelsInBbox: async () => { throw new Error('parcel layer boom'); }
+    };
+
+    const app = bootstrapClientApp({
+      document,
+      window,
+      appLogger: logger,
+      appStore: store,
+      simEngine: SimEngine,
+      marketEngine: MarketEngine,
+      overApi,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      dealRanker: DealRanker,
+      enableServerLogs: false
+    });
+
+    await app.complexExplorerUI.loadComplexes('רמת גן');
+    const res = await app.complexExplorerUI.revealComplexParcels('4105');
+    expect(res).toBeNull();
+    expect(document.getElementById('cx-complexes-grid').innerHTML).toContain('parcel layer boom');
     app.destroy();
   });
 
@@ -275,6 +351,8 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
     expect(launcher).toContain(process.execPath);
     expect(launcher).toContain('/api/health');
     expect(launcher).toContain('osascript');
+    expect(launcher).toContain('exec /usr/bin/osascript');
+    expect(launcher).toContain('&!');
     expect(launcher).toContain('open -a "Google Chrome"');
 
     if (process.platform === 'darwin') {

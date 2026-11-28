@@ -525,7 +525,7 @@ export function createClient(options = {}) {
   async function getUrbanRenewalTabularRows(reqOpts = {}) {
     /** @type {{ maxRows: number, pageSize: number, bypassCache: boolean, runId: string|null, semelYeshuv: string|number|null, city: string }} */
     const rOpts = {
-      maxRows: 2000,
+      maxRows: 5000,
       pageSize: 200,
       bypassCache: false,
       runId: null,

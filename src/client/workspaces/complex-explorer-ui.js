@@ -451,6 +451,14 @@ export function createComplexExplorerUI(deps = {}) {
       uiState.revealedParcelsByProject[projectId] = { parcels, error: null };
       log('info', 'complex_parcels_revealed', { projectId, count: parcels.length });
       return parcels;
+    } catch (err) {
+      const errMsg = err?.message || String(err);
+      uiState.revealedParcelsByProject[projectId] = {
+        parcels: [],
+        error: `שגיאה בחשיפת חלקות המתחם: ${errMsg}`
+      };
+      log('warn', 'reveal_complex_parcels_failed', { projectId, error: errMsg });
+      return null;
     } finally {
       uiState.loadingParcelsFor = null;
       renderComplexes();
@@ -492,6 +500,14 @@ export function createComplexExplorerUI(deps = {}) {
     if (appStore && typeof appStore.on === 'function') {
       appStore.on('extension:synced', () => {
         refreshWs3CrossMatches();
+      });
+      appStore.on('ranker:updated', () => {
+        refreshWs3CrossMatches();
+      });
+      appStore.on('workspace:changed', (ws) => {
+        if (ws === 'complexes') {
+          refreshWs3CrossMatches();
+        }
       });
     }
   }

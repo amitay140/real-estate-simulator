@@ -209,6 +209,17 @@ export function parseJsonResponseText(text) {
         logLlm('debug', 'json_fence_parse_failed', { error: e2 && e2.message ? e2.message : String(e2) });
       }
     }
+    const lines = raw.split(/\r?\n/);
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const line = lines[i].trim();
+      if (line.startsWith('{') && line.endsWith('}')) {
+        try {
+          return JSON.parse(line);
+        } catch (eLine) {
+          void eLine;
+        }
+      }
+    }
     const mObj = raw.match(/\{[\s\S]*\}/);
     if (mObj) {
       try {
@@ -261,7 +272,13 @@ export function extractSingleResultFromCliOutput(stdoutText, fallbackCanonicalId
   };
 }
 
-export const NEGATED_RISK_PHRASES_RE = /(?:ללא|בלי|אין|לא|נקיי?ה\s*מ)\s*(?:דייר(?:ים)?\s*מוג(?:ן|נים)|דמי\s*מפתח|זכות\s*מגורים(?:\s*ללא\s*שכירות)?|בעלות\s*חלקית|חלק\s*מדירה|שותפות\s*במושע)/g;
+const RISK_TERM_ALT = '(?:דייר(?:ים)?\\s*מוג(?:ן|נים)|דמי\\s*מפתח|זכות\\s*מגורים(?:\\s*(?:ללא\\s*שכירות|לכל\\s*החיים))?|בעלות\\s*חלקית|חלק\\s*מ(?:ה)?דירה|שותפות\\s*במושע)';
+export const NEGATED_RISK_PHRASES_RE = new RegExp(
+  '(?:ללא|בלי|אין|לא|אינ(?:ה|ו)|מבלי|נקי(?:י?ה)?\\s*מ)\\s*(?:[בל]\\s*)?' +
+    RISK_TERM_ALT +
+    '(?:\\s*(?:,|\\/|ו\\/או|או|ו)\\s*(?:[בל]\\s*)?' + RISK_TERM_ALT + ')*',
+  'g'
+);
 
 export function stripNegatedRiskPhrases(text) {
   return trimStr(text).replace(NEGATED_RISK_PHRASES_RE, ' ');
@@ -288,10 +305,10 @@ export function dryRunExtract(listings) {
     const extraSqm = extraM ? Number(extraM[1]) : null;
 
     const flags = [];
-    if (['דייר מוגן', 'דמי מפתח', 'זכות מגורים', 'ללא שכירות', 'לכל החיים', 'קשיש', 'מבוגר'].some((k) => positiveDesc.includes(k))) {
+    if (['דייר מוגן', 'דיירים מוגנים', 'דמי מפתח', 'זכות מגורים', 'ללא שכירות', 'לכל החיים', 'קשיש', 'מבוגר'].some((k) => positiveDesc.includes(k))) {
       flags.push('דייר מוגן / זכות מגורים ללא שכירות');
     }
-    if (['בעלות חלקית', 'חלק מדירה', 'שותפות במושע', 'שותפות'].some((k) => positiveDesc.includes(k))) {
+    if (['בעלות חלקית', 'חלק מדירה', 'חלק מהדירה', 'שותפות במושע', 'שותפות'].some((k) => positiveDesc.includes(k))) {
       flags.push('בעלות חלקית');
     }
     if (desc.includes('כונס')) flags.push('כונס נכסים');
