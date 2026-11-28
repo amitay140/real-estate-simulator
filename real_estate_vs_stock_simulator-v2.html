@@ -92,6 +92,12 @@
           ₪2,400,000 · פ"ב +30%
         </span>
 
+        <button id="btn-debug-drawer" type="button" onclick="window.DebugUI && DebugUI.toggleDrawer()" title="יומן מערכת ואבחון (Ctrl+Shift+D)" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 font-medium flex items-center gap-1.5 transition">
+          <span id="dbg-hdr-mode-dot" class="w-1.5 h-1.5 rounded-full bg-slate-600"></span>
+          <span>יומן</span>
+          <span id="dbg-hdr-error-badge" class="hidden px-1.5 py-0 rounded bg-rose-500/20 text-rose-300 border border-rose-500/35 text-[10px] font-bold tnum">0</span>
+        </button>
+
         <div class="relative">
           <button id="btn-presets-menu" type="button" onclick="togglePresetsMenu()" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium flex items-center gap-1.5 transition">
             <span>תרחישים</span>
@@ -1110,6 +1116,60 @@
     </div>
   </section>
 
+  <!-- ===================================================================== -->
+  <!-- HIDDEN QUANT TERMINAL DEBUG DRAWER (Ctrl+Shift+D or ?debug=1)         -->
+  <!-- ===================================================================== -->
+  <section id="debug-drawer-panel" class="hidden fixed inset-x-0 bottom-0 z-50 border-t border-[#2b3040] bg-[#0d0e12]/98 backdrop-blur-md shadow-2xl">
+    <div class="max-w-7xl mx-auto px-4 md:px-6 py-3 space-y-2.5">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="text-xs font-bold text-white tracking-wide">TERMINAL DIAGNOSTICS</span>
+          <span id="dbg-log-count" class="text-[11px] text-slate-400 tnum">0 אירועים</span>
+          <span id="dbg-sync-health" class="mr-2"></span>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5">
+          <button id="dbg-btn-mode" type="button" onclick="window.DebugUI && DebugUI.toggleDebugMode()" class="px-2.5 py-1 rounded-md text-[11px] font-medium bg-[#181b24] border border-[#272b38] text-slate-300 hover:text-white transition">מצב: Normal</button>
+          <select id="dbg-filter-level" class="bg-[#13151c] border border-[#272b38] rounded-md px-2 py-1 text-[11px] text-slate-200">
+            <option value="all">כל הרמות</option>
+            <option value="info">Info+</option>
+            <option value="warn">Warn+</option>
+            <option value="error">Errors בלבד</option>
+          </select>
+          <select id="dbg-filter-module" class="bg-[#13151c] border border-[#272b38] rounded-md px-2 py-1 text-[11px] text-slate-200">
+            <option value="all">כל המודולים</option>
+          </select>
+          <input id="dbg-filter-search" type="text" placeholder="סינון אירוע..." class="w-32 sm:w-40 bg-[#13151c] border border-[#272b38] rounded-md px-2 py-1 text-[11px] text-slate-200 placeholder-slate-500" />
+          <button type="button" onclick="window.DebugUI && DebugUI.exportDebugBundle()" class="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 transition">Export Debug Bundle (.json)</button>
+          <button type="button" onclick="window.DebugUI && DebugUI.clearAllCaches()" class="px-2 py-1 rounded-md text-[11px] font-medium bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 transition">נקה Cache</button>
+          <button type="button" onclick="window.DebugUI && DebugUI.clearLogs()" class="px-2 py-1 rounded-md text-[11px] font-medium bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 transition">נקה יומן</button>
+          <button type="button" onclick="window.DebugUI && DebugUI.toggleDrawer(false)" class="px-2 py-1 rounded-md text-[11px] font-medium text-slate-400 hover:text-white transition">סגור</button>
+        </div>
+      </div>
+
+      <!-- Latest Pipeline Scorecard Strip -->
+      <div id="dbg-scorecard-strip" class="flex flex-wrap items-center gap-3 px-3 py-1.5 rounded-lg bg-[#13151c] border border-[#22252f]">
+        <span class="text-[11px] text-slate-500">טרם הורצה צינורית אימות בסשן זה.</span>
+      </div>
+
+      <!-- Structured Log Stream Table -->
+      <div class="max-h-56 overflow-y-auto rounded-lg border border-[#22252f] bg-[#0a0b0f]">
+        <table class="w-full text-right border-collapse">
+          <thead class="sticky top-0 bg-[#13151c] border-b border-[#22252f] text-[10.5px] text-slate-400">
+            <tr>
+              <th class="py-1.5 px-2 font-semibold">זמן</th>
+              <th class="py-1.5 px-2 font-semibold">רמה</th>
+              <th class="py-1.5 px-2 font-semibold">מודול</th>
+              <th class="py-1.5 px-2 font-semibold">אירוע</th>
+              <th class="py-1.5 px-2 font-semibold">מטא-דאטה</th>
+            </tr>
+          </thead>
+          <tbody id="dbg-log-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <script src="js/app-logger.js"></script>
   <script>
     // --- Application State ---
     let state = {
@@ -2498,5 +2558,6 @@
   <script src="js/deal-ranker.js"></script>
   <script src="js/llm-ad-parser.js"></script>
   <script src="js/deal-ranker-ui.js"></script>
+  <script src="js/debug-ui.js"></script>
 </body>
 </html>

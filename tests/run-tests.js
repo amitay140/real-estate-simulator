@@ -1492,6 +1492,107 @@
     assert(resErr.ok === false && resErr.error.includes('429'), 'Handles HTTP 429 cleanly without throwing');
   });
 
+  log('\n=== Redesign Phase R1: Observability (js/app-logger.js) & Debug Drawer (js/debug-ui.js) ===');
+
+  const AppLogger = loadModule('js/app-logger.js', 'AppLogger');
+  const debugUiSrc = loadTextFile('js/debug-ui.js');
+
+  test('AppLogger: Ring buffer enforces maxEvents, persists to sessionStorage, and hydrates cleanly', () => {
+    const memSession = {};
+    const mockSession = {
+      getItem: (k) => (k in memSession ? memSession[k] : null),
+      setItem: (k, v) => { memSession[k] = String(v); },
+      removeItem: (k) => { delete memSession[k]; }
+    };
+    const logger = AppLogger.createLogger({ maxEvents: 25, sessionStorageImpl: mockSession, localStorageImpl: null, consoleImpl: null });
+    for (let i = 1; i <= 40; i++) {
+      logger.info('test-mod', 'evt_' + i, { idx: i });
+    }
+    logger.flushPersist();
+    const logs = logger.getLogs();
+    assert(logs.length === 25, 'Ring buffer capped at 25, got ' + logs.length);
+    assert(logs[0].event === 'evt_16' && logs[24].event === 'evt_40', 'Oldest events evicted FIFO');
+    assert(logs[0].ts && typeof logs[0].seq === 'number' && logs[0].module === 'test-mod', 'Structured event schema intact');
+
+    // Re-hydrate from sessionStorage
+    const logger2 = AppLogger.createLogger({ maxEvents: 25, sessionStorageImpl: mockSession, localStorageImpl: null, consoleImpl: null });
+    assert(logger2.getLogs().length === 25 && logger2.getLogs()[24].event === 'evt_40', 'Hydrated persisted logs across reload');
+  });
+
+  test('AppLogger: ?debug=1 enables Debug Mode, captures global errors, and redacts secrets in Debug Bundle', () => {
+    const consoleCalls = [];
+    const mockConsole = {
+      info: (...a) => consoleCalls.push(['info', ...a]),
+      warn: (...a) => consoleCalls.push(['warn', ...a]),
+      error: (...a) => consoleCalls.push(['error', ...a]),
+      debug: (...a) => consoleCalls.push(['debug', ...a]),
+      log: (...a) => consoleCalls.push(['log', ...a])
+    };
+    const logger = AppLogger.createLogger({
+      sessionStorageImpl: null,
+      localStorageImpl: null,
+      locationImpl: { protocol: 'file:', pathname: '/sim.html', search: '?debug=1' },
+      consoleImpl: mockConsole
+    });
+    assert(logger.isDebugMode() === true, '?debug=1 activates debug mode');
+
+    // Simulate global window error & unhandledrejection hooks
+    const handlers = {};
+    logger.installGlobalHandlers({ addEventListener: (t, fn) => { handlers[t] = fn; } });
+    handlers.error({ message: 'Boom', filename: 'app.js', lineno: 42 });
+    handlers.unhandledrejection({ reason: new Error('Rejected promise') });
+    assert(logger.getStats().errors === 2, 'Captured both global error & unhandledrejection');
+    assert(consoleCalls.length >= 2, 'Mirrored logs to console in debug mode');
+
+    // Secret redaction in logs & bundle
+    logger.info('llm', 'request', { apiKey: 'AIzaSySecretKey123456789012345', url: 'https://api.test/v1?key=SECRET999&x=1' });
+    const bundle = logger.buildDebugBundle({ stateSnapshot: { geminiApiKey: 'top-secret' } });
+    const serialized = JSON.stringify(bundle);
+    assert(!serialized.includes('AIzaSySecretKey') && !serialized.includes('SECRET999') && !serialized.includes('top-secret'), 'All secrets redacted from Debug Bundle');
+    assert(bundle.schemaVersion === 1 && Array.isArray(bundle.logs), 'Debug bundle schema valid');
+  });
+
+  test('AppLogger: Pipeline Scorecard tracks metrics, cacheHitRate, and extension log dedup', () => {
+    const logger = AppLogger.createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const runId = logger.startRun('deal-ranker', { city: 'רמת גן' });
+    logger.updateRun(runId, { total: 10, verified: 8, unverified: 2, gisInside: 3, gisCallMs: 140, benchmarksLoaded: 2 });
+    logger.incRunMetric(runId, 'cacheHits', 6);
+    logger.incRunMetric(runId, 'cacheMisses', 4);
+    logger.incRunMetric(runId, 'retries', 1);
+    const done = logger.endRun(runId);
+
+    assert(done.status === 'completed', 'Status completed when apiErrors === 0');
+    assertClose(done.cacheHitRate, 60.0, 1e-6, 'cacheHitRate = 60%');
+    assert(done.gisInside === 3 && done.gisCallMs === 140 && done.retries === 1, 'Scorecard fields preserved');
+
+    // Extension log dedup
+    const sampleExt = [
+      { id: 'ext_1', ts: '2026-11-28T10:00:00Z', level: 'info', module: 'ext-content', event: 'page_captured', meta: { count: 40 } },
+      { id: 'ext_2', ts: '2026-11-28T10:00:05Z', level: 'warn', module: 'ext-bridge', event: 'retry_sync', meta: {} }
+    ];
+    assert(logger.ingestExtensionLogs(sampleExt) === 2, 'Ingested 2 extension logs');
+    assert(logger.ingestExtensionLogs(sampleExt) === 0, 'Deduplicated duplicate extension logs');
+  });
+
+  test('DOM Integrity & Zero-Emoji Guard (Phase R1): js/debug-ui.js IDs match HTML and contain zero emojis', () => {
+    const htmlIds = new Set();
+    for (const m of html.matchAll(/\bid="([^"]+)"/g)) {
+      htmlIds.add(m[1]);
+    }
+    const missing = [];
+    for (const m of debugUiSrc.matchAll(/getEl\(\s*['"]([^'"]+)['"]\s*\)/g)) {
+      if (!htmlIds.has(m[1])) missing.push(m[1]);
+    }
+    assert(missing.length === 0, 'Missing DebugUI HTML IDs: ' + missing.join(', '));
+
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
+    const dbgEmojis = debugUiSrc.match(emojiRe) || [];
+    const loggerSrc = loadTextFile('js/app-logger.js');
+    const logEmojis = loggerSrc.match(emojiRe) || [];
+    assert(dbgEmojis.length === 0, 'Found emojis in js/debug-ui.js: ' + dbgEmojis.join(' '));
+    assert(logEmojis.length === 0, 'Found emojis in js/app-logger.js: ' + logEmojis.join(' '));
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(
