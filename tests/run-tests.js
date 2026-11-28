@@ -1306,6 +1306,17 @@
     Object.assign(sharedStorage, pTab2.patch);
     const collected = Yad2PassiveParser.collectListingsFromStorageMap(sharedStorage);
     assert(collected.listings.length === 2 && collected.totalWithDescription === 1, 'Parallel tabs preserved both items atomically without clobbering');
+
+    // Parallel-tab atomic page metadata test: Tabs 2, 3, 4, 5 writing simultaneously never clobber capturedPages!
+    const sk = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+    const pageStore = {};
+    [1, 2, 3, 4, 5].forEach((p) => {
+      const pk = Yad2PassiveParser.getPageMetaStorageKey(sk, p);
+      pageStore[pk] = { searchKey: sk, page: p, url: sk + '&page=' + p, totalResults: 200, totalPages: 6, maxPriceOnPage: 1800000 + p * 100000, updatedAt: '2026-11-28T15:00:0' + p + 'Z' };
+    });
+    const mergedMeta = Yad2PassiveParser.collectSearchMetaFromStorageMap(pageStore);
+    assert(mergedMeta[sk] && mergedMeta[sk].capturedPages.join(',') === '1,2,3,4,5', 'All 5 parallel tabs preserved in capturedPages without race clobbering');
+    assert(mergedMeta[sk].highestCapturedPrice === 2300000 && mergedMeta[sk].totalPages === 6, 'Aggregated max price & totalPages accurately');
   });
 
   test('Yad2PassiveParser records URL params & builds filtered search URLs in both minmax and range syntax', () => {
@@ -1850,7 +1861,7 @@
 
     const bridgeSrc = loadTextFile('chrome-extension/simulator-bridge.js');
     const extManifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
-    assert(extManifest.version === '1.3.2', 'Extension manifest bumped to v1.3.2');
+    assert(extManifest.version === '1.3.3', 'Extension manifest bumped to v1.3.3');
     assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
   });
 

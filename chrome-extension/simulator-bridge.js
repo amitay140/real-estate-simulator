@@ -30,6 +30,7 @@
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_EXT_LOGS_KEY = 're_sim_ext_logs_v1';
   const ITEM_KEY_PREFIX = 'yad2_item:';
+  const PAGE_META_KEY_PREFIX = 'yad2_page:';
 
   let pushTimer = null;
   let msgSeq = 0;
@@ -101,6 +102,57 @@
     return Array.from(map.values());
   }
 
+  function collectSearchMeta(all) {
+    const result = {};
+    function mergeEntry(searchKey, entry) {
+      if (!searchKey || !entry || typeof entry !== 'object') return;
+      const cur = result[searchKey] || {
+        searchKey: searchKey,
+        url: entry.url || '',
+        totalResults: 0,
+        totalPages: 0,
+        capturedPages: [],
+        highestCapturedPrice: 0,
+        lastPageMaxPrice: 0,
+        updatedAt: ''
+      };
+      const pagesSet = new Set(Array.isArray(cur.capturedPages) ? cur.capturedPages : []);
+      if (Array.isArray(entry.capturedPages)) {
+        for (let i = 0; i < entry.capturedPages.length; i++) {
+          const p = Number(entry.capturedPages[i]);
+          if (p >= 1) pagesSet.add(p);
+        }
+      }
+      if (Number(entry.page) >= 1) pagesSet.add(Number(entry.page));
+      const nextMax = Number(entry.maxPriceOnPage || entry.highestCapturedPrice || 0);
+      cur.totalResults = Math.max(cur.totalResults, Number(entry.totalResults) || 0);
+      cur.totalPages = Math.max(cur.totalPages, Number(entry.totalPages) || 0, Number(entry.page) || 0);
+      cur.capturedPages = Array.from(pagesSet).sort(function (a, b) { return a - b; });
+      cur.highestCapturedPrice = Math.max(cur.highestCapturedPrice, nextMax);
+      if ((entry.updatedAt || '') >= (cur.updatedAt || '')) {
+        if (entry.url) cur.url = entry.url;
+        if (nextMax > 0) cur.lastPageMaxPrice = nextMax;
+        if (entry.updatedAt) cur.updatedAt = entry.updatedAt;
+      }
+      result[searchKey] = cur;
+    }
+
+    const legacy = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : null;
+    if (legacy) {
+      Object.keys(legacy).forEach(function (sk) { mergeEntry(sk, legacy[sk]); });
+    }
+    const keys = Object.keys(all);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!k.startsWith(PAGE_META_KEY_PREFIX)) continue;
+      const val = all[k];
+      if (!val || typeof val !== 'object') continue;
+      const sk = val.searchKey || k.slice(PAGE_META_KEY_PREFIX.length).replace(/#p\d+$/, '');
+      mergeEntry(sk, val);
+    }
+    return result;
+  }
+
   function pushBatchToSimulator(reason) {
     if (!isContextAlive()) {
       handleContextInvalidated();
@@ -118,7 +170,7 @@
         const all = data || {};
         const listings = collectListings(all);
         const capturedSearches = Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [];
-        const searchMeta = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {};
+        const searchMeta = collectSearchMeta(all);
         const recording = Boolean(all[STORAGE_RECORD_KEY]);
         const storedExtLogs = Array.isArray(all[STORAGE_EXT_LOGS_KEY]) ? all[STORAGE_EXT_LOGS_KEY] : [];
         const combinedLogs = storedExtLogs.concat(bridgeLogs);
@@ -160,7 +212,7 @@
         }
         const all = data || {};
         const keysToRemove = Object.keys(all).filter(function (k) {
-          return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
+          return k.startsWith(ITEM_KEY_PREFIX) || k.startsWith(PAGE_META_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
         });
         const finish = function (removedCount) {
           recordBridgeLog('info', 'bridge_batch_cleared', { removedCount: removedCount });
@@ -249,6 +301,7 @@
       const relevant = keys.some(function (k) {
         return (
           k.startsWith(ITEM_KEY_PREFIX) ||
+          k.startsWith(PAGE_META_KEY_PREFIX) ||
           k === STORAGE_BATCH_KEY ||
           k === STORAGE_SEARCHES_KEY ||
           k === STORAGE_META_KEY ||

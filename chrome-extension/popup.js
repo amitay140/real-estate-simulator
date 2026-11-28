@@ -46,11 +46,14 @@
         const collected = window.Yad2PassiveParser
           ? window.Yad2PassiveParser.collectListingsFromStorageMap(all, STORAGE_BATCH_KEY)
           : { listings: Array.isArray(all[STORAGE_BATCH_KEY]) ? all[STORAGE_BATCH_KEY] : [] };
+        const meta = window.Yad2PassiveParser && typeof window.Yad2PassiveParser.collectSearchMetaFromStorageMap === 'function'
+          ? window.Yad2PassiveParser.collectSearchMetaFromStorageMap(all, STORAGE_META_KEY)
+          : (all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {});
         resolve({
           listings: collected.listings,
           recording: Boolean(all[STORAGE_RECORD_KEY]),
           searches: Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [],
-          meta: all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {},
+          meta: meta,
           rawAll: all
         });
       });
@@ -210,7 +213,7 @@
   async function onClearBatch() {
     const store = await loadStore();
     const keysToRemove = Object.keys(store.rawAll || {}).filter(function (k) {
-      return k.startsWith('yad2_item:') || k === STORAGE_BATCH_KEY || k === STORAGE_SEARCHES_KEY || k === STORAGE_META_KEY;
+      return k.startsWith('yad2_item:') || k.startsWith('yad2_page:') || k === STORAGE_BATCH_KEY || k === STORAGE_SEARCHES_KEY || k === STORAGE_META_KEY;
     });
     await new Promise(function (resolve) {
       if (keysToRemove.length === 0) return resolve();

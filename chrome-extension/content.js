@@ -162,12 +162,16 @@
               return;
             }
             const totals = parser.collectListingsFromStorageMap(allData || {}, STORAGE_BATCH_KEY);
+            const mergedMeta = typeof parser.collectSearchMetaFromStorageMap === 'function'
+              ? parser.collectSearchMetaFromStorageMap(allData || {}, STORAGE_META_KEY)
+              : {};
             if (typeof onDone === 'function') {
               onDone({
                 addedCount: res.addedCount,
                 updatedCount: res.updatedCount,
                 totalCount: totals.listings.length,
-                totalWithDescription: totals.totalWithDescription
+                totalWithDescription: totals.totalWithDescription,
+                allMeta: mergedMeta
               });
             }
           });
@@ -237,13 +241,13 @@
         return;
       }
 
-      chrome.storage.local.get([STORAGE_SEARCHES_KEY, STORAGE_META_KEY], function (data) {
+      chrome.storage.local.get([STORAGE_SEARCHES_KEY], function (data) {
+        if (!isContextAlive()) return;
         if (chrome.runtime && chrome.runtime.lastError) {
           appendExtLog('error', 'search_meta_read_error', { error: chrome.runtime.lastError.message });
           return;
         }
         const searches = data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : [];
-        const allMeta = data && data[STORAGE_META_KEY] && typeof data[STORAGE_META_KEY] === 'object' ? { ...data[STORAGE_META_KEY] } : {};
         const parsedUrl = parser.parseSearchUrlParams(curUrl);
         const pageMeta = parser.extractSearchPaginationMeta(document, curUrl);
         const nextSearches = searches.slice();
@@ -262,25 +266,25 @@
         const pagePrices = res.listings.map(function (l) { return Number(l.price) || 0; }).filter(function (p) { return p > 0; });
         const maxPriceOnPage = pagePrices.length > 0 ? Math.max.apply(null, pagePrices) : 0;
 
-        if (pageMeta && pageMeta.searchKey) {
-          const prevM = allMeta[pageMeta.searchKey] || { capturedPages: [], totalResults: 0, totalPages: 0, highestCapturedPrice: 0 };
-          const pagesSet = new Set(Array.isArray(prevM.capturedPages) ? prevM.capturedPages : []);
-          pagesSet.add(pageMeta.currentPage);
-          allMeta[pageMeta.searchKey] = {
-            searchKey: pageMeta.searchKey,
-            url: curUrl,
-            totalResults: Math.max(prevM.totalResults || 0, pageMeta.totalResults || 0),
-            totalPages: Math.max(prevM.totalPages || 0, pageMeta.totalPages || 0, pageMeta.currentPage),
-            capturedPages: Array.from(pagesSet).sort(function (a, b) { return a - b; }),
-            highestCapturedPrice: Math.max(prevM.highestCapturedPrice || 0, maxPriceOnPage),
-            lastPageMaxPrice: maxPriceOnPage,
-            updatedAt: nowIso
-          };
-        }
-
         const extra = {};
         extra[STORAGE_SEARCHES_KEY] = nextSearches.slice(0, 20);
-        extra[STORAGE_META_KEY] = allMeta;
+        // Atomic per-page key (`yad2_page:<searchKey>#p<n>`) prevents parallel tabs from clobbering capturedPages!
+        if (pageMeta && pageMeta.searchKey && typeof parser.getPageMetaStorageKey === 'function') {
+          const pageKey = parser.getPageMetaStorageKey(pageMeta.searchKey, pageMeta.currentPage);
+          if (pageKey) {
+            extra[pageKey] = {
+              searchKey: pageMeta.searchKey,
+              page: pageMeta.currentPage,
+              url: curUrl,
+              totalResults: pageMeta.totalResults || 0,
+              totalPages: Math.max(pageMeta.totalPages || 0, pageMeta.currentPage),
+              maxPriceOnPage: maxPriceOnPage,
+              listingsCount: res.listings.length,
+              updatedAt: nowIso
+            };
+          }
+        }
+
         writeListingsAtomically(parser, res.listings, extra, function (stats) {
           lastRecordedSignature = sig;
           appendExtLog('info', 'search_page_captured', {
@@ -293,7 +297,7 @@
             skippedCommercial: res.skippedCommercialCount || 0,
             totalCount: stats.totalCount
           });
-          const m = pageMeta && allMeta[pageMeta.searchKey];
+          const m = pageMeta && stats.allMeta && stats.allMeta[pageMeta.searchKey];
           const pagesTxt = m && m.totalPages > 0
             ? ('עמוד ' + pageMeta.currentPage + ' מתוך ' + m.totalPages + (m.totalResults ? ' (' + m.totalResults + ' תוצאות)' : ''))
             : getPageNumberLabel(curUrl);
@@ -331,6 +335,13 @@
       schedulePassiveRecord(true);
     }
   }, 600);
+
+  // If a background tab was throttled before capturing, re-trigger immediately when focused
+  document.addEventListener('visibilitychange', function () {
+    if (document.visibilityState === 'visible' && autoRecordEnabled && !lastRecordedSignature && isContextAlive()) {
+      schedulePassiveRecord(false);
+    }
+  });
 
   chrome.storage.local.get([STORAGE_RECORD_KEY], function (data) {
     if (chrome.runtime && chrome.runtime.lastError) return;

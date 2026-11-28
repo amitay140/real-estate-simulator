@@ -608,6 +608,76 @@
   }
 
   const ITEM_KEY_PREFIX = 'yad2_item:';
+  const PAGE_META_KEY_PREFIX = 'yad2_page:';
+
+  function getPageMetaStorageKey(searchKey, pageNum) {
+    const sk = trimStr(searchKey);
+    const p = Math.max(1, Math.round(Number(pageNum) || 1));
+    return sk ? (PAGE_META_KEY_PREFIX + sk + '#p' + p) : '';
+  }
+
+  // Race-free aggregator for atomic per-page metadata keys (`yad2_page:<searchKey>#p<n>`)
+  function collectSearchMetaFromStorageMap(storageAll, legacyMetaKey) {
+    const result = {};
+    if (!storageAll || typeof storageAll !== 'object') return result;
+
+    function mergeEntry(searchKey, entry) {
+      if (!searchKey || !entry || typeof entry !== 'object') return;
+      const cur = result[searchKey] || {
+        searchKey: searchKey,
+        url: entry.url || '',
+        totalResults: 0,
+        totalPages: 0,
+        capturedPages: [],
+        highestCapturedPrice: 0,
+        lastPageMaxPrice: 0,
+        updatedAt: ''
+      };
+      const pagesSet = new Set(Array.isArray(cur.capturedPages) ? cur.capturedPages : []);
+      if (Array.isArray(entry.capturedPages)) {
+        for (let i = 0; i < entry.capturedPages.length; i++) {
+          const p = Number(entry.capturedPages[i]);
+          if (p >= 1) pagesSet.add(p);
+        }
+      }
+      if (Number(entry.page) >= 1) {
+        pagesSet.add(Number(entry.page));
+      }
+      const nextMax = Number(entry.maxPriceOnPage || entry.highestCapturedPrice || 0);
+      cur.totalResults = Math.max(cur.totalResults, Number(entry.totalResults) || 0);
+      cur.totalPages = Math.max(cur.totalPages, Number(entry.totalPages) || 0, Number(entry.page) || 0);
+      cur.capturedPages = Array.from(pagesSet).sort(function (a, b) { return a - b; });
+      cur.highestCapturedPrice = Math.max(cur.highestCapturedPrice, nextMax);
+      if ((entry.updatedAt || '') >= (cur.updatedAt || '')) {
+        if (entry.url) cur.url = entry.url;
+        if (nextMax > 0) cur.lastPageMaxPrice = nextMax;
+        if (entry.updatedAt) cur.updatedAt = entry.updatedAt;
+      }
+      result[searchKey] = cur;
+    }
+
+    const legacy = legacyMetaKey && storageAll[legacyMetaKey] && typeof storageAll[legacyMetaKey] === 'object'
+      ? storageAll[legacyMetaKey]
+      : null;
+    if (legacy) {
+      const legacyKeys = Object.keys(legacy);
+      for (let i = 0; i < legacyKeys.length; i++) {
+        mergeEntry(legacyKeys[i], legacy[legacyKeys[i]]);
+      }
+    }
+
+    const keys = Object.keys(storageAll);
+    for (let i = 0; i < keys.length; i++) {
+      const k = keys[i];
+      if (!k.startsWith(PAGE_META_KEY_PREFIX)) continue;
+      const val = storageAll[k];
+      if (!val || typeof val !== 'object') continue;
+      const sk = val.searchKey || k.slice(PAGE_META_KEY_PREFIX.length).replace(/#p\d+$/, '');
+      mergeEntry(sk, val);
+    }
+
+    return result;
+  }
 
   function getListingStorageKey(item) {
     if (!item || typeof item !== 'object') return '';
@@ -1108,14 +1178,17 @@
 
   return {
     ITEM_KEY_PREFIX,
+    PAGE_META_KEY_PREFIX,
     extractItemIdFromUrl,
     isCommercialCardText,
     isCommercialNextItem,
     extractSearchListingsFromDoc,
     extractAdDetailFromDoc,
     getListingStorageKey,
+    getPageMetaStorageKey,
     buildAtomicStoragePatch,
     collectListingsFromStorageMap,
+    collectSearchMetaFromStorageMap,
     mergeIntoExtensionBatch,
     parseSearchUrlParams,
     normalizeSearchKey,
