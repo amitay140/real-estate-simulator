@@ -113,8 +113,9 @@ export function createSimulatorUI(deps = {}) {
 
   /**
    * @param {string} target
+   * @param {{ silent?: boolean }} [opts]
    */
-  function switchWorkspace(target) {
+  function switchWorkspace(target, opts = {}) {
     const state = getState();
     const resolved = typeof appStore.resolveWorkspace === 'function'
       ? appStore.resolveWorkspace(target)
@@ -133,7 +134,9 @@ export function createSimulatorUI(deps = {}) {
       if (tab) tab.className = isMatch ? activeTabCls : idleTabCls;
     });
 
-    appStore.save();
+    if (!opts?.silent) {
+      appStore.save();
+    }
     appStore.emit('workspace:changed', resolved);
     log('debug', 'workspace_switched', { workspace: resolved });
   }
@@ -994,7 +997,7 @@ export function createSimulatorUI(deps = {}) {
   function init() {
     syncInputsFromState();
     recalculateAndRender();
-    switchWorkspace(getState().activeWorkspace || 'simulator');
+    switchWorkspace(getState().activeWorkspace || 'simulator', { silent: true });
     bindFloatingHud();
   }
 

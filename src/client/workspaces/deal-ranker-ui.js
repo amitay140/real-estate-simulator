@@ -67,7 +67,7 @@ export function createDealRankerUI(deps = {}) {
   const yad2Parser = deps.yad2Parser;
   const llmAdParser = deps.llmAdParser;
   const marketEngine = deps.marketEngine;
-  const overApi = deps.overApi;
+  let overApi = deps.overApi;
   const simEngine = deps.simEngine;
   const appStore = deps.appStore;
   const appLogger = deps.appLogger;
@@ -75,6 +75,10 @@ export function createDealRankerUI(deps = {}) {
   const win = deps.window || globalThis;
   const simulatorUI = deps.simulatorUI || null;
   const simulatorBridge = deps.simulatorBridge || null;
+
+  function setOverApi(nextApi) {
+    overApi = nextApi;
+  }
 
   /** @type {any} */
   const rankerState = {
@@ -313,20 +317,23 @@ export function createDealRankerUI(deps = {}) {
     if (!overApi || !marketEngine) return;
     const city = getEl('dr-city')?.value?.trim() || 'רמת גן';
     const neighbourhood = getEl('dr-neighbourhood')?.value?.trim() || '';
+    const minYear = new Date().getFullYear() - 2;
     setStatus('loading', `שולף מדד מחיר חדש למ"ר מ-over.org.il עבור <strong>${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}</strong>...`);
     try {
-      const deals = await overApi.fetchDeals({
-        city,
+      const dealsRes = await overApi.searchDeals({
+        settlement: city,
         neighbourhood: neighbourhood || undefined,
-        minYear: new Date().getFullYear() - 2,
-        limit: 400
-      });
-      if (!Array.isArray(deals) || deals.length === 0) {
+        date_from: `${minYear}-01-01`,
+        sort: 'date_desc'
+      }, { maxRows: 400, pageSize: 200 });
+      const deals = dealsRes?.ok && Array.isArray(dealsRes.data) ? dealsRes.data : [];
+      if (deals.length === 0) {
         setStatus('warn', `לא נמצאו מספיק עסקאות עבור "${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}".`);
         return;
       }
-      const analysis = marketEngine.analyzeMarket(deals, { maxAgeYears: 2, oldRoomsFilter: 'all', newRoomsFilter: 'all' });
-      const newPpsqm = analysis?.buckets?.new?.medianPricePerSqm || analysis?.pbEstimate?.newPricePerSqm;
+      const cleaned = marketEngine.cleanDeals(deals, { minYear });
+      const analysis = marketEngine.analyzeMarket(cleaned.deals, { oldRooms: 'all', newRooms: 'all' });
+      const newPpsqm = analysis?.buckets?.new_all?.medianPricePerSqm || analysis?.pbComparison?.new?.medianPricePerSqm;
       if (newPpsqm) {
         const inp = getEl('dr-new-ppsqm');
         if (inp) inp.value = String(Math.round(newPpsqm));
@@ -614,18 +621,28 @@ export function createDealRankerUI(deps = {}) {
 
   function exportShortlistJson() {
     const pool = rankerState.scored.length > 0 ? rankerState.scored : rankerState.listings;
-    const top = pool.filter((l) => l && !l.disqualified && l.description).slice(0, 15);
+    const withDesc = pool.filter((l) => l && !l.disqualified && l.description);
+    const top = (withDesc.length > 0 ? withDesc : pool.filter((l) => l && !l.disqualified)).slice(0, 25);
     const payload = {
       exportedAt: new Date().toISOString(),
+      searchMeta: rankerState.searchMeta,
       listings: top.map((l) => ({
         canonicalId: l.canonicalId,
+        sourceId: l.sourceId,
+        url: l.url,
+        street: l.street,
+        houseNumber: l.houseNumber,
+        displayAddress: l.displayAddress || `${l.street || ''} ${l.houseNumber || ''}`.trim(),
         address: l.displayAddress || `${l.street || ''} ${l.houseNumber || ''}`.trim(),
         city: l.city,
+        neighbourhood: l.neighbourhood,
         price: l.price,
         rooms: l.rooms,
         sqm: l.sqm,
-        description: l.description,
-        gov: l.gov ? { gisStatus: l.gov.gisStatus, yearBuilt: l.gov.yearBuilt } : null
+        floor: l.floor,
+        description: l.description || '',
+        gov: l.gov || null,
+        llm: l.llm || null
       }))
     };
 
@@ -952,6 +969,7 @@ export function createDealRankerUI(deps = {}) {
 
   return {
     init,
+    setOverApi,
     hydrate,
     setExtraSqm,
     setFilter,

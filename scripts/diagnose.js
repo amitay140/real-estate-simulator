@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createServerLogger } from '../src/server/logger.js';
+import { createAppDb } from '../src/server/db.js';
 
 /**
  * @param {object} [options]
@@ -16,6 +17,7 @@ import { createServerLogger } from '../src/server/logger.js';
 export async function collectDiagnostics(options = {}) {
   const rootDir = options.rootDir || process.cwd();
   const logFile = options.logFile || path.join(rootDir, 'data/logs/app.jsonl');
+  const dbPath = options.dbPath || path.join(rootDir, 'data/simulator.db');
   const distIndex = options.distIndex || path.join(rootDir, 'dist/index.html');
   const port = Number(options.port) || Number(process.env.PORT) || 8787;
   const baseUrl = options.baseUrl || `http://127.0.0.1:${port}`;
@@ -25,6 +27,20 @@ export async function collectDiagnostics(options = {}) {
   const recentLogs = logger.queryLogs({ limit });
   const errors = recentLogs.filter((l) => l.level === 'error');
   const warns = recentLogs.filter((l) => l.level === 'warn');
+
+  let dbSummary = { exists: fs.existsSync(dbPath), stats: null, latestRuns: [], error: null };
+  if (dbSummary.exists) {
+    let db = null;
+    try {
+      db = createAppDb({ dbPath });
+      dbSummary.stats = db.getStats();
+      dbSummary.latestRuns = db.getPipelineRuns(5);
+    } catch (err) {
+      dbSummary.error = err?.message || String(err);
+    } finally {
+      if (db) db.close();
+    }
+  }
 
   let health = { reachable: false, status: null, data: null, error: null };
   try {
@@ -52,6 +68,7 @@ export async function collectDiagnostics(options = {}) {
     warnCount: warns.length,
     recentErrors: errors.slice(-10),
     recentWarns: warns.slice(-10),
+    db: dbSummary,
     serverHealth: health
   };
 }
@@ -60,6 +77,11 @@ function printHumanReport(diag) {
   console.log('=== RE / EQUITY Diagnostics ===');
   console.log(`Node: ${diag.nodeVersion} | dist built: ${diag.distBuilt ? 'yes' : 'no'}`);
   console.log(`Server (${diag.serverHealth.reachable ? 'ONLINE' : 'OFFLINE'}): ${diag.serverHealth.reachable ? JSON.stringify(diag.serverHealth.data) : diag.serverHealth.error || 'unreachable'}`);
+  if (diag.db?.exists) {
+    console.log(`SQLite (${diag.db.stats ? JSON.stringify(diag.db.stats) : diag.db.error})`);
+  } else {
+    console.log('SQLite: not initialized yet');
+  }
   console.log(`Logs (${diag.logFile}): ${diag.recentLogCount} recent entries | ${diag.errorCount} errors | ${diag.warnCount} warns`);
   if (diag.recentErrors.length > 0) {
     console.log('\nRecent Errors:');

@@ -43,11 +43,21 @@ function fmtPct(pct) {
 }
 
 /**
+ * @param {string} val
+ */
+function parseRoomOpt(val) {
+  if (!val || val === 'all') return 'all';
+  if (val === '5+') return '5+';
+  const n = Number(val);
+  return Number.isFinite(n) ? n : val;
+}
+
+/**
  * @param {object} [deps]
  */
 export function createMarketUI(deps = {}) {
   const marketEngine = deps.marketEngine;
-  const overApi = deps.overApi;
+  let overApi = deps.overApi;
   const appStore = deps.appStore;
   const appLogger = deps.appLogger;
   const doc = deps.document || globalThis.document;
@@ -73,6 +83,10 @@ export function createMarketUI(deps = {}) {
    */
   function getEl(id) {
     return doc ? doc.getElementById(id) : null;
+  }
+
+  function setOverApi(nextApi) {
+    overApi = nextApi;
   }
 
   function log(level, event, meta) {
@@ -140,11 +154,7 @@ export function createMarketUI(deps = {}) {
    * @param {boolean} [forceState]
    */
   function togglePanel(forceState) {
-    if (forceState !== false) {
-      switchWs('market');
-    } else {
-      switchWs('simulator');
-    }
+    switchWs(forceState !== false ? 'market' : 'simulator');
   }
 
   /**
@@ -182,7 +192,7 @@ export function createMarketUI(deps = {}) {
 
     clearStatus();
     if ((isLive || isInsp) && !uiState.settlementsLoaded) {
-      loadSettlementsDatalist();
+      void loadSettlementsDatalist();
     }
   }
 
@@ -201,18 +211,21 @@ export function createMarketUI(deps = {}) {
     if (street && getEl('me-insp-street')) getEl('me-insp-street').value = street;
     if (number && getEl('me-insp-number')) getEl('me-insp-number').value = String(number);
     if (city && street && number) {
-      inspectByAddress();
+      void inspectByAddress();
     }
   }
 
   async function loadSettlementsDatalist() {
-    if (!overApi || typeof overApi.fetchSettlements !== 'function') return;
+    if (!overApi || typeof overApi.getSettlements !== 'function') return;
     try {
-      const list = await overApi.fetchSettlements();
+      const res = await overApi.getSettlements();
       const datalist = getEl('me-cities-datalist');
-      if (datalist && Array.isArray(list)) {
-        datalist.innerHTML = list
-          .map((s) => `<option value="${escHtml(s.city || s.name || s)}">`)
+      if (datalist && res?.ok && Array.isArray(res.data)) {
+        const names = res.data
+          .map((s) => (typeof s === 'string' ? s : (s.settlement || s.city || s.name || '')))
+          .filter(Boolean);
+        datalist.innerHTML = Array.from(new Set(names))
+          .map((n) => `<option value="${escHtml(n)}">`)
           .join('');
         uiState.settlementsLoaded = true;
       }
@@ -228,13 +241,14 @@ export function createMarketUI(deps = {}) {
    */
   async function loadAreasForCity(city) {
     if (!city || city === uiState.loadedCityForAreas) return;
-    if (!overApi || typeof overApi.fetchAreas !== 'function') return;
+    if (!overApi || typeof overApi.getAreas !== 'function') return;
     try {
-      const areas = await overApi.fetchAreas(city);
+      const res = await overApi.getAreas(city);
       const datalist = getEl('me-neighbourhoods-datalist');
-      if (datalist && Array.isArray(areas)) {
-        const names = areas
-          .map((a) => a.neighbourhood || a.name || a)
+      const list = res?.ok ? res.data?.neighbourhoods : [];
+      if (datalist && Array.isArray(list)) {
+        const names = list
+          .map((a) => (typeof a === 'string' ? a : (a.neighbourhood || a.name || '')))
           .filter((x) => typeof x === 'string' && x.trim() !== '');
         datalist.innerHTML = Array.from(new Set(names))
           .map((n) => `<option value="${escHtml(n)}">`)
@@ -248,25 +262,26 @@ export function createMarketUI(deps = {}) {
 
   function getAnalysisOptionsFromUI() {
     const yearsVal = getEl('me-years')?.value || '3';
-    const maxAgeYears = yearsVal === 'all' ? null : Number(yearsVal);
-    const oldRooms = getEl('me-old-rooms')?.value || '3';
-    const newRooms = getEl('me-new-rooms')?.value || '4';
+    const minYear = yearsVal === 'all' ? null : (new Date().getFullYear() - Number(yearsVal) + 1);
+    const oldRooms = parseRoomOpt(getEl('me-old-rooms')?.value || '3');
+    const newRooms = parseRoomOpt(getEl('me-new-rooms')?.value || '4');
     const excludePartial = Boolean(getEl('me-chk-exclude-partial')?.checked);
-    const allowLegacyNature = Boolean(getEl('me-chk-legacy')?.checked);
-    const extraSqm = Number(getEl('me-pb-extra-sqm')?.value) || 0;
+    const includeResidentialLegacy = Boolean(getEl('me-chk-legacy')?.checked);
+    const extraInteriorSqm = Number(getEl('me-pb-extra-sqm')?.value) || 0;
     const offPlanDiscountPct = Number(getEl('me-pb-offplan-discount')?.value) || 0;
     return {
-      maxAgeYears,
-      oldRoomsFilter: oldRooms,
-      newRoomsFilter: newRooms,
+      minYear,
+      oldRooms,
+      newRooms,
       excludePartial,
-      allowLegacyNature,
-      extraSqm,
+      includeResidentialLegacy,
+      extraInteriorSqm,
       offPlanDiscountPct
     };
   }
 
   async function runLiveAnalysis() {
+    if (!overApi || !marketEngine) return;
     const city = getEl('me-city')?.value?.trim() || 'רמת גן';
     const neighbourhood = getEl('me-neighbourhood')?.value?.trim() || '';
     const yearsVal = getEl('me-years')?.value || '3';
@@ -274,28 +289,44 @@ export function createMarketUI(deps = {}) {
     const minYear = Math.max(2015, new Date().getFullYear() - yearsNum + 1);
     const btn = getEl('me-btn-analyze');
 
-    setStatus('loading', `שולף נתוני אמת מ-over.org.il עבור <strong>${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}</strong>...`);
+    setStatus('loading', `שולף נתוני אמת עבור <strong>${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}</strong>...`);
     if (btn) btn.disabled = true;
 
     try {
-      loadAreasForCity(city);
-      const [deals, series] = await Promise.all([
-        overApi.fetchDeals({ city, neighbourhood: neighbourhood || undefined, minYear, limit: 3000 }),
-        overApi.fetchSeries({ city, neighbourhood: neighbourhood || undefined }).catch((err) => {
+      void loadAreasForCity(city);
+      const [dealsRes, seriesRes] = await Promise.all([
+        overApi.searchDeals({
+          settlement: city,
+          neighbourhood: neighbourhood || undefined,
+          date_from: `${minYear}-01-01`,
+          sort: 'date_desc'
+        }, { maxRows: 3000, pageSize: 200 }),
+        overApi.getSeries({
+          settlement: city,
+          neighbourhood: neighbourhood || undefined
+        }).catch((err) => {
           log('warn', 'fetch_series_failed', { city, error: err?.message || String(err) });
-          return [];
+          return { ok: false, data: [] };
         })
       ]);
 
-      if (!Array.isArray(deals) || deals.length === 0) {
-        setStatus('warn', `לא נמצאו עסקאות ב-over.org.il עבור "${escHtml(city)}${neighbourhood ? ' / ' + escHtml(neighbourhood) : ''}". נסה לנקות את שם השכונה או להעלות CSV.`);
-        if (btn) btn.disabled = false;
+      if (!dealsRes || !dealsRes.ok) {
+        showOfflineFallback(dealsRes?.error || 'שגיאת חיבור ל-over.org.il');
+        return;
+      }
+
+      const deals = Array.isArray(dealsRes.data) ? dealsRes.data : [];
+      if (deals.length === 0) {
+        setStatus('warn', `לא נמצאו עסקאות עבור "${escHtml(city)}${neighbourhood ? ' / ' + escHtml(neighbourhood) : ''}". נסה לנקות את שם השכונה או להעלות CSV.`);
         return;
       }
 
       uiState.loadedDeals = deals;
       uiState.loadedSourceLabel = `${city}${neighbourhood ? ' · ' + neighbourhood : ' (כלל העיר)'} — ${deals.length.toLocaleString('en-US')} עסקאות גולמיות`;
-      uiState.loadedCagr = marketEngine.computeSeriesCagr(series, Math.min(5, yearsNum));
+      const seriesObj = seriesRes?.ok && Array.isArray(seriesRes.data)
+        ? marketEngine.computeSeriesCagr(seriesRes.data, { preferredSpanYears: Math.min(10, Math.max(3, yearsNum)) })
+        : null;
+      uiState.loadedCagr = seriesObj ? seriesObj.cagrPct : null;
 
       reanalyzeLoadedData();
       clearStatus();
@@ -316,7 +347,7 @@ export function createMarketUI(deps = {}) {
    * @param {File} file
    */
   async function handleCsvFile(file) {
-    if (!file) return;
+    if (!file || !marketEngine) return;
     const nameLbl = getEl('me-csv-filename');
     if (nameLbl) nameLbl.textContent = `טוען ${file.name}...`;
     setStatus('loading', `מנתח קובץ מקומי <strong>${escHtml(file.name)}</strong>...`);
@@ -343,7 +374,23 @@ export function createMarketUI(deps = {}) {
   function reanalyzeLoadedData() {
     if (!uiState.loadedDeals || !marketEngine) return;
     const opts = getAnalysisOptionsFromUI();
-    const res = marketEngine.analyzeMarket(uiState.loadedDeals, opts);
+    const cleaned = marketEngine.cleanDeals(uiState.loadedDeals, {
+      minYear: opts.minYear,
+      excludePartial: opts.excludePartial,
+      includeResidentialLegacy: opts.includeResidentialLegacy
+    });
+    const analysis = marketEngine.analyzeMarket(cleaned.deals, {
+      oldRooms: opts.oldRooms,
+      newRooms: opts.newRooms,
+      extraInteriorSqm: opts.extraInteriorSqm,
+      offPlanDiscountPct: opts.offPlanDiscountPct
+    });
+    const res = {
+      cleaningStats: cleaned.stats,
+      buckets: analysis.buckets,
+      pbComparison: analysis.pbComparison,
+      opts
+    };
     uiState.lastResult = res;
     renderResults(res);
   }
@@ -354,11 +401,9 @@ export function createMarketUI(deps = {}) {
     [12, 20, 25].forEach((preset) => {
       const btn = getEl(`me-btn-sqm-${preset}`);
       if (!btn) return;
-      if (Number(sqm) === preset) {
-        btn.className = 'px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-500 text-white transition tnum';
-      } else {
-        btn.className = 'px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white transition tnum';
-      }
+      btn.className = Number(sqm) === preset
+        ? 'px-2 py-0.5 rounded text-[11px] font-semibold bg-indigo-500 text-white transition tnum'
+        : 'px-2 py-0.5 rounded text-[11px] font-medium text-slate-400 hover:text-white transition tnum';
     });
     reanalyzeLoadedData();
   }
@@ -378,8 +423,9 @@ export function createMarketUI(deps = {}) {
     if (!area || !res) return;
     area.classList.remove('hidden');
 
-    const pb = res.pbEstimate;
-    const tr = res.cleaningReport;
+    const pb = res.pbComparison || {};
+    const realistic = pb.realistic || {};
+    const stats = res.cleaningStats || {};
     const sel = getEl('me-pb-inject-percentile');
     const selectedPct = sel ? sel.value : uiState.selectedPercentile;
     uiState.selectedPercentile = selectedPct;
@@ -394,47 +440,57 @@ export function createMarketUI(deps = {}) {
     const warningsEl = getEl('me-pb-warnings');
     const btnInject = getEl('me-btn-inject');
 
-    if (pb && pb.sufficient) {
-      const activePctObj = pb.percentiles ? (pb.percentiles[selectedPct] || pb.percentiles.p50) : null;
-      const activeUplift = activePctObj ? activePctObj.upliftPct : pb.upliftPct;
-      const activeTargetPrice = activePctObj ? activePctObj.targetPrice : pb.newReplacementPrice;
+    const hasEnough = Boolean(pb.old?.count && pb.new?.count && realistic.p50 !== null);
+    const oldPrice = realistic.matchedOldPrice || pb.old?.medianPrice || null;
+    const oldArea = realistic.matchedOldArea || pb.old?.medianArea || 0;
+    const newPpsqm = realistic.effectiveNewPpsqm || realistic.matchedNewPpsqm || pb.new?.medianPricePerSqm || 0;
+    const targetSqm = oldArea ? Math.round(oldArea + (realistic.extraInteriorSqm || 0)) : 0;
+
+    if (hasEnough && oldPrice) {
+      const p25Uplift = realistic.p25 ?? pb.upliftPct;
+      const p50Uplift = realistic.p50 ?? pb.upliftPct;
+      const p75Uplift = realistic.p75 ?? pb.upliftPct;
+      const activeUplift = selectedPct === 'p25' ? p25Uplift : p50Uplift;
+      const activeTargetPrice = selectedPct === 'p25'
+        ? (realistic.expectedNewValueP25 || oldPrice * (1 + p25Uplift / 100))
+        : (realistic.expectedNewValueP50 || oldPrice * (1 + p50Uplift / 100));
 
       if (upliftEl) {
         upliftEl.textContent = fmtPct(activeUplift);
         upliftEl.className = `text-xl font-bold tnum ${activeUplift >= 0 ? 'text-indigo-300' : 'text-rose-400'}`;
       }
       if (upliftMetaEl) {
-        const discountTxt = pb.offPlanDiscountPct > 0 ? ` · אחרי הנחת 20/80 (${pb.offPlanDiscountPct}%)` : '';
-        upliftMetaEl.textContent = `${pb.oldLabel} ← +${pb.extraSqm} מ"ר (${selectedPct.toUpperCase()}${discountTxt})`;
+        const discountTxt = realistic.offPlanDiscountPct > 0 ? ` · אחרי הנחת 20/80 (${realistic.offPlanDiscountPct}%)` : '';
+        upliftMetaEl.textContent = `${pb.oldRooms === 'all' ? 'כל החד׳' : pb.oldRooms + ' חד׳'} ← +${realistic.extraInteriorSqm} מ"ר (${selectedPct.toUpperCase()}${discountTxt})`;
       }
-      if (oldPriceEl) oldPriceEl.textContent = fmtILS(pb.oldPrice);
-      if (oldMetaEl) oldMetaEl.textContent = `${pb.oldSqm} מ"ר חציוני · ${fmtNum(pb.oldPricePerSqm)} ₪/מ"ר (n=${pb.oldCount})`;
+      if (oldPriceEl) oldPriceEl.textContent = fmtILS(oldPrice);
+      if (oldMetaEl) oldMetaEl.textContent = `${Math.round(oldArea)} מ"ר חציוני · ${fmtNum(pb.old.medianPricePerSqm)} ₪/מ"ר (n=${pb.old.count})`;
       if (newPriceEl) newPriceEl.textContent = fmtILS(activeTargetPrice);
-      if (newMetaEl) newMetaEl.textContent = `${pb.targetSqm} מ"ר תמורה · ${fmtNum(activePctObj ? activePctObj.pricePerSqm : pb.newPricePerSqm)} ₪/מ"ר (n=${pb.newCount})`;
+      if (newMetaEl) newMetaEl.textContent = `${targetSqm} מ"ר תמורה · ${fmtNum(newPpsqm)} ₪/מ"ר (n=${pb.new.count})`;
       if (btnInject) btnInject.disabled = false;
 
-      if (pctGrid && pb.percentiles) {
+      if (pctGrid) {
         pctGrid.classList.remove('hidden');
-        const p25 = pb.percentiles.p25;
-        const p50 = pb.percentiles.p50;
-        const p75 = pb.percentiles.p75;
+        const t25 = realistic.expectedNewValueP25 || oldPrice * (1 + p25Uplift / 100);
+        const t50 = realistic.expectedNewValueP50 || oldPrice * (1 + p50Uplift / 100);
+        const t75 = realistic.expectedNewValueP75 || oldPrice * (1 + p75Uplift / 100);
         pctGrid.innerHTML = `
           <button type="button" data-action="market-select-percentile" data-pct="p25"
             class="text-right p-2.5 rounded-lg border transition ${selectedPct === 'p25' ? 'bg-indigo-500/15 border-indigo-400/70' : 'bg-[#0a0b0f] border-[#22252f] hover:border-[#343a4c]'}">
-            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">שמרני (P25)</span><span class="text-indigo-300 font-semibold tnum">${fmtPct(p25.upliftPct)}</span></div>
-            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(p25.pricePerSqm)} ₪/מ"ר</div>
-            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(p25.targetPrice)}</div>
+            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">שמרני (P25)</span><span class="text-indigo-300 font-semibold tnum">${fmtPct(p25Uplift)}</span></div>
+            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(newPpsqm)} ₪/מ"ר</div>
+            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(t25)}</div>
           </button>
           <button type="button" data-action="market-select-percentile" data-pct="p50"
             class="text-right p-2.5 rounded-lg border transition ${selectedPct === 'p50' ? 'bg-indigo-500/15 border-indigo-400/70' : 'bg-[#0a0b0f] border-[#22252f] hover:border-[#343a4c]'}">
-            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">חציון (P50)</span><span class="text-emerald-400 font-semibold tnum">${fmtPct(p50.upliftPct)}</span></div>
-            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(p50.pricePerSqm)} ₪/מ"ר</div>
-            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(p50.targetPrice)}</div>
+            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">חציון (P50)</span><span class="text-emerald-400 font-semibold tnum">${fmtPct(p50Uplift)}</span></div>
+            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(newPpsqm)} ₪/מ"ר</div>
+            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(t50)}</div>
           </button>
           <div class="text-right p-2.5 rounded-lg border bg-[#0a0b0f] border-[#22252f] opacity-85">
-            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">פרימיום (P75)</span><span class="text-amber-300 font-semibold tnum">${fmtPct(p75.upliftPct)}</span></div>
-            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(p75.pricePerSqm)} ₪/מ"ר</div>
-            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(p75.targetPrice)}</div>
+            <div class="flex items-center justify-between text-[11px]"><span class="text-slate-400">פרימיום (P75)</span><span class="text-amber-300 font-semibold tnum">${fmtPct(p75Uplift)}</span></div>
+            <div class="text-xs font-bold text-white mt-0.5 tnum">${fmtNum(newPpsqm)} ₪/מ"ר</div>
+            <div class="text-[10px] text-slate-500 tnum">תמורה: ${fmtILS(t75)}</div>
           </div>`;
       }
     } else {
@@ -442,19 +498,29 @@ export function createMarketUI(deps = {}) {
         upliftEl.textContent = 'אין מספיק נתונים';
         upliftEl.className = 'text-base font-bold text-amber-300';
       }
-      if (upliftMetaEl) upliftMetaEl.textContent = pb ? pb.reason : 'לא נמצאו עסקאות ישנות וחדשות מספיקות';
-      if (oldPriceEl) oldPriceEl.textContent = pb && pb.oldPrice ? fmtILS(pb.oldPrice) : '—';
-      if (oldMetaEl) oldMetaEl.textContent = pb && pb.oldCount ? `n=${pb.oldCount}` : '—';
+      if (upliftMetaEl) upliftMetaEl.textContent = 'לא נמצאו עסקאות ישנות וחדשות מספיקות לחישוב השוואה';
+      if (oldPriceEl) oldPriceEl.textContent = oldPrice ? fmtILS(oldPrice) : '—';
+      if (oldMetaEl) oldMetaEl.textContent = pb.old?.count ? `n=${pb.old.count}` : '—';
       if (newPriceEl) newPriceEl.textContent = '—';
-      if (newMetaEl) newMetaEl.textContent = pb && pb.newCount ? `n=${pb.newCount}` : '—';
+      if (newMetaEl) newMetaEl.textContent = pb.new?.count ? `n=${pb.new.count}` : '—';
       if (pctGrid) pctGrid.classList.add('hidden');
       if (btnInject) btnInject.disabled = true;
     }
 
     if (warningsEl) {
-      if (pb && pb.sufficient && pb.warnings && pb.warnings.length > 0) {
+      const warnMsgs = Array.isArray(pb.warnings)
+        ? pb.warnings.map((w) => {
+            if (typeof w === 'string') return w;
+            if (w.code === 'area_gap_inflation') return `פערי שטח משמעותיים (+${w.rawAreaDiff} מ"ר גולמי מול +${w.extraSqm} מ"ר תמורה)`;
+            if (w.code === 'high_offplan_share') return `${w.offPlanPct}% מהעסקאות החדשות הן קבלן על-הנייר`;
+            if (w.code === 'year_skew') return `הפרש שנים בין קבוצת הישנות (${w.oldMedYear || '—'}) לחדשות (${w.newMedYear || '—'})`;
+            if (w.code === 'hope_value_spread') return `שונות גבוהה במחיר למ"ר ישן (פי ${w.ratio})`;
+            return w.code || '';
+          }).filter(Boolean)
+        : [];
+      if (hasEnough && warnMsgs.length > 0) {
         warningsEl.classList.remove('hidden');
-        warningsEl.innerHTML = pb.warnings.map((w) => `<span class="text-amber-300">- ${escHtml(w)}</span>`).join('');
+        warningsEl.innerHTML = warnMsgs.map((w) => `<span class="text-amber-300">- ${escHtml(w)}</span>`).join('');
       } else {
         warningsEl.classList.add('hidden');
         warningsEl.innerHTML = '';
@@ -462,22 +528,26 @@ export function createMarketUI(deps = {}) {
     }
 
     const tBar = getEl('me-transparency-bar');
-    if (tBar && tr) {
-      const combText = tr.keptCombination ? `<span class="text-indigo-300">${fmtNum(tr.keptCombination)} קומבינציה</span>` : '';
+    if (tBar) {
+      const rawCount = stats.rawRows ?? 0;
+      const cleanCount = stats.cleanDeals ?? 0;
+      const mergedCount = stats.mergedSplits ?? 0;
+      const filteredOut = Math.max(0, rawCount - cleanCount);
+      const combText = stats.combinationDeals ? `<span class="text-indigo-300">${fmtNum(stats.combinationDeals)} קומבינציה</span>` : '';
       tBar.innerHTML = `
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5">
-          <span class="text-slate-500">גולמיות:</span> <strong class="text-white tnum">${fmtNum(tr.rawCount)}</strong>
+          <span class="text-slate-500">גולמיות:</span> <strong class="text-white tnum">${fmtNum(rawCount)}</strong>
         </div>
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5">
-          <span class="text-slate-500">נקיות:</span> <strong class="text-emerald-400 tnum">${fmtNum(tr.cleanCount)}</strong>
+          <span class="text-slate-500">נקיות:</span> <strong class="text-emerald-400 tnum">${fmtNum(cleanCount)}</strong>
         </div>
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5">
-          <span class="text-slate-500">פוצלו ואוחדו:</span> <strong class="text-indigo-300 tnum">${fmtNum(tr.mergedSplitCount)}</strong>
+          <span class="text-slate-500">פוצלו ואוחדו:</span> <strong class="text-indigo-300 tnum">${fmtNum(mergedCount)}</strong>
         </div>
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5">
-          <span class="text-slate-500">סוננו:</span> <strong class="text-slate-300 tnum">${fmtNum(tr.filteredOutTotal)}</strong>
+          <span class="text-slate-500">סוננו:</span> <strong class="text-slate-300 tnum">${fmtNum(filteredOut)}</strong>
         </div>
-        ${combText ? `<div class="col-span-2 bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5 tnum">${combText} · מולאו ${fmtNum(tr.filledYearBuilt)} שנות בנייה</div>` : ''}
+        ${combText ? `<div class="col-span-2 bg-[#0a0b0f] border border-[#22252f] rounded-md px-2.5 py-1.5 tnum">${combText} · מולאו ${fmtNum(stats.inferredYearBuilt || 0)} שנות בנייה</div>` : ''}
       `;
     }
 
@@ -491,18 +561,19 @@ export function createMarketUI(deps = {}) {
     const tbody = getEl('me-comparison-tbody');
     if (tbody && res.buckets) {
       const rows = [
-        { key: 'old', b: res.buckets.old, badge: 'בניין ישן לפ"ב' },
-        { key: 'mid', b: res.buckets.mid, badge: 'ביניים / תמ"א 38' },
-        { key: 'new', b: res.buckets.new, badge: 'בנייה חדשה' },
-        { key: 'unknown', b: res.buckets.unknown, badge: 'שנת בנייה חסרה' }
+        { label: 'ישן (עד 1980)', b: res.buckets.old, badge: 'בניין ישן לפ"ב' },
+        { label: 'ביניים (1981–2014)', b: res.buckets.mid, badge: 'ביניים / תמ"א 38' },
+        { label: 'חדש (יד2 · 2015+)', b: res.buckets.new_yad2, badge: 'בנייה חדשה' },
+        { label: 'חדש מקבלן (על-הנייר)', b: res.buckets.off_plan, badge: 'פריסייל / קבלן' },
+        { label: 'שנת בנייה חסרה', b: res.buckets.unknown, badge: 'ללא שנת בנייה' }
       ].filter((r) => r.b && r.b.count > 0);
 
-      tbody.innerHTML = rows.map(({ b, badge }) => `
+      tbody.innerHTML = rows.map(({ label, b, badge }) => `
         <tr class="hover:bg-white/[0.02] transition tnum">
-          <td class="py-2.5 px-3 font-medium text-white">${escHtml(b.label)} <span class="text-[11px] text-slate-500 mr-1">(${badge})</span></td>
+          <td class="py-2.5 px-3 font-medium text-white">${escHtml(label)} <span class="text-[11px] text-slate-500 mr-1">(${badge})</span></td>
           <td class="py-2.5 px-3 text-slate-300">${fmtNum(b.count)}</td>
           <td class="py-2.5 px-3 font-semibold text-white">${fmtILS(b.medianPrice)}</td>
-          <td class="py-2.5 px-3 text-slate-300">${b.medianSqm ? Math.round(b.medianSqm) + ' מ"ר' : '—'}</td>
+          <td class="py-2.5 px-3 text-slate-300">${b.medianArea ? Math.round(b.medianArea) + ' מ"ר' : '—'}</td>
           <td class="py-2.5 px-3 font-semibold text-indigo-300">${b.medianPricePerSqm ? fmtNum(b.medianPricePerSqm) + ' ₪' : '—'}</td>
         </tr>
       `).join('');
@@ -574,23 +645,24 @@ export function createMarketUI(deps = {}) {
 
   function injectCurrentResults() {
     const res = uiState.lastResult;
-    if (!res || !res.pbEstimate || !res.pbEstimate.sufficient) return;
+    const pb = res?.pbComparison;
+    const realistic = pb?.realistic || {};
+    const oldPrice = realistic.matchedOldPrice || pb?.old?.medianPrice;
+    if (!oldPrice) return;
 
-    const pb = res.pbEstimate;
     const sel = getEl('me-pb-inject-percentile');
     const selectedPct = sel ? sel.value : uiState.selectedPercentile;
-    const activePctObj = pb.percentiles ? (pb.percentiles[selectedPct] || pb.percentiles.p50) : null;
-    const uplift = Number((activePctObj ? activePctObj.upliftPct : pb.upliftPct).toFixed(1));
+    const uplift = Number(((selectedPct === 'p25' ? realistic.p25 : realistic.p50) ?? pb.upliftPct ?? 0).toFixed(1));
     const applyAppreciation = Boolean(getEl('me-chk-inject-appreciation')?.checked);
 
     injectIntoSimulator({
-      propertyPrice: pb.oldPrice,
+      propertyPrice: oldPrice,
       pbUplift: uplift,
       injectAppreciation: applyAppreciation && uiState.loadedCagr !== null,
       appreciation: (applyAppreciation && uiState.loadedCagr !== null)
         ? Number(uiState.loadedCagr.toFixed(2))
         : null,
-      label: `${fmtILS(pb.oldPrice)} · פ"ב ${fmtPct(uplift)} (${selectedPct.toUpperCase()})`
+      label: `${fmtILS(oldPrice)} · פ"ב ${fmtPct(uplift)} (${selectedPct.toUpperCase()})`
     });
   }
 
@@ -598,45 +670,56 @@ export function createMarketUI(deps = {}) {
    * @param {{ gush: string, helka: string, resolvedAddress?: string|null }} opts
    */
   async function inspectParcelDossier({ gush, helka, resolvedAddress = null }) {
+    if (!overApi || !marketEngine) return;
     const cleanGush = String(gush || '').trim();
     const cleanHelka = String(helka || '').trim();
     if (!cleanGush || !cleanHelka) return;
 
     setStatus('loading', `שולף תיק נכס מלא עבור גוש <strong>${escHtml(cleanGush)}</strong> חלקה <strong>${escHtml(cleanHelka)}</strong>...`);
     try {
-      const [parcelMeta, rawDeals] = await Promise.all([
-        overApi.fetchParcelInfo(cleanGush, cleanHelka).catch((err) => {
+      const [dossierRes, dealsRes] = await Promise.all([
+        overApi.getParcelDossier(cleanGush, cleanHelka).catch((err) => {
           log('warn', 'fetch_parcel_info_failed', { gush: cleanGush, helka: cleanHelka, error: err?.message || String(err) });
-          return null;
+          return { ok: false, data: null };
         }),
-        overApi.fetchParcelDeals(cleanGush, cleanHelka)
+        overApi.getParcelDeals(cleanGush, cleanHelka, { limit: 200 })
       ]);
 
-      const coords = marketEngine.extractParcelCoords(parcelMeta, rawDeals);
-      let gisFeatures = [];
+      const parcelMeta = dossierRes?.ok ? dossierRes.data : null;
+      const rawDeals = dealsRes?.ok && Array.isArray(dealsRes.data) ? dealsRes.data : [];
+      const summary = marketEngine.buildParcelSummary(parcelMeta, rawDeals);
+
+      let gisMatches = { inside: [], nearby: [] };
       let gisLookupOk = false;
-      if (coords) {
+      const lat = summary.identity?.lat;
+      const lon = summary.identity?.lon;
+      if (Number.isFinite(lon) && Number.isFinite(lat)) {
         try {
-          const fc = await overApi.fetchUrbanRenewalFeatures({
-            bbox: marketEngine.buildBboxAround(coords.lat, coords.lon, 0.008)
-          });
-          gisFeatures = fc && Array.isArray(fc.features) ? fc.features : [];
-          gisLookupOk = true;
+          const fcRes = await overApi.getUrbanRenewalPolygons(lon, lat, { delta: 0.008 });
+          if (fcRes?.ok && fcRes.data) {
+            gisMatches = marketEngine.findUrbanRenewalMatches(lon, lat, fcRes.data);
+            gisLookupOk = true;
+          }
         } catch (err) {
           log('warn', 'fetch_gis_failed', { gush: cleanGush, helka: cleanHelka, error: err?.message || String(err) });
           gisLookupOk = false;
         }
       }
 
-      const dossier = marketEngine.buildParcelSummary({
-        gush: cleanGush,
-        helka: cleanHelka,
-        parcelMeta,
-        rawDeals,
-        gisFeatures,
+      const gisComplex = gisMatches.inside.length > 0
+        ? gisMatches.inside[0]
+        : (gisMatches.nearby.length > 0 ? gisMatches.nearby[0] : null);
+      const dossier = {
+        ...summary,
+        resolvedAddress,
         gisLookupOk,
-        resolvedAddress
-      });
+        gisMatch: {
+          matched: gisMatches.inside.length > 0 || gisMatches.nearby.length > 0,
+          matchType: gisMatches.inside.length > 0 ? 'exact_polygon' : 'nearby',
+          distanceMeters: gisComplex?.distanceMeters ?? 0,
+          complex: gisComplex
+        }
+      };
 
       uiState.lastParcelDossier = dossier;
       renderParcelInspector(dossier);
@@ -647,6 +730,7 @@ export function createMarketUI(deps = {}) {
   }
 
   async function inspectByAddress() {
+    if (!overApi) return;
     const city = getEl('me-insp-city')?.value?.trim() || 'רמת גן';
     const street = getEl('me-insp-street')?.value?.trim() || '';
     const number = getEl('me-insp-number')?.value?.trim() || '';
@@ -657,17 +741,19 @@ export function createMarketUI(deps = {}) {
 
     setStatus('loading', `מאתר גוש/חלקה לכתובת <strong>${escHtml(street)} ${escHtml(number)}, ${escHtml(city)}</strong>...`);
     try {
-      const addrData = await overApi.resolveAddress({ city, street, number });
-      const gh = marketEngine.extractGushHelkaFromAddress(addrData);
-      if (!gh) {
+      const addrRes = await overApi.lookupAddress({ city, street, number });
+      const first = addrRes?.ok ? (addrRes.first || addrRes.data?.[0]) : null;
+      const gush = first?.gush ? String(first.gush) : '';
+      const helka = first?.chelka || first?.helka ? String(first.chelka || first.helka) : '';
+      if (!gush || !helka) {
         setStatus('warn', `לא נמצאה התאמת גוש/חלקה עבור "${escHtml(street)} ${escHtml(number)}, ${escHtml(city)}". נסה לחפש לפי גוש וחלקה.`);
         return;
       }
-      if (getEl('me-insp-gush')) getEl('me-insp-gush').value = gh.gush;
-      if (getEl('me-insp-helka')) getEl('me-insp-helka').value = gh.helka;
+      if (getEl('me-insp-gush')) getEl('me-insp-gush').value = gush;
+      if (getEl('me-insp-helka')) getEl('me-insp-helka').value = helka;
       await inspectParcelDossier({
-        gush: gh.gush,
-        helka: gh.helka,
+        gush,
+        helka,
         resolvedAddress: `${street} ${number}, ${city}`.trim()
       });
     } catch (err) {
@@ -689,16 +775,16 @@ export function createMarketUI(deps = {}) {
     if (kind === 'pb') {
       if (getEl('me-insp-gush')) getEl('me-insp-gush').value = '6204';
       if (getEl('me-insp-helka')) getEl('me-insp-helka').value = '410';
-      inspectParcelDossier({ gush: '6204', helka: '410', resolvedAddress: 'שדרות ירושלים 39, רמת גן' });
+      void inspectParcelDossier({ gush: '6204', helka: '410', resolvedAddress: 'שדרות ירושלים 39, רמת גן' });
     } else if (kind === 'renewed') {
       if (getEl('me-insp-gush')) getEl('me-insp-gush').value = '6203';
       if (getEl('me-insp-helka')) getEl('me-insp-helka').value = '138';
-      inspectParcelDossier({ gush: '6203', helka: '138', resolvedAddress: 'עוזיאל 36, רמת גן' });
+      void inspectParcelDossier({ gush: '6203', helka: '138', resolvedAddress: 'עוזיאל 36, רמת גן' });
     } else {
       if (getEl('me-insp-city')) getEl('me-insp-city').value = 'רמת גן';
       if (getEl('me-insp-street')) getEl('me-insp-street').value = 'ביאליק';
       if (getEl('me-insp-number')) getEl('me-insp-number').value = '10';
-      inspectByAddress();
+      void inspectByAddress();
     }
   }
 
@@ -710,7 +796,14 @@ export function createMarketUI(deps = {}) {
     if (!root || !d) return;
     root.classList.remove('hidden');
 
+    const id = d.identity || {};
+    const gaz = d.gazetteer || {};
+    const socio = d.socioEconomic || {};
+    const sig = d.renewalSignals || {};
+    const stats = d.dealsStats || {};
+    const pricing = stats.recentPricing || {};
     const gisBanner = getEl('me-insp-gis-banner');
+
     if (gisBanner) {
       const gis = d.gisMatch || {};
       if (gis.matched && gis.complex) {
@@ -719,12 +812,12 @@ export function createMarketUI(deps = {}) {
         gisBanner.innerHTML = `
           <div>
             <div class="text-xs font-bold text-emerald-300">נמצא במתחם התחדשות עירונית רשמי (GIS הממשלתי)</div>
-            <div class="text-sm font-bold text-white mt-0.5">${escHtml(c.complexName)} <span class="text-xs font-normal text-slate-300">(${escHtml(c.track)}${c.status ? ' · ' + escHtml(c.status) : ''})</span></div>
+            <div class="text-sm font-bold text-white mt-0.5">${escHtml(c.name)} <span class="text-xs font-normal text-slate-300">(${escHtml(c.track)}${c.subTrack ? ' · ' + escHtml(c.subTrack) : ''})</span></div>
             <div class="text-[11px] text-slate-300 mt-1">
               ${c.existingUnits ? 'יח״ד קיימות: ' + escHtml(c.existingUnits) + ' · ' : ''}
-              ${c.plannedUnits ? 'יח״ד מתוכננות: ' + escHtml(c.plannedUnits) + ' · ' : ''}
-              ${c.authorizationYear ? 'שנת הכרזה: ' + escHtml(c.authorizationYear) + ' · ' : ''}
-              ${c.inPlan ? 'מצב תב״ע: ' + escHtml(c.inPlan) : ''}
+              ${c.proposedUnits ? 'יח״ד מתוכננות: ' + escHtml(c.proposedUnits) + ' · ' : ''}
+              ${c.approvalDate ? 'תאריך הכרזה/תוקף: ' + escHtml(c.approvalDate) + ' · ' : ''}
+              ${c.planName ? 'תב״ע: ' + escHtml(c.planName) : ''}
             </div>
           </div>
           <span class="px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-200 border border-emerald-500/40 text-xs font-bold tnum">
@@ -733,24 +826,24 @@ export function createMarketUI(deps = {}) {
         `;
       } else if (!d.gisLookupOk) {
         gisBanner.className = 'rounded-xl p-4 border bg-amber-500/[0.06] border-amber-500/30';
-        gisBanner.innerHTML = `<div class="text-xs font-semibold text-amber-300">לא ניתן לאמת קואורדינטות GIS עבור חלקה זו כרגע.</div>`;
+        gisBanner.innerHTML = '<div class="text-xs font-semibold text-amber-300">לא ניתן לאמת קואורדינטות GIS עבור חלקה זו כרגע.</div>';
       } else {
         gisBanner.className = 'rounded-xl p-4 border bg-[#13151c] border-[#22252f]';
-        gisBanner.innerHTML = `<div class="text-xs text-slate-300">החלקה אינה נמצאת בתוך פוליגון התחדשות עירונית מאושר במאגר GIS (נבדק ברדיוס 250 מ׳).</div>`;
+        gisBanner.innerHTML = '<div class="text-xs text-slate-300">החלקה אינה נמצאת בתוך פוליגון התחדשות עירונית מאושר במאגר GIS (נבדק ברדיוס 500 מ׳).</div>';
       }
     }
 
     const sigBox = getEl('me-insp-renewal-signals');
     if (sigBox) {
       const badges = [];
-      if (d.combinationDealsCount > 0) {
-        badges.push(`<span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/35">${d.combinationDealsCount} עסקאות קומבינציה בבניין</span>`);
+      if (sig.combinationCount > 0) {
+        badges.push(`<span class="px-2 py-0.5 rounded bg-indigo-500/15 text-indigo-300 border border-indigo-500/35">${sig.combinationCount} עסקאות קומבינציה בבניין</span>`);
       }
-      if (d.hasMixedGenerations) {
-        badges.push(`<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">נרשמו דורות בנייה חדשים בחלקה (בניין שהתחדש)</span>`);
+      if (sig.isMixedEra) {
+        badges.push('<span class="px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/35">נרשמו דורות בנייה חדשים בחלקה (בניין שהתחדש)</span>');
       }
-      if (d.inferredYearBuilt) {
-        badges.push(`<span class="px-2 py-0.5 rounded bg-[#181b24] text-slate-300 border border-[#272b38]">שנת בנייה משוערת: ${d.inferredYearBuilt}</span>`);
+      if (sig.minYearBuilt) {
+        badges.push(`<span class="px-2 py-0.5 rounded bg-[#181b24] text-slate-300 border border-[#272b38]">שנת בנייה בעסקאות: ${sig.minYearBuilt}</span>`);
       }
       if (badges.length > 0) {
         sigBox.classList.remove('hidden');
@@ -761,51 +854,50 @@ export function createMarketUI(deps = {}) {
       }
     }
 
-    const setText = (id, txt) => {
-      const el = getEl(id);
+    const setText = (elId, txt) => {
+      const el = getEl(elId);
       if (el) el.textContent = txt;
     };
 
-    setText('me-insp-identity-val', `גוש ${d.gush} / חלקה ${d.helka}`);
-    setText('me-insp-identity-meta', d.addresses && d.addresses.length > 0 ? d.addresses.slice(0, 2).join(' · ') : (d.resolvedAddress || '—'));
+    setText('me-insp-identity-val', `גוש ${id.gush} / חלקה ${id.helka}`);
+    setText('me-insp-identity-meta', id.addresses && id.addresses.length > 0 ? id.addresses.slice(0, 2).join(' · ') : (d.resolvedAddress || '—'));
 
     const govLink = getEl('me-insp-govmap-link');
     if (govLink) {
-      if (d.coords) {
-        govLink.href = `https://www.govmap.gov.il/?q=${d.coords.lat},${d.coords.lon}&z=16`;
+      if (id.govMapUrl) {
+        govLink.href = id.govMapUrl;
         govLink.classList.remove('hidden');
       } else {
         govLink.classList.add('hidden');
       }
     }
 
-    const gaz = d.gazetteer || {};
-    setText('me-insp-gaz-val', gaz.yearBuilt ? `בנייה ${gaz.yearBuilt}` : (d.inferredYearBuilt ? `~${d.inferredYearBuilt}` : 'לא ידוע'));
-    setText('me-insp-gaz-meta', `${gaz.floors ? gaz.floors + ' קומות · ' : ''}${gaz.units ? gaz.units + ' יח״ד' : 'ללא פירוט מבנה'}`);
+    const yrVal = gaz.buildingYearMin || sig.minYearBuilt;
+    setText('me-insp-gaz-val', yrVal ? `בנייה ${yrVal}` : 'לא ידוע');
+    setText('me-insp-gaz-meta', `${gaz.floorsMax ? gaz.floorsMax + ' קומות · ' : ''}${gaz.dwellings ? gaz.dwellings + ' יח״ד' : 'ללא פירוט מבנה'}`);
 
-    const socio = d.socioEconomic || {};
-    setText('me-insp-socio-val', socio.cluster ? `אשכול ${socio.cluster}/10` : '—');
-    setText('me-insp-socio-meta', socio.neighbourhood || (d.subArea ? `אזור ${d.subArea}` : '—'));
+    setText('me-insp-socio-val', socio.eshkol ? `אשכול ${socio.eshkol}/10` : '—');
+    setText('me-insp-socio-meta', id.settlement || (socio.statAreaCode ? `אזור ${socio.statAreaCode}` : '—'));
 
-    setText('me-insp-price-val', d.latestMedianPrice ? fmtILS(d.latestMedianPrice) : '—');
-    setText('me-insp-price-meta', d.latestMedianPricePerSqm ? `${fmtNum(d.latestMedianPricePerSqm)} ₪/מ"ר (n=${d.cleanDealsCount})` : `${d.cleanDealsCount} עסקאות נקיות`);
+    setText('me-insp-price-val', pricing.medianPrice ? fmtILS(pricing.medianPrice) : '—');
+    setText('me-insp-price-meta', pricing.medianPricePerSqm ? `${fmtNum(pricing.medianPricePerSqm)} ₪/מ"ר (n=${pricing.count || 0})` : `${stats.totalCleanApt || 0} עסקאות נקיות`);
 
     const btnPriceInject = getEl('me-insp-btn-inject-price');
     if (btnPriceInject) {
-      btnPriceInject.classList.toggle('hidden', !d.latestMedianPrice);
+      btnPriceInject.classList.toggle('hidden', !pricing.medianPrice);
     }
 
-    setText('me-insp-deals-count', `(${d.cleanDealsCount} מתוך ${d.rawDealsCount} גולמיות)`);
+    setText('me-insp-deals-count', `(${stats.totalCleanApt || 0} נקיות מתוך ${stats.totalRaw || 0} גולמיות)`);
     const dealsTbody = getEl('me-insp-deals-tbody');
-    if (dealsTbody && Array.isArray(d.deals)) {
-      dealsTbody.innerHTML = d.deals.slice(0, 60).map((row) => `
+    if (dealsTbody && Array.isArray(d.timeline)) {
+      dealsTbody.innerHTML = d.timeline.slice(0, 60).map((row) => `
         <tr class="hover:bg-white/[0.02] tnum">
           <td class="py-2 px-2.5 text-slate-300">${escHtml(row.dealDate || '—')}</td>
-          <td class="py-2 px-2.5 text-slate-300">${escHtml(row.dealNature || '—')}</td>
-          <td class="py-2 px-2.5 text-slate-300">${row.rooms ?? '—'}</td>
-          <td class="py-2 px-2.5 text-slate-300">${row.sqm ? Math.round(row.sqm) + ' מ"ר' : '—'}</td>
+          <td class="py-2 px-2.5 text-slate-300">${escHtml(row.nature || '—')}</td>
+          <td class="py-2 px-2.5 text-slate-300">${row.rooms || '—'}</td>
+          <td class="py-2 px-2.5 text-slate-300">${row.areaSqm ? Math.round(row.areaSqm) + ' מ"ר' : '—'}</td>
           <td class="py-2 px-2.5 text-slate-300">${row.yearBuilt || '—'}</td>
-          <td class="py-2 px-2.5 font-semibold text-white">${fmtILS(row.price)}</td>
+          <td class="py-2 px-2.5 font-semibold text-white">${fmtILS(row.amount)}</td>
           <td class="py-2 px-2.5 text-indigo-300">${row.pricePerSqm ? fmtNum(row.pricePerSqm) + ' ₪' : '—'}</td>
         </tr>
       `).join('');
@@ -814,23 +906,24 @@ export function createMarketUI(deps = {}) {
 
   function injectParcelPrice() {
     const d = uiState.lastParcelDossier;
-    if (!d || !d.latestMedianPrice) return;
+    const medianPrice = d?.dealsStats?.recentPricing?.medianPrice;
+    if (!medianPrice) return;
     injectIntoSimulator({
-      propertyPrice: d.latestMedianPrice,
-      label: `שווי חלקה ${d.gush}/${d.helka}: ${fmtILS(d.latestMedianPrice)}`
+      propertyPrice: medianPrice,
+      label: `שווי חלקה ${d.identity?.gush}/${d.identity?.helka}: ${fmtILS(medianPrice)}`
     });
   }
 
   function init() {
     const cityInp = getEl('me-city');
     if (cityInp) {
-      cityInp.addEventListener('change', () => loadAreasForCity(cityInp.value.trim()));
+      cityInp.addEventListener('change', () => { void loadAreasForCity(cityInp.value.trim()); });
     }
     const csvInp = getEl('me-csv-input');
     if (csvInp) {
       csvInp.addEventListener('change', (e) => {
         const file = /** @type {HTMLInputElement} */ (e.target)?.files?.[0];
-        if (file) handleCsvFile(file);
+        if (file) void handleCsvFile(file);
       });
     }
     ['me-years', 'me-old-rooms', 'me-new-rooms', 'me-chk-exclude-partial', 'me-chk-legacy', 'me-pb-extra-sqm', 'me-pb-offplan-discount', 'me-pb-inject-percentile'].forEach((id) => {
@@ -843,6 +936,7 @@ export function createMarketUI(deps = {}) {
 
   return {
     init,
+    setOverApi,
     togglePanel,
     setSourceMode,
     clearNeighbourhood,

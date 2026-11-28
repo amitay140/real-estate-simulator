@@ -12,6 +12,7 @@ import OverAPI from '../core/over-api.js';
 import Yad2PassiveParser from '../core/yad2-parser.js';
 import LlmAdParser from '../core/llm-ad-parser.js';
 import DealRanker from '../core/deal-ranker.js';
+import { createApiClient } from './api-client.js';
 
 import { createSimulatorUI } from './workspaces/simulator-ui.js';
 import { createMarketUI } from './workspaces/market-ui.js';
@@ -100,6 +101,15 @@ export function bootstrapClientApp(options = {}) {
   const llm = options.llmAdParser || LlmAdParser;
   const ranker = options.dealRanker || DealRanker;
 
+  const isVitestEnv = Boolean(typeof process !== 'undefined' && process.env && process.env.VITEST);
+  const proto = win?.location?.protocol || '';
+  const shouldUseApi = Boolean(options.apiClient)
+    || (options.enableServerApi === true)
+    || (options.enableServerApi !== false && !isVitestEnv && (proto === 'http:' || proto === 'https:'));
+
+  const apiClient = options.apiClient || (shouldUseApi ? createApiClient({ window: win, logger }) : null);
+  const effectiveOverApi = options.overApi || (apiClient ? apiClient.createServerOverApi() : over);
+
   if (typeof logger.installGlobalHandlers === 'function') {
     logger.installGlobalHandlers();
   }
@@ -145,7 +155,7 @@ export function bootstrapClientApp(options = {}) {
 
   const marketUI = createMarketUI({
     marketEngine: market,
-    overApi: over,
+    overApi: effectiveOverApi,
     appStore: store,
     appLogger: logger,
     document: doc,
@@ -160,7 +170,7 @@ export function bootstrapClientApp(options = {}) {
     yad2Parser: yad2,
     llmAdParser: llm,
     marketEngine: market,
-    overApi: over,
+    overApi: effectiveOverApi,
     simEngine: sim,
     appStore: store,
     appLogger: logger,
@@ -169,17 +179,58 @@ export function bootstrapClientApp(options = {}) {
     simulatorUI,
     simulatorBridge,
     showSimToast: simulatorUI.showSimToast,
-    switchWorkspace: simulatorUI.switchWorkspace
+    switchWorkspace: simulatorUI.switchWorkspace,
+    startHydrated: !apiClient,
+    onListingsImported: apiClient
+      ? async ({ listings, searchMeta }) => {
+          try {
+            const res = await apiClient.upsertListings(listings, searchMeta);
+            if (res && Array.isArray(res.listings)) {
+              const st = dealRankerUI.getState();
+              st.listings = res.listings;
+              if (res.searchMeta) st.searchMeta = res.searchMeta;
+              dealRankerUI.rescoreAndRender();
+              dealRankerUI.renderSearchProgress();
+            }
+          } catch (err) {
+            logger.warn('main', 'upsert_listings_failed', { error: err?.message || String(err) });
+          }
+        }
+      : undefined,
+    onClearListings: apiClient
+      ? async () => {
+          try {
+            await apiClient.clearListings();
+          } catch (err) {
+            logger.warn('main', 'clear_listings_failed', { error: err?.message || String(err) });
+          }
+        }
+      : undefined,
+    onVerifyRequested: apiClient
+      ? async ({ retryFailed, canonicalIds, onProgress }) => {
+          const city = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
+          return apiClient.verifyListings({ retryFailed, canonicalIds, city, onProgress });
+        }
+      : undefined
   });
 
   const debugUI = createDebugUI({
     appLogger: logger,
     appStore: store,
-    overApi: over,
+    overApi: effectiveOverApi,
     document: doc,
     window: win,
     getMarketState: () => marketUI.getUiState(),
-    getRankerState: () => dealRankerUI.getState()
+    getRankerState: () => dealRankerUI.getState(),
+    onClearCaches: apiClient
+      ? async () => {
+          try {
+            await apiClient.clearCaches();
+          } catch (err) {
+            logger.warn('main', 'clear_server_caches_failed', { error: err?.message || String(err) });
+          }
+        }
+      : undefined
   });
 
   if (doc) {
@@ -378,17 +429,84 @@ export function bootstrapClientApp(options = {}) {
   dealRankerUI.init();
   debugUI.init();
 
+  let isBootstrapped = !apiClient;
+  let stateSaveTimer = null;
+  let pendingStateSave = false;
+
+  async function flushStateSave(keepalive = false) {
+    if (!apiClient || !isBootstrapped || !pendingStateSave) return;
+    pendingStateSave = false;
+    if (stateSaveTimer) {
+      clearTimeout(stateSaveTimer);
+      stateSaveTimer = null;
+    }
+    try {
+      await apiClient.saveState({ state: store.getState() }, { keepalive });
+    } catch (err) {
+      logger.warn('main', 'save_state_failed', { keepalive, error: err?.message || String(err) });
+    }
+  }
+
+  const unsubStateSave = store.on('state:saved', () => {
+    if (!apiClient || !isBootstrapped) return;
+    pendingStateSave = true;
+    if (stateSaveTimer) clearTimeout(stateSaveTimer);
+    stateSaveTimer = setTimeout(() => {
+      void flushStateSave(false);
+    }, 250);
+  });
+
+  if (win && typeof win.addEventListener === 'function' && apiClient) {
+    win.addEventListener('pagehide', () => {
+      if (pendingStateSave && isBootstrapped) {
+        void flushStateSave(true);
+      }
+    });
+  }
+
+  const readyPromise = apiClient
+    ? (async () => {
+        try {
+          const boot = await apiClient.bootstrap();
+          if (boot?.state) {
+            store.hydrate(boot.state);
+            simulatorUI.syncInputsFromState();
+            simulatorUI.recalculateAndRender();
+            simulatorUI.switchWorkspace(store.getState().activeWorkspace || 'simulator', { silent: true });
+          }
+          dealRankerUI.hydrate({
+            listings: Array.isArray(boot?.listings) ? boot.listings : [],
+            searchMeta: boot?.rankerMeta?.searchMeta || {}
+          });
+          isBootstrapped = true;
+          logger.log('info', 'main', 'sqlite_hydrated', {
+            hasState: Boolean(boot?.state),
+            listingsCount: Array.isArray(boot?.listings) ? boot.listings.length : 0
+          });
+        } catch (err) {
+          logger.warn('main', 'bootstrap_failed_fallback', { error: err?.message || String(err) });
+          dealRankerUI.hydrate({ listings: [] });
+          isBootstrapped = true;
+        }
+      })()
+    : Promise.resolve();
+
   logger.log('info', 'main', 'app_bootstrapped', { workspace: store.getState().activeWorkspace });
 
   return {
     appStore: store,
     appLogger: logger,
+    apiClient,
     simulatorUI,
     marketUI,
     dealRankerUI,
     debugUI,
     simulatorBridge,
+    readyPromise,
+    flushStateSave,
     destroy: () => {
+      unsubStateSave();
+      if (stateSaveTimer) clearTimeout(stateSaveTimer);
       stopForwarding();
     }
   };

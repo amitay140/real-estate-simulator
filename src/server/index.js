@@ -12,6 +12,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { URL, pathToFileURL } from 'node:url';
 import { createServerLogger } from './logger.js';
+import { createAppDb } from './db.js';
+import { createEnrichService } from './enrich-service.js';
+import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -212,6 +215,49 @@ function serveStaticDist(distDir, pathname, res) {
   res.end(content);
 }
 
+function getOverProxyTtlMs(subPath) {
+  if (subPath.startsWith('/tables/')) return 24 * 60 * 60 * 1000;
+  if (subPath.startsWith('/deals/settlements') || subPath.startsWith('/deals/areas') || subPath.startsWith('/nadlan/parcel')) {
+    return 6 * 60 * 60 * 1000;
+  }
+  return 15 * 60 * 1000;
+}
+
+/**
+ * @param {string} rawSubPath
+ * @param {URLSearchParams} searchParams
+ */
+function sanitizeOverPathAndQuery(rawSubPath, searchParams) {
+  const cleanSub = rawSubPath.startsWith('/') ? rawSubPath : ('/' + rawSubPath);
+  let decodedSub = cleanSub;
+  try {
+    decodedSub = decodeURIComponent(cleanSub);
+  } catch (err) {
+    void err;
+    return null;
+  }
+  if (
+    cleanSub.includes('..') || decodedSub.includes('..') ||
+    cleanSub.includes('//') || decodedSub.includes('//') ||
+    cleanSub.includes('\\') || decodedSub.includes('\\') ||
+    cleanSub.includes('@') || decodedSub.includes('@')
+  ) {
+    return null;
+  }
+  if (!/^\/(?:deals|nadlan|tables)\//.test(decodedSub)) {
+    return null;
+  }
+  const forwardedParams = new URLSearchParams();
+  for (const [k, v] of searchParams.entries()) {
+    if (k === 'bypassCache') continue;
+    forwardedParams.append(k, v);
+  }
+  const entries = [...forwardedParams.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const sortedParams = new URLSearchParams(entries);
+  const qs = sortedParams.toString();
+  return cleanSub + (qs ? '?' + qs : '');
+}
+
 /**
  * @param {object} [options]
  */
@@ -224,6 +270,18 @@ export function createAppServer(options = {}) {
   const requestedPort = opts.port !== undefined ? Number(opts.port) : (Number(process.env.PORT) || 8787);
   const logger = opts.logger || createServerLogger({
     logFile: opts.logFile || path.join(rootDir, 'data/logs/app.jsonl')
+  });
+  const ownsDb = !opts.db;
+  const db = opts.db || createAppDb({
+    dbPath: opts.dbPath || path.join(rootDir, 'data/simulator.db'),
+    logger
+  });
+  const upstreamFetch = opts.upstreamFetch || globalThis.fetch;
+  const upstreamBase = opts.overBaseUrl || OVER_UPSTREAM_BASE;
+  const enrichService = opts.enrichService || createEnrichService({
+    db,
+    logger,
+    overApi: opts.overApi
   });
 
   /** @type {any} */
@@ -268,7 +326,177 @@ export function createAppServer(options = {}) {
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           nodeVersion: process.version,
           port: actualPort,
-          dbReady: false
+          dbReady: true,
+          dbStats: db.getStats()
+        });
+        return;
+      }
+
+      if (method === 'GET' && pathname === '/api/bootstrap') {
+        sendJson(res, 200, {
+          ok: true,
+          state: db.getSimulatorState(),
+          rankerMeta: db.getRankerMeta(),
+          listings: db.getListings(),
+          pipelineRuns: db.getPipelineRuns(20),
+          cacheStats: db.getStats()
+        });
+        return;
+      }
+
+      if ((method === 'PUT' || method === 'POST') && pathname === '/api/state') {
+        const body = await readJsonBody(req);
+        if (body && body.state && typeof body.state === 'object') {
+          db.saveSimulatorState(body.state);
+        } else if (body && !body.rankerMeta && typeof body === 'object' && body.propertyPrice !== undefined) {
+          db.saveSimulatorState(body);
+        }
+        if (body && body.rankerMeta && typeof body.rankerMeta === 'object') {
+          db.saveRankerMeta(body.rankerMeta);
+        }
+        sendJson(res, 200, { ok: true, updatedAt: new Date().toISOString() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/listings/upsert') {
+        const body = await readJsonBody(req, 16 * 1024 * 1024);
+        const incoming = Array.isArray(body?.listings) ? body.listings : (Array.isArray(body) ? body : []);
+        const upsertRes = db.upsertListings(incoming, body?.searchMeta || null);
+        logger.info('server', 'listings_upserted', {
+          incoming: incoming.length,
+          added: upsertRes.addedCount,
+          updated: upsertRes.updatedCount,
+          totalStored: upsertRes.listings.length
+        });
+        sendJson(res, 200, {
+          ok: true,
+          addedCount: upsertRes.addedCount,
+          updatedCount: upsertRes.updatedCount,
+          priceDropsCount: upsertRes.priceDropsCount,
+          listings: upsertRes.listings,
+          searchMeta: db.getRankerMeta().searchMeta || {}
+        });
+        return;
+      }
+
+      if (method === 'DELETE' && pathname === '/api/listings') {
+        const delRes = db.clearListings();
+        logger.info('server', 'listings_cleared', delRes);
+        sendJson(res, 200, { ok: true, removedCount: delRes.removedCount });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/caches/clear') {
+        db.clearCaches();
+        logger.info('server', 'sqlite_caches_cleared', {});
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/listings/verify') {
+        const body = await readJsonBody(req);
+        if (body && body.async === true) {
+          const started = enrichService.startVerifyJob(body);
+          sendJson(res, 202, {
+            ok: true,
+            jobId: started.jobId,
+            status: started.status,
+            streamUrl: `/api/jobs/${encodeURIComponent(started.jobId)}/stream`
+          });
+          return;
+        }
+        const verifyRes = await enrichService.verifyListings(body || {});
+        sendJson(res, 200, verifyRes);
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/jobs/') && pathname.endsWith('/stream')) {
+        const parts = pathname.split('/').filter(Boolean);
+        const jobId = parts[2] ? decodeURIComponent(parts[2]) : '';
+        if (!jobId || !enrichService.subscribeJobStream(jobId, res)) {
+          sendJson(res, 404, { ok: false, error: 'Unknown job ID' });
+        }
+        return;
+      }
+
+      if (method === 'GET' && pathname.startsWith('/api/over/')) {
+        const subPath = pathname.slice('/api/over'.length);
+        const bypassCache = urlObj.searchParams.get('bypassCache') === '1';
+        const cacheKey = sanitizeOverPathAndQuery(subPath, urlObj.searchParams);
+        if (!cacheKey) {
+          sendJson(res, 400, { ok: false, error: 'Invalid over.org.il proxy path' });
+          return;
+        }
+
+        if (!bypassCache) {
+          const hit = db.getOverHttpCache(cacheKey);
+          if (hit) {
+            res.writeHead(hit.status || 200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Over-Cache': 'HIT',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(hit.data));
+            return;
+          }
+        }
+
+        let lastErr = null;
+        let lastStatus = 502;
+        for (let attempt = 0; attempt <= 2; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 12000);
+          try {
+            const resp = await upstreamFetch(`${upstreamBase}${cacheKey}`, {
+              method: 'GET',
+              headers: { Accept: 'application/json' },
+              signal: controller.signal
+            });
+            clearTimeout(timer);
+            lastStatus = resp.status;
+
+            if (resp.status === 429 || (resp.status >= 500 && resp.status <= 599)) {
+              if (attempt < 2) {
+                const retryMs = parseRetryAfterMs(resp, 3000) ?? (300 * Math.pow(2, attempt));
+                await new Promise((r) => setTimeout(r, retryMs));
+                continue;
+              }
+              sendJson(res, resp.status, { ok: false, error: `Upstream HTTP ${resp.status}`, upstreamStatus: resp.status });
+              return;
+            }
+
+            if (!resp.ok) {
+              const errText = await resp.text().catch(() => '');
+              sendJson(res, resp.status, { ok: false, error: errText || `Upstream HTTP ${resp.status}` });
+              return;
+            }
+
+            const data = await resp.json();
+            db.setOverHttpCache(cacheKey, data, getOverProxyTtlMs(subPath), 200);
+            res.writeHead(200, {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-Over-Cache': 'MISS',
+              'Cache-Control': 'no-store'
+            });
+            res.end(JSON.stringify(data));
+            return;
+          } catch (fetchErr) {
+            clearTimeout(timer);
+            lastErr = fetchErr;
+            if (attempt < 2) {
+              await new Promise((r) => setTimeout(r, 250 * Math.pow(2, attempt)));
+            }
+          }
+        }
+
+        logger.warn('over-proxy', 'upstream_failed', {
+          cacheKey,
+          lastStatus,
+          error: lastErr?.message || String(lastErr || 'fetch failed')
+        });
+        sendJson(res, 502, {
+          ok: false,
+          error: lastErr?.message || `Upstream unreachable (${lastStatus})`
         });
         return;
       }
@@ -359,10 +587,15 @@ export function createAppServer(options = {}) {
     if (server.listening) {
       await new Promise((resolve) => server.close(() => resolve()));
     }
+    if (ownsDb && db && typeof db.close === 'function') {
+      db.close();
+    }
   }
 
   return {
     server,
+    db,
+    enrichService,
     logger,
     start,
     close,

@@ -1,0 +1,285 @@
+/**
+ * src/server/enrich-service.js
+ * Server-side Gov & GIS Verification Pipeline + Job / SSE Progress Broadcaster.
+ *
+ * Uses SQLite WAL (`parcel_cache`, `gis_cache`, `over_http_cache`) and updates
+ * ONLY `gov_json` via `db.mergeListingGov` so concurrent Pass-2 `description`
+ * or LLM updates are never overwritten.
+ */
+
+import { createClient as createOverClient } from '../core/over-api.js';
+import * as MarketEngine from '../core/market-engine.js';
+import { enrichListingsWithGovData, getCanonicalCityBbox, resolveCanonicalCity } from '../core/deal-ranker.js';
+
+/**
+ * Delta verification selector:
+ * - Default: listings missing `gov`, OR previously `unverified_address` that now have `hasExactAddress === true` (Pass 2!)
+ * - `retryFailed`: also retries `api_error`, `address_not_found`, `error`, or `gis_error`
+ * - `forceAll`: processes all listings
+ *
+ * @param {any[]} listings
+ * @param {{ retryFailed?: boolean, forceAll?: boolean, canonicalIds?: string[] }} [options]
+ */
+export function selectListingsForVerification(listings, options = {}) {
+  const list = Array.isArray(listings) ? listings : [];
+  const opts = options || {};
+
+  if (Array.isArray(opts.canonicalIds) && opts.canonicalIds.length > 0) {
+    const idSet = new Set(opts.canonicalIds);
+    return list.filter((l) => l && idSet.has(l.canonicalId));
+  }
+  if (opts.forceAll) {
+    return list;
+  }
+  if (opts.retryFailed) {
+    return list.filter((l) => {
+      if (!l) return false;
+      if (!l.gov) return true;
+      const st = l.gov.status;
+      if (st === 'api_error' || st === 'address_not_found' || st === 'error') return true;
+      if (l.gov.gisStatus === 'gis_error') return true;
+      return st === 'unverified_address' && Boolean(l.hasExactAddress);
+    });
+  }
+  return list.filter((l) => {
+    if (!l) return false;
+    if (!l.gov) return true;
+    return l.gov.status === 'unverified_address' && Boolean(l.hasExactAddress);
+  });
+}
+
+/**
+ * @param {object} deps
+ */
+export function createEnrichService(deps) {
+  const db = deps.db;
+  const logger = deps.logger || null;
+  const overApi = deps.overApi || createOverClient({
+    cacheAdapter: db ? {
+      get: (key) => db.getOverHttpCache(key)?.data ?? null,
+      set: (key, value, ttlMs) => db.setOverHttpCache(key, value, ttlMs),
+      clear: () => db.clearCaches()
+    } : null,
+    logger: deps.appLogger || undefined
+  });
+
+  /** @type {Map<string, any>} */
+  const jobs = new Map();
+  let jobSeq = 0;
+
+  function emitJobEvent(job, eventName, payload) {
+    const msg = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
+    job.history.push({ eventName, payload });
+    if (job.history.length > 100) job.history.shift();
+    for (const listener of job.listeners) {
+      try {
+        listener(msg);
+      } catch (err) {
+        logger?.warn('enrich-service', 'sse_write_failed', { jobId: job.id, error: err?.message || String(err) });
+        job.listeners.delete(listener);
+      }
+    }
+  }
+
+  /**
+   * Executes verification on delta/requested listings and persists `gov_json` safely.
+   * @param {any} [options]
+   */
+  async function verifyListings(options = {}) {
+    const opts = options || {};
+    const allListings = Array.isArray(opts.listingsOverride) ? opts.listingsOverride : db.getListings();
+    const targetList = selectListingsForVerification(allListings, opts);
+    const primaryCity = resolveCanonicalCity(opts.city || targetList[0]?.city || allListings[0]?.city || 'רמת גן') || 'רמת גן';
+    const cityBbox = opts.cityBbox || getCanonicalCityBbox(primaryCity);
+    const runId = opts.runId || ('verify_' + Date.now().toString(36) + '_' + (++jobSeq));
+    const startedAt = new Date().toISOString();
+    const t0 = Date.now();
+
+    if (targetList.length === 0) {
+      const emptyScorecard = {
+        runId,
+        type: 'deal-ranker',
+        status: 'completed',
+        startedAt,
+        finishedAt: new Date().toISOString(),
+        total: 0,
+        verified: 0,
+        unverified: 0,
+        apiErrors: 0,
+        retries: 0,
+        cacheHits: 0,
+        cacheMisses: 0,
+        cacheHitRate: 0,
+        gisInside: 0,
+        elapsedMs: 0
+      };
+      db.savePipelineRun(emptyScorecard);
+      return {
+        ok: true,
+        listings: db.getListings(),
+        processedCount: 0,
+        scorecard: emptyScorecard
+      };
+    }
+
+    logger?.info('enrich-service', 'verify_started', {
+      runId,
+      targetCount: targetList.length,
+      totalStored: allListings.length,
+      retryFailed: Boolean(opts.retryFailed),
+      forceAll: Boolean(opts.forceAll)
+    });
+
+    const enriched = await enrichListingsWithGovData(targetList, {
+      overApi,
+      marketEngine: MarketEngine,
+      city: primaryCity,
+      cityBbox,
+      parcelCacheAdapter: db.parcelCacheAdapter,
+      gisCacheAdapter: db.gisCacheAdapter,
+      bypassParcelCache: Boolean(opts.bypassParcelCache),
+      bypassGisCache: Boolean(opts.bypassGisCache),
+      concurrency: opts.concurrency || 3,
+      neighborhoodOldMedianPpsqm: opts.neighborhoodOldMedianPpsqm,
+      onProgress: (p) => {
+        if (typeof opts.onProgress === 'function') {
+          opts.onProgress(p);
+        }
+      }
+    });
+
+    for (let i = 0; i < enriched.length; i++) {
+      const item = enriched[i];
+      if (item && item.canonicalId && item.gov) {
+        db.mergeListingGov(item.canonicalId, item.gov);
+      }
+    }
+
+    const sc = enriched.scorecard || {};
+    const scorecard = {
+      ...sc,
+      runId,
+      type: 'deal-ranker',
+      status: (sc.apiErrors || 0) > 0 ? 'partial' : 'completed',
+      startedAt,
+      finishedAt: new Date().toISOString(),
+      elapsedMs: Date.now() - t0
+    };
+    db.savePipelineRun(scorecard);
+
+    logger?.info('enrich-service', 'verify_completed', {
+      runId,
+      verified: scorecard.verified,
+      total: scorecard.total,
+      gisInside: scorecard.gisInside,
+      cacheHitRate: scorecard.cacheHitRate,
+      apiErrors: scorecard.apiErrors,
+      elapsedMs: scorecard.elapsedMs
+    });
+
+    return {
+      ok: true,
+      listings: db.getListings(),
+      processedCount: enriched.length,
+      scorecard
+    };
+  }
+
+  /**
+   * Starts an asynchronous verification job whose progress streams over SSE (`/api/jobs/:id/stream`).
+   * @param {any} [options]
+   */
+  function startVerifyJob(options = {}) {
+    const id = 'job_' + Date.now().toString(36) + '_' + (++jobSeq);
+    const job = {
+      id,
+      status: 'running',
+      result: null,
+      error: null,
+      listeners: new Set(),
+      history: []
+    };
+    jobs.set(id, job);
+
+    setTimeout(() => {
+      void verifyListings({
+        ...(options || {}),
+        runId: id,
+        onProgress: (p) => {
+          emitJobEvent(job, 'progress', {
+            jobId: id,
+            completed: p.completed,
+            total: p.total,
+            canonicalId: p.listing?.canonicalId || null
+          });
+        }
+      }).then((res) => {
+        job.status = 'completed';
+        job.result = res;
+        emitJobEvent(job, 'completed', {
+          jobId: id,
+          scorecard: res.scorecard,
+          listings: res.listings
+        });
+      }).catch((err) => {
+        job.status = 'error';
+        job.error = err?.message || String(err);
+        logger?.error('enrich-service', 'verify_job_failed', { jobId: id, error: job.error });
+        emitJobEvent(job, 'error', { jobId: id, error: job.error });
+      });
+    }, 10);
+
+    return { jobId: id, status: 'running' };
+  }
+
+  function getJob(jobId) {
+    return jobs.get(jobId) || null;
+  }
+
+  /**
+   * Attaches an HTTP `ServerResponse` to an SSE job stream.
+   * @param {string} jobId
+   * @param {import('node:http').ServerResponse} res
+   */
+  function subscribeJobStream(jobId, res) {
+    const job = jobs.get(jobId);
+    if (!job) return false;
+
+    res.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive'
+    });
+
+    for (const h of job.history) {
+      res.write(`event: ${h.eventName}\ndata: ${JSON.stringify(h.payload)}\n\n`);
+    }
+    if (job.status === 'completed' || job.status === 'error') {
+      res.end();
+      return true;
+    }
+
+    const writeChunk = (chunk) => {
+      if (!res.writableEnded) res.write(chunk);
+      if (job.status === 'completed' || job.status === 'error') {
+        job.listeners.delete(writeChunk);
+        if (!res.writableEnded) res.end();
+      }
+    };
+    job.listeners.add(writeChunk);
+    res.on('close', () => {
+      job.listeners.delete(writeChunk);
+    });
+    return true;
+  }
+
+  return {
+    overApi,
+    verifyListings,
+    startVerifyJob,
+    getJob,
+    subscribeJobStream
+  };
+}
+
+export default createEnrichService;
