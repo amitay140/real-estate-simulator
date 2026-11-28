@@ -142,6 +142,13 @@
     ].join('\n');
   }
 
+  function logLlm(level, event, meta) {
+    const logger = typeof globalThis !== 'undefined' && globalThis.AppLogger ? globalThis.AppLogger : null;
+    if (logger && typeof logger.log === 'function') {
+      logger.log(level, 'llm-ad-parser', event, meta);
+    }
+  }
+
   function parseJsonResponseText(text) {
     const raw = trimStr(text);
     if (!raw) return null;
@@ -152,14 +159,19 @@
       if (m) {
         try {
           return JSON.parse(m[1]);
-        } catch (e2) {}
+        } catch (e2) {
+          logLlm('debug', 'json_fence_parse_failed', { error: e2 && e2.message ? e2.message : String(e2) });
+        }
       }
       const mObj = raw.match(/\{[\s\S]*\}/);
       if (mObj) {
         try {
           return JSON.parse(mObj[0]);
-        } catch (e3) {}
+        } catch (e3) {
+          logLlm('warn', 'json_extract_parse_failed', { error: e3 && e3.message ? e3.message : String(e3) });
+        }
       }
+      logLlm('warn', 'json_response_unparseable', { error: e && e.message ? e.message : String(e), sampleLen: raw.length });
       return null;
     }
   }
@@ -248,6 +260,7 @@
     try {
       return typeof sessionStorage !== 'undefined' ? (sessionStorage.getItem(SESSION_KEY_STORAGE) || '') : '';
     } catch (e) {
+      logLlm('warn', 'session_key_read_failed', { error: e && e.message ? e.message : String(e) });
       return '';
     }
   }
@@ -258,7 +271,9 @@
       const clean = trimStr(key);
       if (clean) sessionStorage.setItem(SESSION_KEY_STORAGE, clean);
       else sessionStorage.removeItem(SESSION_KEY_STORAGE);
-    } catch (e) {}
+    } catch (e) {
+      logLlm('warn', 'session_key_write_failed', { error: e && e.message ? e.message : String(e) });
+    }
   }
 
   return {

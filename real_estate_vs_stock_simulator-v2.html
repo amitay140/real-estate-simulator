@@ -1076,6 +1076,9 @@
         <button id="dr-btn-enrich" type="button" onclick="DealRankerUI.enrichAndRankAll()" class="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
           אמת מול רשות המסים ו-GIS ודרג
         </button>
+        <button id="dr-btn-retry-failed" type="button" onclick="DealRankerUI.retryFailedEnrichment()" class="hidden px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 font-semibold transition">
+          נסה שוב כתובות שנכשלו (0)
+        </button>
         <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">סה"כ:</span><strong id="dr-kpi-total" class="text-white">0</strong></div>
         <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">פעילות:</span><strong id="dr-kpi-active" class="text-white">0</strong></div>
         <div class="terminal-card px-2.5 py-1.5 rounded-lg"><span class="text-slate-500 ml-1">GIS:</span><strong id="dr-kpi-gis" class="text-indigo-300">0</strong></div>
@@ -2480,7 +2483,9 @@
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
       } catch (e) {
-        // Ignore storage quota / private mode errors
+        if (window.AppLogger && typeof window.AppLogger.warn === 'function') {
+          window.AppLogger.warn('simulator', 'storage_save_failed', { error: e && e.message ? e.message : String(e) });
+        }
       }
     }
 
@@ -2503,6 +2508,9 @@
         };
         return true;
       } catch (e) {
+        if (window.AppLogger && typeof window.AppLogger.warn === 'function') {
+          window.AppLogger.warn('simulator', 'storage_load_failed', { error: e && e.message ? e.message : String(e) });
+        }
         return false;
       }
     }
@@ -2510,7 +2518,11 @@
     function resetSavedState() {
       try {
         localStorage.removeItem(STORAGE_KEY);
-      } catch (e) {}
+      } catch (e) {
+        if (window.AppLogger && typeof window.AppLogger.warn === 'function') {
+          window.AppLogger.warn('simulator', 'storage_reset_failed', { error: e && e.message ? e.message : String(e) });
+        }
+      }
       state = JSON.parse(JSON.stringify(DEFAULT_STATE));
       syncInputsFromState();
       toggleHeatmap(state.heatmapOpen);

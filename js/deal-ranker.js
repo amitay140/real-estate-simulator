@@ -7,10 +7,10 @@
  */
 (function (root, factory) {
   if (typeof module === 'object' && module.exports) {
-    module.exports = factory();
+    module.exports = factory(root);
   }
-  root.DealRanker = factory();
-})(typeof globalThis !== 'undefined' ? globalThis : this, function () {
+  root.DealRanker = factory(root);
+})(typeof globalThis !== 'undefined' ? globalThis : this, function (globalRoot) {
   'use strict';
 
   const DEFAULT_WAIT_HORIZONS = {
@@ -18,6 +18,116 @@
     inProgress: 8,
     outsideOld: 12
   };
+
+  const PARCEL_CACHE_STORAGE_KEY = 're_sim_parcel_cache_v1';
+  const PARCEL_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+  const PARCEL_CACHE_MAX_ENTRIES = 800; // LRU cap
+
+  function getLogger(deps) {
+    return (deps && deps.logger) || (globalRoot && globalRoot.AppLogger) || null;
+  }
+
+  function emitLog(deps, level, event, meta, extra) {
+    const logger = getLogger(deps);
+    if (logger && typeof logger.log === 'function') {
+      logger.log(level, 'deal-ranker', event, meta, extra);
+    }
+  }
+
+  function resolveParcelStorage(deps) {
+    if (deps && deps.parcelStorageImpl !== undefined) return deps.parcelStorageImpl;
+    try {
+      return (globalRoot && globalRoot.localStorage) || null;
+    } catch (err) {
+      emitLog(deps, 'warn', 'parcel_storage_unavailable', { error: err && err.message ? err.message : String(err) });
+      return null;
+    }
+  }
+
+  function compactDealsForCache(rawDeals) {
+    const list = Array.isArray(rawDeals) ? rawDeals : [];
+    const out = [];
+    for (let i = 0; i < Math.min(list.length, 40); i++) {
+      const d = list[i];
+      if (!d || typeof d !== 'object') continue;
+      out.push({
+        date: d.date || d.deal_date || '',
+        amount: d.amount ?? d.deal_amount ?? 0,
+        nature: d.nature || d.deal_nature || '',
+        area_sqm: d.area_sqm ?? d.asset_area ?? d.areaSqm ?? 0,
+        rooms: d.rooms ?? d.room_num ?? 0,
+        year_built: d.year_built ?? 0,
+        portion_fraction: d.portion_fraction ?? d.portion ?? 1
+      });
+    }
+    return out;
+  }
+
+  function loadParcelCacheMap(storage, deps) {
+    if (!storage || typeof storage.getItem !== 'function') return {};
+    try {
+      const raw = storage.getItem(PARCEL_CACHE_STORAGE_KEY);
+      if (!raw) return {};
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (err) {
+      emitLog(deps, 'warn', 'parcel_cache_read_error', { error: err && err.message ? err.message : String(err) });
+      return {};
+    }
+  }
+
+  function saveParcelCacheMap(storage, cacheMap, maxEntries, deps) {
+    if (!storage || typeof storage.setItem !== 'function') return false;
+    const limit = Math.max(10, Number(maxEntries) || PARCEL_CACHE_MAX_ENTRIES);
+    const keys = Object.keys(cacheMap);
+    if (keys.length > limit) {
+      keys.sort(function (a, b) {
+        const ta = (cacheMap[a] && (cacheMap[a].lastAccessAt || cacheMap[a].cachedAt)) || 0;
+        const tb = (cacheMap[b] && (cacheMap[b].lastAccessAt || cacheMap[b].cachedAt)) || 0;
+        return tb - ta; // newest accessed kept
+      });
+      const trimmed = {};
+      for (let i = 0; i < limit; i++) {
+        trimmed[keys[i]] = cacheMap[keys[i]];
+      }
+      cacheMap = trimmed;
+    }
+    try {
+      storage.setItem(PARCEL_CACHE_STORAGE_KEY, JSON.stringify(cacheMap));
+      return true;
+    } catch (err) {
+      emitLog(deps, 'warn', 'parcel_cache_write_error', { count: Object.keys(cacheMap).length, error: err && err.message ? err.message : String(err) });
+      return false;
+    }
+  }
+
+  function clearParcelCache(storageOverride) {
+    const storage = storageOverride !== undefined ? storageOverride : resolveParcelStorage(null);
+    if (!storage || typeof storage.removeItem !== 'function') return false;
+    try {
+      storage.removeItem(PARCEL_CACHE_STORAGE_KEY);
+      emitLog(null, 'info', 'parcel_cache_cleared', {});
+      return true;
+    } catch (err) {
+      emitLog(null, 'warn', 'parcel_cache_clear_error', { error: err && err.message ? err.message : String(err) });
+      return false;
+    }
+  }
+
+  function getParcelCacheStats(storageOverride, nowMs) {
+    const storage = storageOverride !== undefined ? storageOverride : resolveParcelStorage(null);
+    const now = typeof nowMs === 'number' ? nowMs : Date.now();
+    const map = loadParcelCacheMap(storage, null);
+    const keys = Object.keys(map);
+    let active = 0;
+    let expired = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const e = map[keys[i]];
+      if (e && e.cachedAt && (now - e.cachedAt) <= PARCEL_CACHE_TTL_MS) active++;
+      else expired++;
+    }
+    return { total: keys.length, active, expired, maxEntries: PARCEL_CACHE_MAX_ENTRIES, ttlDays: 30 };
+  }
 
   function toNum(v) {
     if (v === null || v === undefined || v === '') return 0;
@@ -390,7 +500,13 @@
               break;
             }
           }
-        } catch (e) {}
+        } catch (err) {
+          emitLog(deps, 'warn', 'benchmark_fetch_failed', {
+            city: info.city,
+            candidate: cand,
+            error: err && err.message ? err.message : String(err)
+          }, { runId: deps.runId || null });
+        }
       }
     }
     return benchmarks;
@@ -471,27 +587,113 @@
     }
 
     const addrCache = deps._addrCache || null;
+    const parcelCacheMap = deps._parcelCacheMap || null;
+    const nowMs = typeof deps.nowMs === 'number' ? deps.nowMs : Date.now();
+    const ttlMs = Number(deps.parcelCacheTtlMs) || PARCEL_CACHE_TTL_MS;
     const addrKey = listing.city + '|' + listing.street + '|' + listing.houseNumber;
+
+    // Persistent cross-session Parcel Verification Cache check (30d TTL, LRU 800)
+    if (!deps.bypassParcelCache && parcelCacheMap && parcelCacheMap[addrKey]) {
+      const cached = parcelCacheMap[addrKey];
+      if (cached && cached.dossier && cached.cachedAt && (nowMs - cached.cachedAt) <= ttlMs) {
+        cached.lastAccessAt = nowMs;
+        if (deps._stats) deps._stats.cacheHits++;
+        if (deps._parcelCacheDirty) deps._parcelCacheDirty.dirty = true;
+        const dossier = cached.dossier;
+        const id = dossier.identity || {};
+        const pt = id.point || {};
+        const lon = Number(pt.lon);
+        const lat = Number(pt.lat);
+        const rawDeals = Array.isArray(cached.rawDeals) ? cached.rawDeals : [];
+        const summary = marketEngine.buildParcelSummary(dossier, rawDeals);
+        const minYear = summary.gazetteer.buildingYearMin || summary.renewalSignals.minYearBuilt;
+        const maxYear = summary.gazetteer.buildingYearMax || summary.renewalSignals.maxYearBuilt;
+
+        let ageClass = 'unknown';
+        if (summary.renewalSignals.isMixedEra || (minYear && minYear >= 2015)) {
+          ageClass = 'already_new_or_renewed';
+        } else if (minYear && minYear <= 1980) {
+          ageClass = 'verified_old';
+        } else if (minYear && minYear <= 2014) {
+          ageClass = 'mid_age';
+        }
+
+        const parcelMedianPpsqm = summary.dealsStats.recentPricing && summary.dealsStats.recentPricing.medianPricePerSqm
+          ? summary.dealsStats.recentPricing.medianPricePerSqm
+          : null;
+        const parcelSameRoomMedianSqm = computeParcelSameRoomMedianSqm(rawDeals, listing.rooms);
+        const sqmInflationPct = parcelSameRoomMedianSqm && listing.sqm > 0
+          ? ((listing.sqm - parcelSameRoomMedianSqm) / parcelSameRoomMedianSqm) * 100
+          : null;
+        const compRefPpsqm = refOldPpsqm || parcelMedianPpsqm || 0;
+        const askingVsCompsPct = compRefPpsqm > 0 && listing.askingPpsqm > 0
+          ? ((listing.askingPpsqm - compRefPpsqm) / compRefPpsqm) * 100
+          : null;
+
+        return {
+          ...listing,
+          gov: {
+            status: 'verified',
+            fromParcelCache: true,
+            gush: summary.identity.gush,
+            helka: summary.identity.helka,
+            parcelKey: summary.identity.parcelKey,
+            govMapUrl: summary.identity.govMapUrl,
+            lat: Number.isFinite(lat) ? lat : null,
+            lon: Number.isFinite(lon) ? lon : null,
+            buildingYearMin: minYear,
+            buildingYearMax: maxYear,
+            dwellings: summary.gazetteer.dwellings,
+            floorsMax: summary.gazetteer.floorsMax,
+            eshkol: summary.socioEconomic.eshkol,
+            ageClass,
+            gisStatus: summary.renewalSignals.hasCombinationDeal ? 'combination_signal' : 'unknown',
+            gisComplex: null,
+            nearbyComplexes: [],
+            hasCombinationDeal: summary.renewalSignals.hasCombinationDeal,
+            combinationCount: summary.renewalSignals.combinationCount,
+            isMixedEra: summary.renewalSignals.isMixedEra,
+            parcelMedianPpsqm,
+            parcelSameRoomMedianSqm,
+            sqmInflationPct,
+            neighborhoodMatchedName: nbBench ? nbBench.matchedName : null,
+            neighborhoodNewPpsqm: refNewPpsqm,
+            neighborhoodOldPpsqm: compRefPpsqm || null,
+            askingVsCompsPct,
+            error: null
+          }
+        };
+      }
+    }
+
     let addrRes;
     if (addrCache && addrCache.has(addrKey)) {
+      if (deps._stats) deps._stats.cacheHits++;
       addrRes = await addrCache.get(addrKey);
     } else {
+      if (deps._stats) deps._stats.cacheMisses++;
       const p = overApi.lookupAddress({
         city: listing.city,
         street: listing.street,
         number: listing.houseNumber
-      });
+      }, { runId: deps.runId || null });
       if (addrCache) addrCache.set(addrKey, p);
       addrRes = await p;
+      if (addrRes && addrRes.retries && deps._stats) deps._stats.retries += addrRes.retries;
     }
 
     if (!addrRes || !addrRes.ok || !addrRes.first) {
+      const isApiErr = Boolean(addrRes && !addrRes.ok);
+      if (isApiErr && deps._stats) deps._stats.apiErrors++;
+      if (isApiErr) {
+        emitLog(deps, 'warn', 'address_lookup_api_error', { addrKey, error: addrRes.error, status: addrRes.status }, { runId: deps.runId || null });
+      }
       return {
         ...listing,
         gov: {
           ...baseGov,
-          status: addrRes && !addrRes.ok ? 'api_error' : 'address_not_found',
-          error: addrRes && !addrRes.ok ? addrRes.error : null
+          status: isApiErr ? 'api_error' : 'address_not_found',
+          error: isApiErr ? addrRes.error : null
         }
       };
     }
@@ -511,13 +713,28 @@
       if (parcelDealsCache && parcelDealsCache.has(parcelKey)) {
         dealsRes = await parcelDealsCache.get(parcelKey);
       } else {
-        const dp = overApi.getParcelDeals(gush, helka, { limit: 150 });
+        const dp = overApi.getParcelDeals(gush, helka, { limit: 150, runId: deps.runId || null });
         if (parcelDealsCache) parcelDealsCache.set(parcelKey, dp);
         dealsRes = await dp;
+        if (dealsRes && dealsRes.retries && deps._stats) deps._stats.retries += dealsRes.retries;
+        if (dealsRes && !dealsRes.ok) {
+          emitLog(deps, 'warn', 'parcel_deals_fetch_error', { parcelKey, error: dealsRes.error }, { runId: deps.runId || null });
+        }
       }
     }
 
     const rawDeals = dealsRes && dealsRes.ok ? dealsRes.data : [];
+
+    // Save verified dossier + compact parcel deals into persistent Parcel Cache
+    if (parcelCacheMap) {
+      parcelCacheMap[addrKey] = {
+        cachedAt: nowMs,
+        lastAccessAt: nowMs,
+        dossier,
+        rawDeals: compactDealsForCache(rawDeals)
+      };
+      if (deps._parcelCacheDirty) deps._parcelCacheDirty.dirty = true;
+    }
     const summary = marketEngine.buildParcelSummary(dossier, rawDeals);
 
     const minYear = summary.gazetteer.buildingYearMin || summary.renewalSignals.minYearBuilt;
@@ -585,18 +802,33 @@
     const d = deps || {};
     const overApi = d.overApi;
     const marketEngine = d.marketEngine;
+    const logger = getLogger(d);
+    const tStart = Date.now();
+    const runId = logger && typeof logger.startRun === 'function'
+      ? logger.startRun('deal-ranker', { total: list.length, bypassParcelCache: Boolean(d.bypassParcelCache) })
+      : null;
+
+    const parcelStorage = resolveParcelStorage(d);
+    const parcelCacheMap = parcelStorage ? loadParcelCacheMap(parcelStorage, d) : null;
+    const parcelCacheDirty = { dirty: false };
+    const runStats = { cacheHits: 0, cacheMisses: 0, retries: 0, apiErrors: 0 };
 
     // Step 1: Prefetch per-neighborhood 2024-2026 benchmarks once per unique neighborhood
-    const neighborhoodBenchmarks = d.neighborhoodBenchmarks || await prefetchNeighborhoodBenchmarks(list, d);
+    const neighborhoodBenchmarks = d.neighborhoodBenchmarks || await prefetchNeighborhoodBenchmarks(list, { ...d, runId });
+    const benchmarksLoaded = Object.keys(neighborhoodBenchmarks || {}).length;
 
     const sharedDeps = {
       ...d,
+      runId,
       neighborhoodBenchmarks,
       _addrCache: new Map(),
-      _parcelDealsCache: new Map()
+      _parcelDealsCache: new Map(),
+      _parcelCacheMap: parcelCacheMap,
+      _parcelCacheDirty: parcelCacheDirty,
+      _stats: runStats
     };
 
-    // Step 2: Resolve exact addresses + parcel deals (deduplicated per address/parcel)
+    // Step 2: Resolve exact addresses + parcel deals (deduplicated per address/parcel + 30d persistent cache)
     const concurrency = Math.max(1, Math.min(6, Number(d.concurrency) || 3));
     const results = new Array(list.length);
     let nextIdx = 0;
@@ -610,7 +842,9 @@
         if (typeof d.onProgress === 'function') {
           try {
             d.onProgress({ completed: doneCount, total: list.length, listing: results[idx] });
-          } catch (e) {}
+          } catch (cbErr) {
+            emitLog(d, 'warn', 'enrich_progress_callback_error', { error: cbErr && cbErr.message ? cbErr.message : String(cbErr) }, { runId });
+          }
         }
       }
     }
@@ -621,7 +855,14 @@
     }
     await Promise.all(workers);
 
+    if (parcelStorage && parcelCacheMap && parcelCacheDirty.dirty) {
+      saveParcelCacheMap(parcelStorage, parcelCacheMap, d.parcelCacheMaxEntries || PARCEL_CACHE_MAX_ENTRIES, d);
+    }
+
     // Step 3: 1-Shot City-Wide GIS Urban Renewal Polygon Prefetch (replaces N per-listing GIS calls!)
+    let gisCallMs = null;
+    let gisFeatures = 0;
+    let gisInside = 0;
     if (overApi && marketEngine) {
       const coords = results
         .filter(r => r && r.gov && r.gov.status === 'verified' && Number.isFinite(r.gov.lon) && Number.isFinite(r.gov.lat))
@@ -637,17 +878,29 @@
         }
         const pad = 0.008;
         let gisRes = { ok: false, data: null };
+        const tGis = Date.now();
         try {
           if (typeof overApi.getUrbanRenewalPolygonsInBbox === 'function') {
-            gisRes = await overApi.getUrbanRenewalPolygonsInBbox(minLon - pad, minLat - pad, maxLon + pad, maxLat + pad);
+            gisRes = await overApi.getUrbanRenewalPolygonsInBbox(minLon - pad, minLat - pad, maxLon + pad, maxLat + pad, { runId });
           } else if (typeof overApi.getUrbanRenewalPolygons === 'function') {
             const centerLon = (minLon + maxLon) / 2;
             const centerLat = (minLat + maxLat) / 2;
             const delta = Math.max(0.008, (maxLon - minLon) / 2 + pad, (maxLat - minLat) / 2 + pad);
-            gisRes = await overApi.getUrbanRenewalPolygons(centerLon, centerLat, { delta });
+            gisRes = await overApi.getUrbanRenewalPolygons(centerLon, centerLat, { delta, runId });
           }
-        } catch (e) {
-          gisRes = { ok: false, data: null };
+        } catch (gisErr) {
+          emitLog(d, 'error', 'gis_prefetch_exception', { error: gisErr && gisErr.message ? gisErr.message : String(gisErr) }, { runId });
+          gisRes = { ok: false, data: null, error: gisErr && gisErr.message ? gisErr.message : String(gisErr) };
+        }
+        gisCallMs = Date.now() - tGis;
+        if (gisRes && gisRes.retries) runStats.retries += gisRes.retries;
+
+        if (!gisRes || !gisRes.ok || !gisRes.data) {
+          runStats.apiErrors++;
+          emitLog(d, 'error', 'gis_prefetch_failed', { error: gisRes && gisRes.error ? gisRes.error : 'Empty GIS response', gisCallMs }, { runId, durationMs: gisCallMs });
+        } else {
+          gisFeatures = Array.isArray(gisRes.data.features) ? gisRes.data.features.length : 0;
+          emitLog(d, 'info', 'gis_prefetch_ok', { features: gisFeatures, coordsChecked: coords.length, fromCache: Boolean(gisRes.fromCache) }, { runId, durationMs: gisCallMs });
         }
 
         // Apply instant local Point-in-Polygon across all verified listings
@@ -667,8 +920,10 @@
           let gisStatus = 'outside';
           if (gisComplex && gisComplex.approvalDate) {
             gisStatus = 'approved';
+            gisInside++;
           } else if (gisComplex) {
             gisStatus = 'declared_in_progress';
+            gisInside++;
           } else if (item.gov.hasCombinationDeal) {
             gisStatus = 'combination_signal';
           }
@@ -680,6 +935,38 @@
       }
     }
 
+    const verifiedCount = results.filter(r => r && r.gov && r.gov.status === 'verified').length;
+    const unverifiedCount = results.length - verifiedCount;
+    const totalLookups = runStats.cacheHits + runStats.cacheMisses;
+    const scorecard = {
+      runId,
+      total: results.length,
+      verified: verifiedCount,
+      unverified: unverifiedCount,
+      apiErrors: runStats.apiErrors,
+      retries: runStats.retries,
+      cacheHits: runStats.cacheHits,
+      cacheMisses: runStats.cacheMisses,
+      cacheHitRate: totalLookups > 0 ? Math.round((runStats.cacheHits / totalLookups) * 1000) / 10 : 0,
+      gisCallMs,
+      gisFeatures,
+      gisInside,
+      benchmarksLoaded,
+      elapsedMs: Date.now() - tStart
+    };
+
+    if (logger && runId && typeof logger.endRun === 'function') {
+      logger.endRun(runId, scorecard);
+    }
+    if (typeof d.onScorecard === 'function') {
+      try {
+        d.onScorecard(scorecard);
+      } catch (scErr) {
+        emitLog(d, 'warn', 'scorecard_callback_error', { error: scErr && scErr.message ? scErr.message : String(scErr) }, { runId });
+      }
+    }
+
+    Object.defineProperty(results, 'scorecard', { value: scorecard, enumerable: false, configurable: true });
     return results;
   }
 
@@ -1002,6 +1289,11 @@
 
   return {
     DEFAULT_WAIT_HORIZONS,
+    PARCEL_CACHE_STORAGE_KEY,
+    PARCEL_CACHE_TTL_MS,
+    PARCEL_CACHE_MAX_ENTRIES,
+    clearParcelCache,
+    getParcelCacheStats,
     parseIsraeliAddress,
     normalizeListing,
     mergeListingSnapshots,

@@ -375,6 +375,9 @@
         if (lbl) lbl.textContent = file.name + ' (' + rows.length.toLocaleString('he-IL') + ' שורות)';
         reanalyzeLoadedData();
       } catch (err) {
+        if (globalRoot.AppLogger && typeof globalRoot.AppLogger.error === 'function') {
+          globalRoot.AppLogger.error('market-ui', 'csv_parse_failed', { fileName: file.name, error: err && err.message ? err.message : String(err) });
+        }
         setStatus('שגיאה בפענוח קובץ ה-CSV: ' + escapeHtml(err && err.message ? err.message : err), 'error');
       }
     };

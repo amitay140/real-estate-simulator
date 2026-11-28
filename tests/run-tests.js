@@ -1593,6 +1593,138 @@
     assert(logEmojis.length === 0, 'Found emojis in js/app-logger.js: ' + logEmojis.join(' '));
   });
 
+  log('\n=== Redesign Phase R2: Zero Silent Catches, 429/5xx Backoff & 30d Persistent Parcel Cache ===');
+
+  test('OverAPI: Retries HTTP 429 (honoring Retry-After) & HTTP 503 with backoff, skips retry on HTTP 404', async () => {
+    const sleeps = [];
+    let calls429 = 0;
+    const mockFetch429 = async () => {
+      calls429++;
+      if (calls429 === 1) {
+        return { ok: false, status: 429, statusText: 'Too Many Requests', headers: { get: (k) => (k.toLowerCase() === 'retry-after' ? '2' : null) } };
+      }
+      if (calls429 === 2) {
+        return { ok: false, status: 503, statusText: 'Service Unavailable', headers: { get: () => null } };
+      }
+      return { ok: true, status: 200, json: async () => ({ settlement: 'רמת גן', neighbourhoods: [] }) };
+    };
+
+    const testLogger = AppLogger.createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const client = OverAPI.createClient({
+      fetchImpl: mockFetch429,
+      storageImpl: null,
+      logger: testLogger,
+      maxRetries: 2,
+      retryBaseDelayMs: 100,
+      randomImpl: () => 0,
+      sleepImpl: async (ms) => { sleeps.push(ms); }
+    });
+
+    const res = await client.getAreas('רמת גן');
+    assert(res.ok === true && calls429 === 3 && res.retries === 2, 'Recovered on 3rd attempt after 429 + 503');
+    assert(sleeps[0] === 2000, 'Honored Retry-After: 2 -> 2000ms, got ' + sleeps[0]);
+    assert(sleeps[1] === 200, 'Exponential backoff 100 * 2^1 = 200ms, got ' + sleeps[1]);
+    assert(testLogger.getLogs({ module: 'over-api' }).some(l => l.event === 'http_retry'), 'Logged http_retry telemetry');
+
+    // 404 should fail immediately with 0 retries
+    let calls404 = 0;
+    const c404 = OverAPI.createClient({
+      fetchImpl: async () => { calls404++; return { ok: false, status: 404, statusText: 'Not Found' }; },
+      storageImpl: null,
+      maxRetries: 2,
+      sleepImpl: async () => {}
+    });
+    const r404 = await c404.getAreas('עיר_דמיונית');
+    assert(r404.ok === false && r404.status === 404 && calls404 === 1 && r404.retries === 0, 'HTTP 404 fails immediately with 0 retries');
+  });
+
+  test('DealRanker: Persistent 30d/LRU Parcel Cache avoids repeat API calls, enforces TTL & LRU cap, and emits Pipeline Scorecard', async () => {
+    const storeMem = {};
+    const mockParcelStore = {
+      getItem: (k) => (k in storeMem ? storeMem[k] : null),
+      setItem: (k, v) => { storeMem[k] = String(v); },
+      removeItem: (k) => { delete storeMem[k]; }
+    };
+    let lookupCalls = 0;
+    const mockApi = {
+      lookupAddress: async ({ street, number }) => {
+        lookupCalls++;
+        return {
+          ok: true,
+          first: {
+            identity: { gush: 6204, helka: Number(number) || 10, point: { lon: 34.8163, lat: 32.0921 } },
+            sources: { gazetteer: { fields: { building_year_min: 1965, n_dwellings: 16 } } }
+          }
+        };
+      },
+      getParcelDeals: async () => ({ ok: true, data: [{ date: '2025-05-01', amount: 2200000, nature: 'דירה בבית קומות', area_sqm: 68, rooms: 3, year_built: 1965, portion_fraction: 1 }] }),
+      getUrbanRenewalPolygonsInBbox: async () => ({ ok: true, data: { type: 'FeatureCollection', features: [] } })
+    };
+
+    const batch = DealRanker.mergeListingSnapshots([], [
+      { id: 'c1', address: 'המבדיל 22, רמת גן', price: 1950000, sqm: 68, rooms: 3 }
+    ]).listings;
+
+    const testLogger = AppLogger.createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const t0 = 1700000000000;
+
+    // Run 1: Cache miss -> calls OverAPI
+    const r1 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0
+    });
+    assert(lookupCalls === 1 && r1.scorecard.cacheMisses === 1 && r1.scorecard.cacheHits === 0, 'Run 1 missed parcel cache');
+
+    // Run 2 (10 days later, within 30d TTL): Cache hit -> 0 address lookups!
+    const r2 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0 + 10 * 24 * 60 * 60 * 1000
+    });
+    assert(lookupCalls === 1, 'Run 2 hit persistent 30d parcel cache (0 extra lookups)');
+    assert(r2[0].gov.fromParcelCache === true && r2.scorecard.cacheHits === 1 && r2.scorecard.cacheHitRate === 100, 'Run 2 scorecard reports 100% cacheHitRate');
+    assert(testLogger.getLatestRun().cacheHitRate === 100, 'Scorecard persisted in AppLogger');
+
+    // Run 3 (31 days later, past 30d TTL): Expired -> re-fetches!
+    const r3 = await DealRanker.enrichListingsWithGovData(batch, {
+      overApi: mockApi,
+      marketEngine: MarketEngine,
+      parcelStorageImpl: mockParcelStore,
+      logger: testLogger,
+      nowMs: t0 + 31 * 24 * 60 * 60 * 1000
+    });
+    assert(lookupCalls === 2 && r3.scorecard.cacheMisses === 1, 'Run 3 re-fetched after 30d TTL expired');
+
+    const stats = DealRanker.getParcelCacheStats(mockParcelStore, t0 + 31 * 24 * 60 * 60 * 1000);
+    assert(stats.active === 1 && stats.maxEntries === 800 && stats.ttlDays === 30, 'Cache stats match 30d / 800 LRU config');
+  });
+
+  test('Static Quality Guard (Phase R2): Zero empty silent catch blocks in js/*.js and simulator HTML', () => {
+    const filesToAudit = [
+      'js/over-api.js',
+      'js/deal-ranker.js',
+      'js/deal-ranker-ui.js',
+      'js/market-ui.js',
+      'js/llm-ad-parser.js',
+      'js/debug-ui.js'
+    ];
+    const emptyCatchRe = /catch\s*\([^)]*\)\s*\{\s*\}/g;
+    const violations = [];
+    for (const f of filesToAudit) {
+      const src = loadTextFile(f);
+      const hits = src.match(emptyCatchRe);
+      if (hits && hits.length > 0) violations.push(f + ' (' + hits.length + ')');
+    }
+    const htmlHits = appJs.match(emptyCatchRe);
+    if (htmlHits && htmlHits.length > 0) violations.push('real_estate_vs_stock_simulator-v2.html (' + htmlHits.length + ')');
+    assert(violations.length === 0, 'Found silent empty catch blocks: ' + violations.join(', '));
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

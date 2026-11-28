@@ -80,6 +80,12 @@
     el.classList.remove('hidden');
   }
 
+  function logUi(level, event, meta) {
+    if (globalRoot.AppLogger && typeof globalRoot.AppLogger.log === 'function') {
+      globalRoot.AppLogger.log(level, 'deal-ranker-ui', event, meta);
+    }
+  }
+
   function saveStore() {
     try {
       localStorage.setItem(RANKER_STORAGE_KEY, JSON.stringify({
@@ -90,7 +96,9 @@
         templateSearchUrl: rankerState.templateSearchUrl,
         searchMeta: rankerState.searchMeta
       }));
-    } catch (e) {}
+    } catch (err) {
+      logUi('warn', 'ranker_store_save_failed', { error: err && err.message ? err.message : String(err) });
+    }
   }
 
   function loadStore() {
@@ -120,7 +128,9 @@
       if (parsed && parsed.searchMeta && typeof parsed.searchMeta === 'object') {
         rankerState.searchMeta = parsed.searchMeta;
       }
-    } catch (e) {}
+    } catch (err) {
+      logUi('warn', 'ranker_store_load_failed', { error: err && err.message ? err.message : String(err) });
+    }
   }
 
   function getControlsConfig() {
@@ -441,7 +451,11 @@
     renderTable();
     renderSearchProgress();
     if (typeof globalRoot.postMessage === 'function') {
-      try { globalRoot.postMessage({ type: 'RE_SIM_CLEAR_EXTENSION_BATCH' }, '*'); } catch (e) {}
+      try {
+        globalRoot.postMessage({ type: 'RE_SIM_CLEAR_EXTENSION_BATCH' }, '*');
+      } catch (err) {
+        logUi('warn', 'post_message_clear_failed', { error: err && err.message ? err.message : String(err) });
+      }
     }
     setStatus('רשימת המודעות נוקתה (כולל אצוות התוסף).', 'info');
   }
@@ -517,6 +531,24 @@
     setStatus('הושלם ניתוח LLM עבור ' + updated + ' מודעות והצלבה מול נתוני GIS.', 'success');
   }
 
+  function getFailedEnrichmentListings() {
+    return rankerState.listings.filter(function (l) {
+      return l && l.gov && (l.gov.status === 'api_error' || l.gov.gisStatus === 'gis_error');
+    });
+  }
+
+  function updateRetryFailedButton() {
+    const btn = getEl('dr-btn-retry-failed');
+    if (!btn) return;
+    const failedCount = getFailedEnrichmentListings().length;
+    if (failedCount > 0) {
+      btn.textContent = 'נסה שוב כתובות שנכשלו (' + failedCount + ')';
+      btn.classList.remove('hidden');
+    } else {
+      btn.classList.add('hidden');
+    }
+  }
+
   async function enrichAndRankAll() {
     if (!globalRoot.DealRanker || !globalRoot.OverAPI || !globalRoot.MarketEngine) return;
     if (rankerState.listings.length === 0) {
@@ -551,7 +583,68 @@
       btn.disabled = false;
       btn.textContent = 'אמת מול רשות המסים ו-GIS ודרג';
     }
-    setStatus('הושלם אימות ודירוג שמרני (6/8/12 שנים) עבור ' + enriched.length + ' מודעות.', 'success');
+
+    const sc = enriched.scorecard || null;
+    const failedCount = getFailedEnrichmentListings().length;
+    if (sc && (sc.apiErrors > 0 || failedCount > 0)) {
+      setStatus(
+        'אימות הושלם חלקית: אומתו ' + sc.verified + '/' + sc.total + ' (Cache ' + sc.cacheHitRate + '%) · ' +
+        failedCount + ' כתובות נכשלו — ניתן ללחוץ "נסה שוב כתובות שנכשלו".',
+        'warn'
+      );
+    } else if (sc) {
+      setStatus(
+        'הושלם אימות ודירוג שמרני: ' + sc.verified + '/' + sc.total + ' מאומתות · GIS: ' + sc.gisInside +
+        ' · Cache ' + sc.cacheHitRate + '% (' + sc.elapsedMs + 'ms).',
+        'success'
+      );
+    } else {
+      setStatus('הושלם אימות ודירוג שמרני (6/8/12 שנים) עבור ' + enriched.length + ' מודעות.', 'success');
+    }
+  }
+
+  async function retryFailedEnrichment() {
+    if (!globalRoot.DealRanker || !globalRoot.OverAPI || !globalRoot.MarketEngine) return;
+    const failedItems = getFailedEnrichmentListings();
+    if (failedItems.length === 0) {
+      updateRetryFailedButton();
+      return;
+    }
+
+    const btn = getEl('dr-btn-retry-failed');
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = 'מנסה שוב (' + failedItems.length + ')...';
+    }
+    setStatus('מבצע ניסיון חוזר מול over.org.il עבור ' + failedItems.length + ' מודעות שנכשלו...', 'info');
+
+    const retried = await globalRoot.DealRanker.enrichListingsWithGovData(failedItems, {
+      overApi: globalRoot.OverAPI,
+      marketEngine: globalRoot.MarketEngine,
+      neighborhoodOldMedianPpsqm: rankerState.neighborhoodOldMedianPpsqm,
+      bypassParcelCache: true,
+      concurrency: 2
+    });
+
+    const byId = new Map();
+    for (let i = 0; i < retried.length; i++) {
+      byId.set(retried[i].canonicalId, retried[i]);
+    }
+    rankerState.listings = rankerState.listings.map(function (item) {
+      return byId.has(item.canonicalId) ? byId.get(item.canonicalId) : item;
+    });
+
+    saveStore();
+    rescoreAndRender();
+    if (btn) btn.disabled = false;
+
+    const remainingFailed = getFailedEnrichmentListings().length;
+    setStatus(
+      remainingFailed === 0
+        ? 'כל הכתובות שנכשלו אומתו בהצלחה!'
+        : 'ניסיון חוזר הושלם — נותרו ' + remainingFailed + ' כתובות עם שגיאת API (ראה פירוט ביומן המערכת).',
+      remainingFailed === 0 ? 'success' : 'warn'
+    );
   }
 
   function rescoreAndRender() {
@@ -560,6 +653,7 @@
     rankerState.neighborhoodNewPpsqm = cfg.neighborhoodNewPpsqm;
     rankerState.ranked = globalRoot.DealRanker.scoreAndRankListings(rankerState.listings, cfg);
     renderTable();
+    updateRetryFailedButton();
   }
 
   function exportShortlistJson() {
@@ -826,7 +920,11 @@
 
   function requestExtensionSync() {
     if (typeof globalRoot.postMessage === 'function') {
-      try { globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*'); } catch (e) {}
+      try {
+        globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*');
+      } catch (err) {
+        logUi('warn', 'post_message_sync_request_failed', { error: err && err.message ? err.message : String(err) });
+      }
     }
   }
 
@@ -905,6 +1003,7 @@
     copyAgyCliCommand,
     runBrowserGeminiAnalysis,
     enrichAndRankAll,
+    retryFailedEnrichment,
     rescoreAndRender,
     exportShortlistJson,
     loadListingIntoSimulator,
