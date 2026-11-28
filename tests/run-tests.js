@@ -1828,6 +1828,48 @@
     assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
   });
 
+  log('\n=== Redesign Phase R5: Phase 6 GIS-First Explorer Seam & Full Guardrails ===');
+
+  test('MarketEngine.summarizeUrbanRenewalComplexes ranks approved & high-multiplier complexes cleanly (Phase 6 seam)', () => {
+    const fc = {
+      type: 'FeatureCollection',
+      features: [
+        {
+          type: 'Feature',
+          properties: { MisparProj: '101', ShemMitcha: 'מתחם בהליך גבוה', Yeshuv: 'רמת גן', taarichTok: '', yachadKaya: '50', yachadMutz: '250' },
+          geometry: { type: 'Polygon', coordinates: [[[34.81, 32.08], [34.82, 32.08], [34.82, 32.09], [34.81, 32.09], [34.81, 32.08]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '102', ShemMitcha: 'המבדיל מאושר', Yeshuv: 'רמת גן', taarichTok: '2019-03-01', yachadKaya: '55', yachadMutz: '180' },
+          geometry: { type: 'Polygon', coordinates: [[[34.815, 32.091], [34.818, 32.091], [34.818, 32.093], [34.815, 32.093], [34.815, 32.091]]] }
+        },
+        {
+          type: 'Feature',
+          properties: { MisparProj: '103', ShemMitcha: 'מתחם תל אביב', Yeshuv: 'תל אביב', taarichTok: '2020-01-01', yachadKaya: '100', yachadMutz: '400' },
+          geometry: { type: 'Polygon', coordinates: [[[34.77, 32.07], [34.78, 32.07], [34.78, 32.08], [34.77, 32.08], [34.77, 32.07]]] }
+        }
+      ]
+    };
+
+    const rgAll = MarketEngine.summarizeUrbanRenewalComplexes(fc, { city: 'רמת גן' });
+    assert(rgAll.total === 2 && rgAll.approvedCount === 1 && rgAll.inProgressCount === 1, 'Filtered to 2 Ramat Gan complexes');
+    assert(rgAll.complexes[0].projectId === '102' && rgAll.complexes[0].status === 'approved', 'Approved complex ranked #1');
+    assert(rgAll.complexes[0].centroid && rgAll.complexes[0].bbox && rgAll.complexes[0].bbox.minLon === 34.815, 'Centroid & bbox extracted');
+
+    const approvedOnly = MarketEngine.summarizeUrbanRenewalComplexes(fc, { city: 'רמת גן', approvedOnly: true });
+    assert(approvedOnly.total === 1 && approvedOnly.complexes[0].projectId === '102', 'approvedOnly filter works');
+  });
+
+  test('Full Zero-Emoji Guard (Phase R5): All new modules & extension bridge contain zero emojis', () => {
+    const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
+    const files = ['js/sim-engine.js', 'js/app-store.js', 'js/app-logger.js', 'js/debug-ui.js', 'chrome-extension/simulator-bridge.js'];
+    for (const f of files) {
+      const hits = loadTextFile(f).match(emojiRe) || [];
+      assert(hits.length === 0, 'Found emojis in ' + f + ': ' + hits.join(' '));
+    }
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

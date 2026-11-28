@@ -1126,6 +1126,92 @@
     };
   }
 
+  function getGeometryBbox(geom) {
+    const g = geom && geom.type === 'Feature' ? geom.geometry : geom;
+    if (!g || !g.coordinates) return null;
+    let minLon = Infinity, minLat = Infinity, maxLon = -Infinity, maxLat = -Infinity;
+    function visitRing(ring) {
+      if (!Array.isArray(ring)) return;
+      for (let i = 0; i < ring.length; i++) {
+        const pt = ring[i];
+        if (!Array.isArray(pt) || pt.length < 2) continue;
+        const lon = Number(pt[0]);
+        const lat = Number(pt[1]);
+        if (!Number.isFinite(lon) || !Number.isFinite(lat)) continue;
+        if (lon < minLon) minLon = lon;
+        if (lon > maxLon) maxLon = lon;
+        if (lat < minLat) minLat = lat;
+        if (lat > maxLat) maxLat = lat;
+      }
+    }
+    if (g.type === 'Polygon') {
+      for (let r = 0; r < g.coordinates.length; r++) visitRing(g.coordinates[r]);
+    } else if (g.type === 'MultiPolygon') {
+      for (let p = 0; p < g.coordinates.length; p++) {
+        const rings = g.coordinates[p];
+        if (!Array.isArray(rings)) continue;
+        for (let r = 0; r < rings.length; r++) visitRing(rings[r]);
+      }
+    }
+    if (!Number.isFinite(minLon)) return null;
+    return { minLon, minLat, maxLon, maxLat };
+  }
+
+  // --- Phase 6 Seam: GIS-First Urban Renewal Complex Explorer Summary & Ranking ---
+  function summarizeUrbanRenewalComplexes(featureCollection, options) {
+    const opts = {
+      city: '',
+      approvedOnly: false,
+      minExistingUnits: 0,
+      ...(options || {})
+    };
+    const features =
+      featureCollection && Array.isArray(featureCollection.features)
+        ? featureCollection.features
+        : (Array.isArray(featureCollection) ? featureCollection : []);
+
+    const cityFilter = trimStr(opts.city);
+    const complexes = [];
+    const seenKeys = new Set();
+
+    for (let i = 0; i < features.length; i++) {
+      const feat = features[i];
+      if (!feat) continue;
+      const meta = normalizeUrbanRenewalFeature(feat);
+      if (cityFilter && meta.city && meta.city !== cityFilter) continue;
+
+      const status = meta.approvalDate ? 'approved' : 'declared_in_progress';
+      if (opts.approvedOnly && status !== 'approved') continue;
+      if (opts.minExistingUnits > 0 && (!meta.existingUnits || meta.existingUnits < opts.minExistingUnits)) continue;
+
+      const dedupKey = meta.projectId || (meta.city + '|' + meta.name + '|' + meta.planName);
+      if (dedupKey && seenKeys.has(dedupKey)) continue;
+      if (dedupKey) seenKeys.add(dedupKey);
+
+      complexes.push({
+        ...meta,
+        status,
+        centroid: getGeometryCentroid(feat),
+        bbox: getGeometryBbox(feat)
+      });
+    }
+
+    complexes.sort(function (a, b) {
+      if (a.status !== b.status) return a.status === 'approved' ? -1 : 1;
+      const ma = Number.isFinite(a.unitMultiplier) ? a.unitMultiplier : -1;
+      const mb = Number.isFinite(b.unitMultiplier) ? b.unitMultiplier : -1;
+      if (Math.abs(mb - ma) > 0.01) return mb - ma;
+      return (b.addedUnits || 0) - (a.addedUnits || 0);
+    });
+
+    return {
+      total: complexes.length,
+      approvedCount: complexes.filter(c => c.status === 'approved').length,
+      inProgressCount: complexes.filter(c => c.status !== 'approved').length,
+      complexes
+    };
+  }
+
   // --- Parcel Dossier + Deal History Summary Builder (Phase 3) ---
   function buildParcelSummary(dossier, rawDeals) {
     const id = (dossier && dossier.identity) || {};
@@ -1249,6 +1335,7 @@
     pointInPolygon,
     haversineMeters,
     findUrbanRenewalMatches,
+    summarizeUrbanRenewalComplexes,
     buildParcelSummary
   };
 });
