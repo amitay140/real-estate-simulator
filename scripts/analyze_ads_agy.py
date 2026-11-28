@@ -124,21 +124,21 @@ def build_agy_command(
     schema_path: Path,
     prompt: str,
     model: Optional[str] = None,
-    effort: str = "low",
+    effort: Optional[str] = None,
     timeout_sec: int = 120,
 ) -> List[str]:
     cmd = [
         agy_bin,
-        "--print",
         "--output-format", "json",
         "--json-schema", str(schema_path),
-        "--effort", effort,
         "--disable-slash-commands",
-        "--print-timeout", str(timeout_sec),
+        "--print-timeout", f"{timeout_sec}s",
     ]
     if model:
         cmd.extend(["--model", model])
-    cmd.append(prompt)
+    if effort:
+        cmd.extend(["--effort", effort])
+    cmd.extend(["--print", prompt])
     return cmd
 
 
@@ -267,7 +267,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("-o", "--output", help="Output enriched JSON path (default: <input>-enriched.json)")
     parser.add_argument("--schema", default=str(DEFAULT_SCHEMA_PATH), help="Path to ad_schema.json")
     parser.add_argument("--model", default=None, help="Optional agy model override (e.g. gemini-2.5-flash)")
-    parser.add_argument("--effort", default="low", choices=["low", "medium", "high"], help="Reasoning effort")
+    parser.add_argument("--effort", default=None, choices=["low", "medium", "high"], help="Optional reasoning effort (only for models that support --effort)")
     parser.add_argument("--timeout", type=int, default=120, help="Timeout in seconds for agy CLI")
     parser.add_argument("--agy-bin", default=None, help="Explicit path to agy binary")
     parser.add_argument("--dry-run", action="store_true", help="Validate command & run local deterministic mock without calling agy")
