@@ -3,7 +3,8 @@
  * Strictly passive read-only listener & optional Auto-Record observer for Yad2 pages.
  * Zero automated clicking, zero page navigation, zero background network calls.
  * Handles Next.js SPA pagination cleanly (detects stale __NEXT_DATA__ and waits for
- * live DOM feed cards to update before saving).
+ * live DOM feed cards to update before saving) and writes a compact rolling event
+ * log (`re_sim_ext_logs_v1`) forwarded to the Simulator's Debug Drawer.
  */
 (function () {
   'use strict';
@@ -16,12 +17,39 @@
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
   const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
+  const STORAGE_EXT_LOGS_KEY = 're_sim_ext_logs_v1';
+  const MAX_EXT_LOGS = 50;
 
   const initialSsrUrl = window.location.href;
   let autoRecordEnabled = false;
   let lastRecordedSignature = '';
   let settleTimer = null;
   let retryCount = 0;
+  let extLogSeq = 0;
+
+  function appendExtLog(level, eventName, meta) {
+    if (!chrome.storage || !chrome.storage.local) return;
+    const entry = {
+      id: 'ext_c_' + Date.now().toString(36) + '_' + (++extLogSeq),
+      ts: new Date().toISOString(),
+      level: level || 'info',
+      module: 'ext-content',
+      event: String(eventName || 'event'),
+      meta: meta || null
+    };
+    chrome.storage.local.get([STORAGE_EXT_LOGS_KEY], function (data) {
+      if (chrome.runtime && chrome.runtime.lastError) return;
+      const list = data && Array.isArray(data[STORAGE_EXT_LOGS_KEY]) ? data[STORAGE_EXT_LOGS_KEY].slice() : [];
+      list.push(entry);
+      const trimmed = list.length > MAX_EXT_LOGS ? list.slice(-MAX_EXT_LOGS) : list;
+      const patch = {};
+      patch[STORAGE_EXT_LOGS_KEY] = trimmed;
+      chrome.storage.local.set(patch, function () {
+        // Explicit lastError guard (no unhandled runtime error)
+        void (chrome.runtime && chrome.runtime.lastError);
+      });
+    });
+  }
 
   function isItemPagePath(path) {
     return /\/(?:item|realestate\/item)\//.test(path || '');
@@ -89,10 +117,22 @@
       .map(function (l) { return parser.getListingStorageKey(l); })
       .filter(Boolean);
     chrome.storage.local.get(targetKeys, function (existingSubset) {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        appendExtLog('error', 'storage_get_error', { error: chrome.runtime.lastError.message });
+        return;
+      }
       const res = parser.buildAtomicStoragePatch(existingSubset || {}, incomingListings);
       const payload = Object.assign({}, res.patch, extraPayload || {});
       chrome.storage.local.set(payload, function () {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          appendExtLog('error', 'storage_set_error', { error: chrome.runtime.lastError.message, keys: Object.keys(payload).length });
+          return;
+        }
         chrome.storage.local.get(null, function (allData) {
+          if (chrome.runtime && chrome.runtime.lastError) {
+            appendExtLog('warn', 'storage_totals_read_error', { error: chrome.runtime.lastError.message });
+            return;
+          }
           const totals = parser.collectListingsFromStorageMap(allData || {}, STORAGE_BATCH_KEY);
           if (typeof onDone === 'function') {
             onDone({
@@ -126,12 +166,19 @@
         if (retryCount < 6) {
           retryCount++;
           settleTimer = setTimeout(function () { recordCurrentPagePassively(expectNewCards); }, 800);
+        } else {
+          appendExtLog('warn', 'item_detail_parse_empty', { path: path, retries: retryCount });
         }
         updateHud('הקלטה פעילה · ממתין לטעינת מודעה...', true);
         return;
       }
       writeListingsAtomically(parser, [res.listing], null, function (stats) {
         lastRecordedSignature = 'item:' + (res.listing.sourceId || curUrl);
+        appendExtLog('info', 'item_detail_captured', {
+          sourceId: res.listing.sourceId || null,
+          hasDescription: Boolean(res.listing.description && res.listing.description.length >= 10),
+          totalCount: stats.totalCount
+        });
         updateHud('הקלטה פעילה · נשמר תיאור מלא (סה"כ ' + stats.totalCount + ' · ' + stats.totalWithDescription + ' עם תיאור)', true);
       });
       return;
@@ -150,11 +197,16 @@
       }
 
       if (!res || !res.ok || !res.listings || res.listings.length === 0) {
+        appendExtLog('warn', 'search_page_empty', { page: getPageNumberLabel(curUrl), isSpaNavigated: isSpaNavigated });
         updateHud('הקלטה פעילה · לא זוהו כרטיסי מודעות בעמוד זה', true);
         return;
       }
 
       chrome.storage.local.get([STORAGE_SEARCHES_KEY, STORAGE_META_KEY], function (data) {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          appendExtLog('error', 'search_meta_read_error', { error: chrome.runtime.lastError.message });
+          return;
+        }
         const searches = data && Array.isArray(data[STORAGE_SEARCHES_KEY]) ? data[STORAGE_SEARCHES_KEY] : [];
         const allMeta = data && data[STORAGE_META_KEY] && typeof data[STORAGE_META_KEY] === 'object' ? { ...data[STORAGE_META_KEY] } : {};
         const parsedUrl = parser.parseSearchUrlParams(curUrl);
@@ -196,6 +248,14 @@
         extra[STORAGE_META_KEY] = allMeta;
         writeListingsAtomically(parser, res.listings, extra, function (stats) {
           lastRecordedSignature = sig;
+          appendExtLog('info', 'search_page_captured', {
+            source: res.source || 'unknown',
+            page: pageMeta ? pageMeta.currentPage : 1,
+            count: res.listings.length,
+            added: stats.addedCount,
+            skippedCommercial: res.skippedCommercialCount || 0,
+            totalCount: stats.totalCount
+          });
           const m = pageMeta && allMeta[pageMeta.searchKey];
           const pagesTxt = m && m.totalPages > 0
             ? ('עמוד ' + pageMeta.currentPage + ' מתוך ' + m.totalPages + (m.totalResults ? ' (' + m.totalResults + ' תוצאות)' : ''))
@@ -226,11 +286,13 @@
     if (!autoRecordEnabled) return;
     if (window.location.href !== observedHref) {
       observedHref = window.location.href;
+      appendExtLog('debug', 'spa_url_changed', { page: getPageNumberLabel(observedHref) });
       schedulePassiveRecord(true);
     }
   }, 600);
 
   chrome.storage.local.get([STORAGE_RECORD_KEY], function (data) {
+    if (chrome.runtime && chrome.runtime.lastError) return;
     autoRecordEnabled = Boolean(data && data[STORAGE_RECORD_KEY]);
     if (autoRecordEnabled) {
       schedulePassiveRecord(false);

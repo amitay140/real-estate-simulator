@@ -452,7 +452,11 @@
     renderSearchProgress();
     if (typeof globalRoot.postMessage === 'function') {
       try {
-        globalRoot.postMessage({ type: 'RE_SIM_CLEAR_EXTENSION_BATCH' }, '*');
+        globalRoot.postMessage({
+          type: 'RE_SIM_CLEAR_EXTENSION_BATCH',
+          protocolVersion: 2,
+          requestId: 'clr_' + Date.now().toString(36) + '_' + (++clearReqSeq)
+        }, '*');
       } catch (err) {
         logUi('warn', 'post_message_clear_failed', { error: err && err.message ? err.message : String(err) });
       }
@@ -875,17 +879,67 @@
   }
 
   let extensionSyncConnected = false;
+  let clearReqSeq = 0;
 
   function handleExtensionSyncMessage(ev) {
-    if (!ev || !ev.data || ev.data.type !== 'RE_SIM_EXTENSION_SYNC') return;
+    if (!ev || !ev.data) return;
+
+    if (ev.data.type === 'RE_SIM_CLEAR_ACK') {
+      logUi('info', 'extension_clear_acked', {
+        protocolVersion: ev.data.protocolVersion || 2,
+        requestId: ev.data.requestId || null,
+        removedCount: ev.data.removedCount || 0
+      });
+      return;
+    }
+
+    if (ev.data.type !== 'RE_SIM_EXTENSION_SYNC') return;
     extensionSyncConnected = true;
     const payload = ev.data;
+    const protocolVersion = Number(payload.protocolVersion) || 1;
+    const extVersion = payload.extVersion || null;
+
+    // Forward extension logs into AppLogger & update Sync Health telemetry
+    if (globalRoot.AppLogger) {
+      if (Array.isArray(payload.extLogs) && payload.extLogs.length > 0 && typeof globalRoot.AppLogger.ingestExtensionLogs === 'function') {
+        globalRoot.AppLogger.ingestExtensionLogs(payload.extLogs);
+      }
+      if (typeof globalRoot.AppLogger.updateSyncHealth === 'function') {
+        globalRoot.AppLogger.updateSyncHealth({
+          connected: true,
+          protocolVersion,
+          extVersion,
+          recording: Boolean(payload.recording),
+          lastSyncAt: payload.ts || new Date().toISOString(),
+          lastAckMsgId: payload.msgId || null,
+          totalSynced: Array.isArray(payload.listings) ? payload.listings.length : 0,
+          lastReason: payload.reason || 'sync',
+          lastError: null
+        });
+      }
+    }
+
+    // Send explicit RE_SIM_PROTOCOL_V2 ACK back to simulator-bridge.js to stop redundant retries
+    if (payload.msgId && typeof globalRoot.postMessage === 'function') {
+      try {
+        globalRoot.postMessage({
+          type: 'RE_SIM_SYNC_ACK',
+          protocolVersion: 2,
+          ackMsgId: payload.msgId,
+          ts: new Date().toISOString()
+        }, '*');
+      } catch (ackErr) {
+        logUi('warn', 'sync_ack_post_failed', { error: ackErr && ackErr.message ? ackErr.message : String(ackErr) });
+      }
+    }
+
     const badge = getEl('dr-ext-sync-badge');
     if (badge) {
       badge.className = 'inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-md text-[11px] font-semibold bg-emerald-500/15 border border-emerald-500/35 text-emerald-300';
+      const verTag = extVersion ? (' v' + extVersion) : '';
       badge.textContent = payload.recording
-        ? 'מחובר לתוסף (הקלטה חיה · סנכרון אוטומטי)'
-        : 'מחובר לתוסף (סנכרון אוטומטי פעיל)';
+        ? ('מחובר לתוסף' + verTag + ' (הקלטה חיה · סנכרון אוטומטי)')
+        : ('מחובר לתוסף' + verTag + ' (סנכרון אוטומטי פעיל)');
     }
 
     if (Array.isArray(payload.capturedSearches) && payload.capturedSearches[0] && payload.capturedSearches[0].url) {
@@ -914,6 +968,15 @@
       }
     }
 
+    if (globalRoot.AppStore && typeof globalRoot.AppStore.emit === 'function') {
+      globalRoot.AppStore.emit('extension:synced', {
+        protocolVersion,
+        extVersion,
+        count: rankerState.listings.length,
+        recording: Boolean(payload.recording)
+      });
+    }
+
     saveStore();
     renderSearchProgress();
   }
@@ -921,7 +984,7 @@
   function requestExtensionSync() {
     if (typeof globalRoot.postMessage === 'function') {
       try {
-        globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC' }, '*');
+        globalRoot.postMessage({ type: 'RE_SIM_REQUEST_SYNC', protocolVersion: 2 }, '*');
       } catch (err) {
         logUi('warn', 'post_message_sync_request_failed', { error: err && err.message ? err.message : String(err) });
       }
@@ -1007,6 +1070,7 @@
     rescoreAndRender,
     exportShortlistJson,
     loadListingIntoSimulator,
+    handleExtensionSyncMessage,
     init
   };
 });

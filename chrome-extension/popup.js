@@ -39,6 +39,9 @@
   function loadStore() {
     return new Promise(function (resolve) {
       chrome.storage.local.get(null, function (data) {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          setStatus('שגיאת קריאה מ-storage: ' + chrome.runtime.lastError.message, 'warn');
+        }
         const all = data || {};
         const collected = window.Yad2PassiveParser
           ? window.Yad2PassiveParser.collectListingsFromStorageMap(all, STORAGE_BATCH_KEY)
@@ -56,7 +59,12 @@
 
   function saveStore(partial) {
     return new Promise(function (resolve) {
-      chrome.storage.local.set(partial, resolve);
+      chrome.storage.local.set(partial, function () {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          setStatus('שגיאת שמירה ב-storage: ' + chrome.runtime.lastError.message, 'warn');
+        }
+        resolve();
+      });
     });
   }
 

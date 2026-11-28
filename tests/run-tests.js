@@ -1777,6 +1777,57 @@
     assert(store.resolveWorkspace('complexes') === 'complexes', 'Registered Phase 6 workspace resolves cleanly');
   });
 
+  log('\n=== Redesign Phase R4: RE_SIM_PROTOCOL_V2 Handshake, ACK & Extension Log Forwarding ===');
+
+  test('RE_SIM_PROTOCOL_V2: Simulator replies with RE_SIM_SYNC_ACK, ingests extLogs, and updates Sync Health telemetry', () => {
+    const sentMessages = [];
+    const testLogger = AppLogger.createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const testStore = AppStoreMod.createStore({ simEngine: SimEngineMod, storageImpl: null });
+    const syncedEvents = [];
+    testStore.on('extension:synced', (e) => syncedEvents.push(e));
+
+    const drUiSrc = loadTextFile('js/deal-ranker-ui.js');
+    const mockScope = {
+      AppLogger: testLogger,
+      AppStore: testStore,
+      DealRanker: DealRanker,
+      postMessage: (msg) => sentMessages.push(msg),
+      addEventListener: () => {}
+    };
+    const drUi = (new Function('globalThis', drUiSrc + '\nreturn globalThis.DealRankerUI;'))(mockScope);
+
+    drUi.handleExtensionSyncMessage({
+      data: {
+        type: 'RE_SIM_EXTENSION_SYNC',
+        protocolVersion: 2,
+        extVersion: '1.3.0',
+        msgId: 'sync_test_42',
+        ts: '2026-11-28T12:00:00Z',
+        reason: 'init',
+        recording: true,
+        listings: [],
+        extLogs: [
+          { id: 'ext_c_1', ts: '2026-11-28T11:59:55Z', level: 'info', module: 'ext-content', event: 'search_page_captured', meta: { count: 40 } }
+        ]
+      }
+    });
+
+    assert(sentMessages.length === 1 && sentMessages[0].type === 'RE_SIM_SYNC_ACK' && sentMessages[0].ackMsgId === 'sync_test_42', 'Sent RE_SIM_SYNC_ACK matching msgId');
+    const sh = testLogger.getSyncHealth();
+    assert(sh.connected === true && sh.protocolVersion === 2 && sh.extVersion === '1.3.0' && sh.lastAckMsgId === 'sync_test_42', 'Sync health updated accurately');
+    assert(testLogger.getLogs({ module: 'ext-content' }).length === 1, 'Ingested extension log into AppLogger');
+    assert(syncedEvents.length === 1 && syncedEvents[0].protocolVersion === 2, 'Emitted extension:synced on AppStore');
+
+    // Verify Clear ACK handling & bridge static invariants
+    drUi.handleExtensionSyncMessage({ data: { type: 'RE_SIM_CLEAR_ACK', protocolVersion: 2, requestId: 'clr_1', removedCount: 5 } });
+    assert(testLogger.getLogs({ module: 'deal-ranker-ui' }).some(l => l.event === 'extension_clear_acked'), 'Logged RE_SIM_CLEAR_ACK');
+
+    const bridgeSrc = loadTextFile('chrome-extension/simulator-bridge.js');
+    const extManifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
+    assert(extManifest.version === '1.3.0', 'Extension manifest bumped to v1.3.0');
+    assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
+  });
+
   Promise.all(
     asyncQueue.map(item =>
       item.promise.then(

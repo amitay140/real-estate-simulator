@@ -1,9 +1,13 @@
 /**
  * chrome-extension/simulator-bridge.js
- * Zero-click two-way live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
+ * Versioned RE_SIM_PROTOCOL_V2 live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
  * and the local Real Estate vs. Stock Simulator HTML page.
- * Race-free: pushes on load, retries after DOM settle, pushes on tab focus/visibility,
- * and listens for live storage changes + two-way Clear Batch.
+ *
+ * Features:
+ *  - Versioned handshake (`protocolVersion: 2`, `msgId`) with explicit `RE_SIM_SYNC_ACK` stopping redundant retries
+ *  - Extension event log forwarding (`extLogs[]` from `re_sim_ext_logs_v1` + bridge events)
+ *  - Acknowledged two-way Clear Batch (`RE_SIM_CLEAR_EXTENSION_BATCH` -> `RE_SIM_CLEAR_ACK`)
+ *  - Explicit `chrome.runtime.lastError` capture (zero silent storage failures)
  */
 (function () {
   'use strict';
@@ -17,13 +21,42 @@
     return;
   }
 
+  const PROTOCOL_VERSION = 2;
+  const EXT_VERSION = (chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest().version) || '1.3.0';
+
   const STORAGE_BATCH_KEY = 're_sim_yad2_passive_batch_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
   const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
+  const STORAGE_EXT_LOGS_KEY = 're_sim_ext_logs_v1';
   const ITEM_KEY_PREFIX = 'yad2_item:';
 
   let pushTimer = null;
+  let msgSeq = 0;
+  let bridgeLogSeq = 0;
+  let handshakeAcked = false;
+  const initRetryTimers = [];
+  const bridgeLogs = [];
+
+  function recordBridgeLog(level, eventName, meta) {
+    bridgeLogs.push({
+      id: 'ext_b_' + Date.now().toString(36) + '_' + (++bridgeLogSeq),
+      ts: new Date().toISOString(),
+      level: level || 'info',
+      module: 'ext-bridge',
+      event: String(eventName || 'bridge_event'),
+      meta: meta || null
+    });
+    if (bridgeLogs.length > 30) {
+      bridgeLogs.splice(0, bridgeLogs.length - 30);
+    }
+  }
+
+  function clearInitRetryTimers() {
+    while (initRetryTimers.length > 0) {
+      clearTimeout(initRetryTimers.pop());
+    }
+  }
 
   function collectListings(all) {
     const map = new Map();
@@ -47,35 +80,64 @@
 
   function pushBatchToSimulator(reason) {
     chrome.storage.local.get(null, function (data) {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        recordBridgeLog('error', 'bridge_storage_read_error', { reason: reason, error: chrome.runtime.lastError.message });
+      }
       const all = data || {};
       const listings = collectListings(all);
       const capturedSearches = Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [];
       const searchMeta = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : {};
       const recording = Boolean(all[STORAGE_RECORD_KEY]);
+      const storedExtLogs = Array.isArray(all[STORAGE_EXT_LOGS_KEY]) ? all[STORAGE_EXT_LOGS_KEY] : [];
+      const combinedLogs = storedExtLogs.concat(bridgeLogs);
+      const msgId = 'sync_' + Date.now().toString(36) + '_' + (++msgSeq);
 
       window.postMessage({
         type: 'RE_SIM_EXTENSION_SYNC',
+        protocolVersion: PROTOCOL_VERSION,
+        extVersion: EXT_VERSION,
+        msgId: msgId,
+        ts: new Date().toISOString(),
         reason: reason || 'sync',
         recording: recording,
         capturedSearches: capturedSearches,
         searchMeta: searchMeta,
-        listings: listings
+        listings: listings,
+        extLogs: combinedLogs
       }, '*');
     });
   }
 
-  function clearExtensionBatch() {
+  function clearExtensionBatch(requestId) {
     chrome.storage.local.get(null, function (data) {
+      if (chrome.runtime && chrome.runtime.lastError) {
+        recordBridgeLog('error', 'bridge_clear_read_error', { error: chrome.runtime.lastError.message });
+        return;
+      }
       const all = data || {};
       const keysToRemove = Object.keys(all).filter(function (k) {
         return k.startsWith(ITEM_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
       });
-      if (keysToRemove.length === 0) {
+      const finish = function (removedCount) {
+        recordBridgeLog('info', 'bridge_batch_cleared', { removedCount: removedCount });
+        window.postMessage({
+          type: 'RE_SIM_CLEAR_ACK',
+          protocolVersion: PROTOCOL_VERSION,
+          requestId: requestId || null,
+          removedCount: removedCount,
+          ts: new Date().toISOString()
+        }, '*');
         pushBatchToSimulator('cleared');
+      };
+      if (keysToRemove.length === 0) {
+        finish(0);
         return;
       }
       chrome.storage.local.remove(keysToRemove, function () {
-        pushBatchToSimulator('cleared');
+        if (chrome.runtime && chrome.runtime.lastError) {
+          recordBridgeLog('error', 'bridge_clear_remove_error', { error: chrome.runtime.lastError.message });
+        }
+        finish(keysToRemove.length);
       });
     });
   }
@@ -87,10 +149,16 @@
     }, 200);
   }
 
-  // Push immediately + staggered retries so DOMContentLoaded timing never drops initial sync
+  recordBridgeLog('info', 'bridge_loaded', { protocolVersion: PROTOCOL_VERSION, extVersion: EXT_VERSION });
+
+  // Push immediately + staggered retries cancelled immediately upon RE_SIM_SYNC_ACK
   pushBatchToSimulator('init');
-  setTimeout(function () { pushBatchToSimulator('init_retry_1'); }, 400);
-  setTimeout(function () { pushBatchToSimulator('init_retry_2'); }, 1200);
+  initRetryTimers.push(setTimeout(function () {
+    if (!handshakeAcked) pushBatchToSimulator('init_retry_1');
+  }, 400));
+  initRetryTimers.push(setTimeout(function () {
+    if (!handshakeAcked) pushBatchToSimulator('init_retry_2');
+  }, 1200));
 
   // Re-sync instantly whenever the user switches back to the Simulator tab
   window.addEventListener('focus', function () {
@@ -112,7 +180,8 @@
           k === STORAGE_BATCH_KEY ||
           k === STORAGE_SEARCHES_KEY ||
           k === STORAGE_META_KEY ||
-          k === STORAGE_RECORD_KEY
+          k === STORAGE_RECORD_KEY ||
+          k === STORAGE_EXT_LOGS_KEY
         );
       });
       if (relevant) {
@@ -123,10 +192,14 @@
 
   window.addEventListener('message', function (ev) {
     if (!ev || !ev.data) return;
-    if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
+    if (ev.data.type === 'RE_SIM_SYNC_ACK') {
+      handshakeAcked = true;
+      clearInitRetryTimers();
+      recordBridgeLog('debug', 'handshake_acked', { ackMsgId: ev.data.ackMsgId || null });
+    } else if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
       pushBatchToSimulator('requested');
     } else if (ev.data.type === 'RE_SIM_CLEAR_EXTENSION_BATCH') {
-      clearExtensionBatch();
+      clearExtensionBatch(ev.data.requestId || null);
     }
   });
 })();
