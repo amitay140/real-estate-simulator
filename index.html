@@ -934,18 +934,43 @@
         </div>
         <button type="button" data-action="ranker-toggle-llm" data-open="false" class="text-slate-400 hover:text-white">סגור</button>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+        <div class="bg-[#0a0b0f] border border-indigo-500/30 rounded-lg p-3 space-y-2">
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-indigo-300">מסלול אוטומטי מקומי: agy Pool (4 Workers)</span>
+            <span id="dr-agy-status-pill" class="px-2 py-0.5 rounded bg-[#13151c] border border-[#262a36] text-[10px] text-slate-400 tnum">בודק agy...</span>
+          </div>
+          <div class="flex items-center gap-2">
+            <label class="text-[11px] text-slate-400 whitespace-nowrap">מודל:</label>
+            <select id="dr-agy-model" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1 text-xs text-slate-200 outline-none" dir="ltr">
+              <option value="gemini-3.8-flash-low" selected>gemini-3.8-flash-low</option>
+              <option value="gemini-3.8-flash-medium">gemini-3.8-flash-medium</option>
+              <option value="gemini-3.8-flash-high">gemini-3.8-flash-high</option>
+            </select>
+          </div>
+          <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
+            <input id="dr-auto-llm" type="checkbox" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
+            <span>ניתוח LLM אוטומטי בקליטת תיאורים (4s, כבוי כברירת מחדל)</span>
+          </label>
+          <div class="flex items-center justify-between gap-2 pt-0.5">
+            <span class="text-[10px] text-slate-500">מדלג אוטומטית על תיאורים שנותחו (hash).</span>
+            <button type="button" data-action="ranker-run-agy" class="px-3 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition whitespace-nowrap">
+              הרץ agy עכשיו
+            </button>
+          </div>
+        </div>
+
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-emerald-300">מסלול א׳ (גיבוי JSON / CLI): ייצוא וייבוא ידני</span>
-            <span class="text-[10px] text-slate-500">מנוי Gemini / agy קיים</span>
+            <span class="font-semibold text-emerald-300">מסלול ב׳ (גיבוי CLI): ייצוא וייבוא JSON</span>
+            <span class="text-[10px] text-slate-500">Node CLI מקומי</span>
           </div>
           <ol class="list-decimal list-inside text-slate-300 space-y-1 text-[11px]">
             <li>לחץ <button type="button" data-action="ranker-export-shortlist" class="text-indigo-300 hover:underline font-semibold">ייצא מובילות ל-LLM</button> להורדת <code class="text-slate-200">shortlist-for-llm.json</code></li>
             <li>הרץ בטרמינל:</li>
           </ol>
           <div class="flex items-center gap-2">
-            <code id="dr-agy-cmd" dir="ltr" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1.5 text-[11px] text-slate-200 overflow-x-auto whitespace-nowrap">python3 scripts/analyze_ads_agy.py ~/Downloads/shortlist-for-llm.json -o ~/Downloads/shortlist-enriched.json</code>
+            <code id="dr-agy-cmd" dir="ltr" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1.5 text-[11px] text-slate-200 overflow-x-auto whitespace-nowrap">npm run analyze-ads -- ~/Downloads/shortlist-for-llm.json</code>
             <button type="button" data-action="ranker-copy-agy" class="px-2.5 py-1.5 rounded bg-[#1d2130] hover:bg-[#272c40] border border-[#32384f] text-slate-200 font-medium whitespace-nowrap transition">העתק פקודה</button>
           </div>
           <div class="flex items-center justify-between pt-1">
@@ -959,7 +984,7 @@
 
         <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 space-y-2">
           <div class="flex items-center justify-between">
-            <span class="font-semibold text-slate-200">מסלול ב׳ (אופציונלי): Gemini API ישירות בדפדפן</span>
+            <span class="font-semibold text-slate-200">מסלול ג׳ (אופציונלי): Gemini API ישירות בדפדפן</span>
             <span class="text-[10px] text-slate-500">sessionStorage בלבד</span>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
@@ -986,6 +1011,16 @@
       <div class="flex flex-wrap items-center gap-2 text-xs tnum">
         <button id="dr-btn-enrich" type="button" data-action="ranker-enrich-all" class="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
           אמת מול רשות המסים ו-GIS ודרג
+        </button>
+        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#13151c] border border-[#22252f] text-slate-300 cursor-pointer select-none" title="אימות דלתא אוטומטי כ-2 שניות לאחר סנכרון תוסף או ייבוא JSON">
+          <input id="dr-auto-verify" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+          <span>אימות אוטומטי</span>
+        </label>
+        <button id="dr-btn-run-agy" type="button" data-action="ranker-run-agy" class="px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-200 font-semibold transition">
+          נתח Top 10 עם agy
+        </button>
+        <button id="dr-btn-cancel-agy" type="button" data-action="ranker-cancel-agy" class="hidden px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition">
+          עצור ניתוח agy
         </button>
         <button id="dr-btn-open-top-pass2" type="button" data-action="ranker-open-top-pass2" data-limit="5" class="hidden px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-200 font-semibold transition">
           פתח 5 מובילות ללא תיאור ↗

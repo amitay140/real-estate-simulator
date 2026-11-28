@@ -1,10 +1,14 @@
 /**
  * chrome-extension/simulator-bridge.js
  * Versioned RE_SIM_PROTOCOL_V2 live sync bridge between atomic chrome.storage.local (`yad2_item:*`)
- * and the local Real Estate vs. Stock Simulator HTML page.
+ * and the local Real Estate vs. Stock Simulator app (`data-re-simulator="v2"` on 127.0.0.1/localhost).
  *
  * Features:
- *  - Versioned handshake (`protocolVersion: 2`, `msgId`) with explicit `RE_SIM_SYNC_ACK` stopping redundant retries
+ *  - Guarded by `<html data-re-simulator="v2">` (zero URL-path fragility)
+ *  - Versioned handshake (`protocolVersion: 2`, `msgId`) with explicit `RE_SIM_SYNC_ACK`
+ *  - Persists `re_sim_bridge_status_v1` (`{ connected, origin, ackedAt, totalStored, extVersion }`) on ACK
+ *  - Deduplicates `focus`/`visibilitychange` pushes when the exact same payload digest was already ACKed
+ *    (always pushes immediately on `RE_SIM_REQUEST_SYNC` or `chrome.storage.onChanged`)
  *  - Extension event log forwarding (`extLogs[]` from `re_sim_ext_logs_v1` + bridge events)
  *  - Acknowledged two-way Clear Batch (`RE_SIM_CLEAR_EXTENSION_BATCH` -> `RE_SIM_CLEAR_ACK`)
  *  - Explicit `chrome.runtime.lastError` capture (zero silent storage failures)
@@ -12,8 +16,8 @@
 (function () {
   'use strict';
 
-  // Run ONLY on the Real Estate vs. Stock Simulator HTML file
-  if (!/real_estate_vs_stock_simulator/i.test(window.location.pathname || '')) {
+  // Run ONLY on the Real Estate vs. Stock Simulator app root (`<html data-re-simulator="v2">`)
+  if (!document.documentElement || document.documentElement.getAttribute('data-re-simulator') !== 'v2') {
     return;
   }
 
@@ -22,13 +26,14 @@
   }
 
   const PROTOCOL_VERSION = 2;
-  const EXT_VERSION = (chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest().version) || '1.3.0';
+  const EXT_VERSION = (chrome.runtime && typeof chrome.runtime.getManifest === 'function' && chrome.runtime.getManifest().version) || '1.4.0';
 
   const STORAGE_BATCH_KEY = 're_sim_yad2_passive_batch_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
   const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_EXT_LOGS_KEY = 're_sim_ext_logs_v1';
+  const STORAGE_BRIDGE_STATUS_KEY = 're_sim_bridge_status_v1';
   const ITEM_KEY_PREFIX = 'yad2_item:';
   const PAGE_META_KEY_PREFIX = 'yad2_page:';
 
@@ -37,6 +42,8 @@
   let bridgeLogSeq = 0;
   let handshakeAcked = false;
   let contextInvalidated = false;
+  let lastAckedDigest = null;
+  const pendingDigestByMsgId = new Map();
   const initRetryTimers = [];
   const bridgeLogs = [];
 
@@ -82,6 +89,20 @@
     }
   }
 
+  function computePayloadDigest(payloadObj) {
+    const str = JSON.stringify(payloadObj);
+    let h1 = 0x811c9dc5;
+    let h2 = 0x01000193;
+    for (let i = 0; i < str.length; i++) {
+      const c = str.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (c + i) & 0xffff;
+      h2 = Math.imul(h2, 0x85ebca6b);
+    }
+    return ((h1 >>> 0).toString(16).padStart(8, '0')) + ((h2 >>> 0).toString(16).padStart(8, '0')) + ':' + str.length;
+  }
+
   function collectListings(all) {
     const map = new Map();
     const legacy = Array.isArray(all[STORAGE_BATCH_KEY]) ? all[STORAGE_BATCH_KEY] : [];
@@ -91,7 +112,7 @@
       const k = l.sourceId || l.url || (l.address + '|' + l.price);
       if (k) map.set(k, l);
     }
-    const keys = Object.keys(all);
+    const keys = Object.keys(all).sort();
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (!k.startsWith(ITEM_KEY_PREFIX)) continue;
@@ -139,9 +160,9 @@
 
     const legacy = all[STORAGE_META_KEY] && typeof all[STORAGE_META_KEY] === 'object' ? all[STORAGE_META_KEY] : null;
     if (legacy) {
-      Object.keys(legacy).forEach(function (sk) { mergeEntry(sk, legacy[sk]); });
+      Object.keys(legacy).sort().forEach(function (sk) { mergeEntry(sk, legacy[sk]); });
     }
-    const keys = Object.keys(all);
+    const keys = Object.keys(all).sort();
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (!k.startsWith(PAGE_META_KEY_PREFIX)) continue;
@@ -151,6 +172,27 @@
       mergeEntry(sk, val);
     }
     return result;
+  }
+
+  function persistBridgeStatus(totalStored) {
+    if (!isContextAlive()) return;
+    try {
+      const patch = {};
+      patch[STORAGE_BRIDGE_STATUS_KEY] = {
+        connected: true,
+        origin: window.location.origin,
+        ackedAt: new Date().toISOString(),
+        totalStored: Number(totalStored) || 0,
+        extVersion: EXT_VERSION
+      };
+      chrome.storage.local.set(patch, function () {
+        if (chrome.runtime && chrome.runtime.lastError) {
+          recordBridgeLog('warn', 'bridge_status_write_error', { error: chrome.runtime.lastError.message });
+        }
+      });
+    } catch (_err) {
+      handleContextInvalidated();
+    }
   }
 
   function pushBatchToSimulator(reason) {
@@ -174,7 +216,24 @@
         const recording = Boolean(all[STORAGE_RECORD_KEY]);
         const storedExtLogs = Array.isArray(all[STORAGE_EXT_LOGS_KEY]) ? all[STORAGE_EXT_LOGS_KEY] : [];
         const combinedLogs = storedExtLogs.concat(bridgeLogs);
+
+        const digest = computePayloadDigest({
+          recording: recording,
+          capturedSearches: capturedSearches,
+          searchMeta: searchMeta,
+          listings: listings
+        });
+
+        if ((reason === 'focus' || reason === 'visible') && lastAckedDigest && digest === lastAckedDigest) {
+          return;
+        }
+
         const msgId = 'sync_' + Date.now().toString(36) + '_' + (++msgSeq);
+        pendingDigestByMsgId.set(msgId, digest);
+        if (pendingDigestByMsgId.size > 20) {
+          const firstKey = pendingDigestByMsgId.keys().next().value;
+          pendingDigestByMsgId.delete(firstKey);
+        }
 
         window.postMessage({
           type: 'RE_SIM_EXTENSION_SYNC',
@@ -212,9 +271,18 @@
         }
         const all = data || {};
         const keysToRemove = Object.keys(all).filter(function (k) {
-          return k.startsWith(ITEM_KEY_PREFIX) || k.startsWith(PAGE_META_KEY_PREFIX) || k === STORAGE_BATCH_KEY || k === STORAGE_META_KEY;
+          return (
+            k.startsWith(ITEM_KEY_PREFIX) ||
+            k.startsWith(PAGE_META_KEY_PREFIX) ||
+            k === STORAGE_BATCH_KEY ||
+            k === STORAGE_SEARCHES_KEY ||
+            k === STORAGE_META_KEY
+          );
         });
         const finish = function (removedCount) {
+          lastAckedDigest = null;
+          pendingDigestByMsgId.clear();
+          persistBridgeStatus(0);
           recordBridgeLog('info', 'bridge_batch_cleared', { removedCount: removedCount });
           window.postMessage({
             type: 'RE_SIM_CLEAR_ACK',
@@ -267,7 +335,16 @@
     if (ev.data.type === 'RE_SIM_SYNC_ACK') {
       handshakeAcked = true;
       clearInitRetryTimers();
-      recordBridgeLog('debug', 'handshake_acked', { ackMsgId: ev.data.ackMsgId || null });
+      const ackMsgId = ev.data.ackMsgId || null;
+      if (ackMsgId && pendingDigestByMsgId.has(ackMsgId)) {
+        lastAckedDigest = pendingDigestByMsgId.get(ackMsgId);
+        pendingDigestByMsgId.delete(ackMsgId);
+      }
+      persistBridgeStatus(ev.data.totalStored);
+      recordBridgeLog('debug', 'handshake_acked', {
+        ackMsgId: ackMsgId,
+        totalStored: Number(ev.data.totalStored) || 0
+      });
     } else if (ev.data.type === 'RE_SIM_REQUEST_SYNC') {
       pushBatchToSimulator('requested');
     } else if (ev.data.type === 'RE_SIM_CLEAR_EXTENSION_BATCH') {
@@ -286,7 +363,7 @@
     if (!handshakeAcked) pushBatchToSimulator('init_retry_2');
   }, 1200));
 
-  // Re-sync instantly whenever the user switches back to the Simulator tab
+  // Re-sync when the user switches back to the Simulator tab (skipped if digest already ACKed)
   window.addEventListener('focus', onWindowFocus);
   document.addEventListener('visibilitychange', onVisibilityChange);
 

@@ -8,13 +8,51 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
 
 describe('LlmAdParser — Schema, Hashing, Credibility & Gemini API', () => {
-  it('scripts/ad_schema.json is valid strict JSON Schema matching LlmAdParser enums', () => {
-    const schema = JSON.parse(fs.readFileSync(path.join(rootDir, 'scripts', 'ad_schema.json'), 'utf8'));
-    const itemProps = schema.properties.results.items.properties;
+  it('src/server/schemas/ad-single.schema.json is valid strict JSON Schema matching LlmAdParser enums', () => {
+    const schema = JSON.parse(fs.readFileSync(path.join(rootDir, 'src', 'server', 'schemas', 'ad-single.schema.json'), 'utf8'));
+    const props = schema.properties;
     expect(schema.type).toBe('object');
     expect(schema.additionalProperties).toBe(false);
-    expect(itemProps.pb_stage_claimed.enum.join(',')).toBe(LlmAdParser.VALID_PB_STAGES.join(','));
-    expect(itemProps.condition.enum.join(',')).toBe(LlmAdParser.VALID_CONDITIONS.join(','));
+    expect(props.pb_stage_claimed.enum.join(',')).toBe(LlmAdParser.VALID_PB_STAGES.join(','));
+    expect(props.condition.enum.join(',')).toBe(LlmAdParser.VALID_CONDITIONS.join(','));
+  });
+
+  it('buildSingleAdPrompt and extractSingleResultFromCliOutput handle direct and wrapped CLI envelopes', () => {
+    const prompt = LlmAdParser.buildSingleAdPrompt({
+      canonicalId: 'yad2:rg77',
+      address: 'ביאליק 12, רמת גן',
+      price: 2150000,
+      sqm: 68,
+      rooms: 3,
+      description: 'בניין בפינוי בינוי תב"ע מאושרת, ללא דייר מוגן.'
+    });
+    expect(prompt).toContain('Do NOT call any tools or read any files');
+    expect(prompt).toContain('דייר מוגן');
+    expect(prompt).toContain('yad2:rg77');
+
+    const wrapped = JSON.stringify({
+      structured_output: {
+        canonicalId: 'yad2:rg77',
+        pb_stage_claimed: 'approved',
+        claimed_extra_sqm: 14,
+        claimed_developer: 'אזורים',
+        condition: 'livable',
+        red_flags: [],
+        summary_he: 'תב"ע מאושרת.'
+      }
+    });
+    const r1 = LlmAdParser.extractSingleResultFromCliOutput(wrapped, 'yad2:rg77');
+    expect(r1?.canonicalId).toBe('yad2:rg77');
+    expect(r1?.pb_stage_claimed).toBe('approved');
+    expect(r1?.claimed_extra_sqm).toBe(14);
+
+    const fenced = JSON.stringify({
+      result: '```json\n{"canonicalId":"yad2:rg88","pb_stage_claimed":"signatures","claimed_extra_sqm":null,"claimed_developer":null,"condition":"needs_renovation","red_flags":["ללא מעלית"],"summary_he":"חתימות."}\n```'
+    });
+    const r2 = LlmAdParser.extractSingleResultFromCliOutput(fenced, 'yad2:rg88');
+    expect(r2?.canonicalId).toBe('yad2:rg88');
+    expect(r2?.pb_stage_claimed).toBe('signatures');
+    expect(r2?.red_flags).toEqual(['ללא מעלית']);
   });
 
   it('normalizeLlmResult sanitizes invalid enums & evaluateCredibility flags GIS/age mismatches', () => {

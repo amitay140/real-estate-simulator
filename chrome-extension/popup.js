@@ -1,8 +1,8 @@
 /**
  * chrome-extension/popup.js
  * Ultra-clean passive popup controller: Play/Pause Auto-Record, live counters,
+ * live bridge status (`re_sim_bridge_status_v1`), Open Simulator shortcut,
  * manual Pass 1/2 capture, and Clear Batch. Zero Copy/Paste JSON boilerplate.
- * Syncs automatically under the hood via simulator-bridge.js.
  */
 (function () {
   'use strict';
@@ -11,6 +11,7 @@
   const STORAGE_RECORD_KEY = 're_sim_yad2_autorecord_v1';
   const STORAGE_SEARCHES_KEY = 're_sim_yad2_captured_searches_v1';
   const STORAGE_META_KEY = 're_sim_yad2_search_meta_v1';
+  const STORAGE_BRIDGE_STATUS_KEY = 're_sim_bridge_status_v1';
 
   const els = {
     badge: document.getElementById('ext-page-badge'),
@@ -18,14 +19,14 @@
     statDesc: document.getElementById('ext-stat-desc'),
     statPages: document.getElementById('ext-stat-pages'),
     status: document.getElementById('ext-status'),
+    btnOpenSim: document.getElementById('btn-open-simulator'),
     btnRecord: document.getElementById('btn-toggle-record'),
     btnSearch: document.getElementById('btn-capture-search'),
     btnDetail: document.getElementById('btn-capture-detail'),
     btnClear: document.getElementById('btn-clear-batch'),
     syncPill: document.getElementById('ext-sync-pill'),
     syncDot: document.getElementById('ext-sync-dot'),
-    syncText: document.getElementById('ext-sync-text'),
-    btnFixPerm: document.getElementById('btn-fix-file-perm')
+    syncText: document.getElementById('ext-sync-text')
   };
 
   let isRecording = false;
@@ -54,6 +55,9 @@
           recording: Boolean(all[STORAGE_RECORD_KEY]),
           searches: Array.isArray(all[STORAGE_SEARCHES_KEY]) ? all[STORAGE_SEARCHES_KEY] : [],
           meta: meta,
+          bridgeStatus: all[STORAGE_BRIDGE_STATUS_KEY] && typeof all[STORAGE_BRIDGE_STATUS_KEY] === 'object'
+            ? all[STORAGE_BRIDGE_STATUS_KEY]
+            : null,
           rawAll: all
         });
       });
@@ -117,6 +121,21 @@
     if (els.statTotal) els.statTotal.textContent = String(arr.length);
     if (els.statDesc) els.statDesc.textContent = String(withDesc);
     if (els.statPages) els.statPages.textContent = String(capturedPagesCount);
+  }
+
+  function renderBridgeStatus(bridgeStatus) {
+    if (!els.syncPill || !els.syncDot || !els.syncText) return;
+    if (bridgeStatus && bridgeStatus.connected) {
+      els.syncPill.className = 'sync-pill';
+      els.syncDot.className = 'dot';
+      const originLabel = bridgeStatus.origin || 'http://127.0.0.1:8787';
+      const total = Number(bridgeStatus.totalStored) || 0;
+      els.syncText.textContent = 'מסונכרן חי ל-' + originLabel + ' (' + total + ' מודעות)';
+    } else {
+      els.syncPill.className = 'sync-pill idle';
+      els.syncDot.className = 'dot idle';
+      els.syncText.textContent = 'ממתין לחיבור לסימולטור המקומי (127.0.0.1:8787)';
+    }
   }
 
   function queryActiveTab() {
@@ -186,6 +205,7 @@
     extra[STORAGE_SEARCHES_KEY] = searches.slice(0, 20);
     const saved = await saveListingsAtomically(res.listings, extra);
     renderStats(saved.store);
+    renderBridgeStatus(saved.store.bridgeStatus);
     setStatus(
       'נאספו וסונכרנו ' + res.listings.length + ' מודעות (+' + saved.addedCount + ' חדשות).',
       'ok'
@@ -202,6 +222,7 @@
 
     const saved = await saveListingsAtomically([res.listing], null);
     renderStats(saved.store);
+    renderBridgeStatus(saved.store.bridgeStatus);
     const hasDesc = res.listing.description && res.listing.description.trim().length >= 10;
     setStatus(
       'נשמרה מודעה (' + (res.listing.address || res.listing.sourceId || 'ללא כתובת') + ')' +
@@ -219,39 +240,37 @@
       if (keysToRemove.length === 0) return resolve();
       chrome.storage.local.remove(keysToRemove, resolve);
     });
+    if (store.bridgeStatus && store.bridgeStatus.connected) {
+      const nextStatus = Object.assign({}, store.bridgeStatus, {
+        totalStored: 0,
+        ackedAt: new Date().toISOString()
+      });
+      const patch = {};
+      patch[STORAGE_BRIDGE_STATUS_KEY] = nextStatus;
+      await saveStore(patch);
+      renderBridgeStatus(nextStatus);
+    }
     renderStats({ listings: [], meta: {} });
     setStatus('האצווה המקומית נוקתה.', '');
-  }
-
-  function checkFileSchemePermission() {
-    if (!chrome.extension || typeof chrome.extension.isAllowedFileSchemeAccess !== 'function') return;
-    chrome.extension.isAllowedFileSchemeAccess(function (allowed) {
-      if (allowed) {
-        if (els.syncText) els.syncText.textContent = 'סנכרון אוטומטי חי לטאב 3 בסימולטור פעיל.';
-        if (els.btnFixPerm) els.btnFixPerm.style.display = 'none';
-      } else {
-        if (els.syncPill) {
-          els.syncPill.style.background = 'rgba(245, 158, 11, 0.12)';
-          els.syncPill.style.borderColor = 'rgba(245, 158, 11, 0.45)';
-          els.syncPill.style.color = '#fde68a';
-        }
-        if (els.syncDot) els.syncDot.style.background = '#fbbf24';
-        if (els.syncText) els.syncText.textContent = 'סנכרון לסימולטור כבוי — חסרה הרשאת Allow access to file URLs!';
-        if (els.btnFixPerm) els.btnFixPerm.style.display = 'block';
-      }
-    });
   }
 
   async function init() {
     const store = await loadStore();
     renderRecordButton(store.recording);
     renderStats(store);
-    checkFileSchemePermission();
+    renderBridgeStatus(store.bridgeStatus);
 
-    if (els.btnFixPerm) {
-      els.btnFixPerm.addEventListener('click', function () {
-        const extId = chrome.runtime && chrome.runtime.id ? chrome.runtime.id : '';
-        chrome.tabs.create({ url: 'chrome://extensions/?id=' + extId });
+    if (els.btnOpenSim) {
+      els.btnOpenSim.addEventListener('click', function () {
+        chrome.tabs.create({ url: 'http://127.0.0.1:8787/' });
+      });
+    }
+
+    if (chrome.storage && chrome.storage.onChanged) {
+      chrome.storage.onChanged.addListener(function (changes, area) {
+        if (area === 'local' && changes[STORAGE_BRIDGE_STATUS_KEY]) {
+          renderBridgeStatus(changes[STORAGE_BRIDGE_STATUS_KEY].newValue || null);
+        }
       });
     }
 

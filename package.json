@@ -14,7 +14,8 @@
     "start": "node --disable-warning=ExperimentalWarning src/server/index.js",
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "diagnose": "node scripts/diagnose.js"
+    "diagnose": "node scripts/diagnose.js",
+    "analyze-ads": "node --disable-warning=ExperimentalWarning scripts/analyze-ads-cli.js"
   },
   "dependencies": {
     "chart.js": "^4.4.0"

@@ -14,6 +14,7 @@ import { URL, pathToFileURL } from 'node:url';
 import { createServerLogger } from './logger.js';
 import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
+import { createAgyPool } from './agy-pool.js';
 import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
 
 const MIME_TYPES = {
@@ -285,6 +286,11 @@ export function createAppServer(options = {}) {
     logger,
     overApi: opts.overApi
   });
+  const agyPool = opts.agyPool || createAgyPool({
+    db,
+    logger,
+    rootDir
+  });
 
   /** @type {any} */
   let viteServer = null;
@@ -434,6 +440,60 @@ export function createAppServer(options = {}) {
           sendJson(res, 404, { ok: false, error: 'Unknown job ID' });
         }
         return;
+      }
+
+      if (method === 'GET' && pathname === '/api/agy/status') {
+        sendJson(res, 200, agyPool.getStatus());
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/analyze-agy') {
+        const body = await readJsonBody(req);
+        const started = agyPool.startJob(body || {});
+        sendJson(res, 202, started);
+        return;
+      }
+
+      if (pathname.startsWith('/api/agy/jobs/')) {
+        const parts = pathname.split('/').filter(Boolean);
+        let jobId = '';
+        if (parts.length >= 4 && parts[3]) {
+          try {
+            jobId = decodeURIComponent(parts[3]);
+          } catch (err) {
+            logger.debug('server', 'invalid_agy_job_id_encoding', { path: pathname, error: err?.message || String(err) });
+            sendJson(res, 400, { ok: false, error: 'Invalid agy job ID encoding' });
+            return;
+          }
+        }
+        if (!jobId) {
+          sendJson(res, 400, { ok: false, error: 'Missing agy job ID' });
+          return;
+        }
+        if (method === 'GET' && parts.length === 4) {
+          const job = agyPool.getJob(jobId);
+          if (!job) {
+            sendJson(res, 404, { ok: false, error: 'Unknown agy job ID' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, job });
+          return;
+        }
+        if (method === 'GET' && parts.length === 5 && parts[4] === 'stream') {
+          if (!agyPool.subscribeJobStream(jobId, res)) {
+            sendJson(res, 404, { ok: false, error: 'Unknown agy job ID' });
+          }
+          return;
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'cancel') {
+          const cancelRes = agyPool.cancelJob(jobId);
+          if (!cancelRes) {
+            sendJson(res, 404, { ok: false, error: 'Unknown agy job ID' });
+            return;
+          }
+          sendJson(res, 200, cancelRes);
+          return;
+        }
       }
 
       if (method === 'GET' && pathname.startsWith('/api/over/')) {
@@ -612,6 +672,9 @@ export function createAppServer(options = {}) {
   }
 
   async function close() {
+    if (typeof agyPool?.close === 'function') {
+      agyPool.close();
+    }
     if (typeof enrichService?.close === 'function') {
       enrichService.close();
     }
@@ -636,6 +699,7 @@ export function createAppServer(options = {}) {
     server,
     db,
     enrichService,
+    agyPool,
     logger,
     start,
     close,

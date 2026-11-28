@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { JSDOM } from 'jsdom';
 import * as Yad2PassiveParser from '../src/core/yad2-parser.js';
 import * as DealRanker from '../src/core/deal-ranker.js';
 
@@ -16,19 +17,121 @@ function loadExtensionParserViaNewFunction() {
 }
 
 describe('Yad2PassiveParser & Chrome Extension MV3 Guards', () => {
-  it('Extension manifest.json is strictly passive Manifest V3 scoped to yad2.co.il', () => {
+  it('Extension manifest.json v1.4.0 is strictly passive MV3 scoped to yad2.co.il and portless 127.0.0.1/localhost', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, 'chrome-extension', 'manifest.json'), 'utf8'));
     const contentJs = fs.readFileSync(path.join(rootDir, 'chrome-extension', 'content.js'), 'utf8');
+    const popupHtml = fs.readFileSync(path.join(rootDir, 'chrome-extension', 'popup.html'), 'utf8');
+    const popupJs = fs.readFileSync(path.join(rootDir, 'chrome-extension', 'popup.js'), 'utf8');
+
     expect(manifest.manifest_version).toBe(3);
+    expect(manifest.version).toBe('1.4.0');
     expect(manifest.background).toBeUndefined();
     expect(manifest.host_permissions).toBeUndefined();
-    expect(manifest.permissions).toContain('activeTab');
-    expect(manifest.permissions).not.toContain('tabs');
-    expect(manifest.permissions).not.toContain('clipboardWrite');
+    expect(manifest.permissions).toEqual(['activeTab', 'storage']);
     expect(manifest.content_scripts[0].matches.every((m) => m.includes('yad2.co.il'))).toBe(true);
+
+    const bridgeCs = manifest.content_scripts[1];
+    expect(bridgeCs.matches).toEqual(['http://127.0.0.1/*', 'http://localhost/*']);
+    expect(bridgeCs.matches.some((m) => m.includes(':8787'))).toBe(false);
+    expect(bridgeCs.run_at).toBe('document_end');
+
+    expect(popupHtml).toContain('id="btn-open-simulator"');
+    expect(popupHtml).not.toContain('btn-fix-file-perm');
+    expect(popupHtml).not.toContain('Allow access to file URLs');
+    expect(popupJs).not.toContain('isAllowedFileSchemeAccess');
+    expect(popupJs).toContain('http://127.0.0.1:8787/');
+
     expect(contentJs).not.toContain('.click(');
     expect(contentJs).not.toContain('window.open(');
     expect(contentJs).not.toContain('fetch(');
+  });
+
+  it('simulator-bridge.js guards on data-re-simulator="v2", deduplicates ACKed focus pushes, persists status, and clears batch cleanly', () => {
+    const bridgeSrc = fs.readFileSync(path.join(rootDir, 'chrome-extension', 'simulator-bridge.js'), 'utf8');
+
+    // 1. Non-simulator page must NOT run bridge
+    const nonSimDom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://127.0.0.1:3000/' });
+    const nonSimMsgs = [];
+    nonSimDom.window.postMessage = (m) => nonSimMsgs.push(m);
+    const nonSimChrome = {
+      runtime: { id: 'ext1', getManifest: () => ({ version: '1.4.0' }) },
+      storage: { local: { get: (_k, cb) => cb({}), set: (_p, cb) => cb?.() } }
+    };
+    new Function('window', 'document', 'chrome', bridgeSrc)(nonSimDom.window, nonSimDom.window.document, nonSimChrome);
+    expect(nonSimMsgs).toHaveLength(0);
+
+    // 2. Simulator page with data-re-simulator="v2" connects, ACKs, dedups focus, still pushes on REQUEST_SYNC & storage change, and clears batch
+    const simDom = new JSDOM('<!doctype html><html data-re-simulator="v2"><body></body></html>', { url: 'http://127.0.0.1:8787/' });
+    const storeData = {
+      'yad2_item:abc1': { sourceId: 'abc1', price: 2100000, street: 'ביאליק', houseNumber: '10', city: 'רמת גן' },
+      'yad2_page:k1#p1': { searchKey: 'k1', page: 1, totalPages: 2 },
+      re_sim_yad2_autorecord_v1: true
+    };
+    const onChangedListeners = [];
+    const posted = [];
+    const origPost = simDom.window.postMessage.bind(simDom.window);
+    simDom.window.postMessage = (msg, target) => {
+      if (msg && (msg.type === 'RE_SIM_EXTENSION_SYNC' || msg.type === 'RE_SIM_CLEAR_ACK')) {
+        posted.push(msg);
+      }
+      return origPost(msg, target || '*');
+    };
+
+    const simChrome = {
+      runtime: { id: 'ext1', getManifest: () => ({ version: '1.4.0' }), lastError: null },
+      storage: {
+        local: {
+          get: (_keys, cb) => cb({ ...storeData }),
+          set: (patch, cb) => { Object.assign(storeData, patch); cb?.(); },
+          remove: (keys, cb) => {
+            keys.forEach((k) => delete storeData[k]);
+            cb?.();
+          }
+        },
+        onChanged: {
+          addListener: (fn) => onChangedListeners.push(fn)
+        }
+      }
+    };
+
+    new Function('window', 'document', 'chrome', bridgeSrc)(simDom.window, simDom.window.document, simChrome);
+    const sync1 = posted.find((m) => m.type === 'RE_SIM_EXTENSION_SYNC');
+    expect(sync1).toBeDefined();
+    expect(sync1.listings).toHaveLength(1);
+
+    // Simulate RE_SIM_SYNC_ACK -> persists re_sim_bridge_status_v1
+    const msgListeners = [];
+    const origAdd = simDom.window.addEventListener.bind(simDom.window);
+    // Dispatch MessageEvent directly to window
+    simDom.window.dispatchEvent(new simDom.window.MessageEvent('message', {
+      data: { type: 'RE_SIM_SYNC_ACK', protocolVersion: 2, ackMsgId: sync1.msgId, totalStored: 1 }
+    }));
+    expect(storeData.re_sim_bridge_status_v1.connected).toBe(true);
+    expect(storeData.re_sim_bridge_status_v1.origin).toBe('http://127.0.0.1:8787');
+    expect(storeData.re_sim_bridge_status_v1.totalStored).toBe(1);
+
+    // Focus with identical payload digest must be deduplicated!
+    const countBeforeFocus = posted.filter((m) => m.type === 'RE_SIM_EXTENSION_SYNC').length;
+    simDom.window.dispatchEvent(new simDom.window.Event('focus'));
+    expect(posted.filter((m) => m.type === 'RE_SIM_EXTENSION_SYNC').length).toBe(countBeforeFocus);
+
+    // RE_SIM_REQUEST_SYNC must STILL push immediately even with identical digest!
+    simDom.window.dispatchEvent(new simDom.window.MessageEvent('message', {
+      data: { type: 'RE_SIM_REQUEST_SYNC', protocolVersion: 2 }
+    }));
+    expect(posted.filter((m) => m.type === 'RE_SIM_EXTENSION_SYNC').length).toBe(countBeforeFocus + 1);
+
+    // RE_SIM_CLEAR_EXTENSION_BATCH removes yad2_item:* and yad2_page:* and updates bridge status
+    simDom.window.dispatchEvent(new simDom.window.MessageEvent('message', {
+      data: { type: 'RE_SIM_CLEAR_EXTENSION_BATCH', protocolVersion: 2, requestId: 'clr_99' }
+    }));
+    expect(storeData['yad2_item:abc1']).toBeUndefined();
+    expect(storeData['yad2_page:k1#p1']).toBeUndefined();
+    expect(storeData.re_sim_bridge_status_v1.totalStored).toBe(0);
+    const clearAck = posted.find((m) => m.type === 'RE_SIM_CLEAR_ACK');
+    expect(clearAck?.requestId).toBe('clr_99');
+    void msgListeners;
+    void origAdd;
   });
 
   it('All chrome-extension/*.js files parse cleanly with new Function, contain zero ES import/export, and zero emojis', () => {

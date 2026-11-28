@@ -142,6 +142,32 @@ export function evaluateCredibility(listing) {
   return { status: 'unverified', warning: null };
 }
 
+export function buildSingleAdPrompt(listing) {
+  const l = listing || {};
+  const compact = {
+    canonicalId: l.canonicalId || l.sourceId || '',
+    address: l.displayAddress || l.address || '',
+    price: l.price || 0,
+    sqm: l.sqm || 0,
+    rooms: l.rooms || 0,
+    description: trimStr(l.description).slice(0, 1800)
+  };
+  return [
+    'You are an objective Israeli real-estate underwriting analyst.',
+    'Do NOT call any tools or read any files. Respond directly with JSON matching the schema only.',
+    'Extract ONLY facts explicitly stated in this listing Hebrew `description`. Do NOT guess or invent.',
+    'Rules:',
+    '1. Map `pb_stage_claimed` strictly to: "none", "early_talk", "signatures", "developer_selected", "deposited", "approved", "permit_soon". If no Pinui-Binui / TAMA renewal is mentioned, set "none".',
+    '2. Extract `claimed_extra_sqm` ONLY if an explicit interior addition in sqm is stated (number 1..80), else null.',
+    '3. Extract `claimed_developer` ONLY if a developer company name is explicitly written, else null.',
+    '4. Map `condition` strictly to: "renovated", "livable", "needs_renovation", "unknown".',
+    '5. Keep `red_flags` concise in Hebrew. ALWAYS explicitly check for & flag special occupancy/ownership risks: "דייר מוגן", "זכות מגורים ללא שכירות", "דמי מפתח", "בעלות חלקית", "חלק מדירה", "שותפות במושע", "כונס נכסים", "מושכרת לטווח ארוך", "חריגת בנייה", "קומת קרקע", "ללא מעלית". Do NOT flag negated phrases like "ללא דייר מוגן" or "ללא דמי מפתח".',
+    '6. Return a single JSON object matching the schema with the exact `canonicalId` and one concise Hebrew sentence in `summary_he`.',
+    'Listing:',
+    JSON.stringify(compact, null, 2)
+  ].join('\n');
+}
+
 export function buildExtractionPrompt(listings, options = {}) {
   const compact = (Array.isArray(listings) ? listings : []).map((l) => ({
     canonicalId: l.canonicalId || l.sourceId || '',
@@ -207,15 +233,32 @@ export function extractResultsFromCliOutput(stdoutText) {
     const envelopeKeys = ['structured_output', 'output', 'result', 'response', 'text', 'content'];
     for (let i = 0; i < envelopeKeys.length; i++) {
       const val = parsed[envelopeKeys[i]];
-      if (val && typeof val === 'object' && Array.isArray(val.results)) return val.results;
+      if (val && typeof val === 'object') {
+        if (Array.isArray(val.results)) return val.results;
+        if (val.canonicalId || val.pb_stage_claimed) return [val];
+      }
       if (typeof val === 'string') {
         const inner = parseJsonResponseText(val);
         if (inner && Array.isArray(inner.results)) return inner.results;
+        if (inner && typeof inner === 'object' && (inner.canonicalId || inner.pb_stage_claimed)) return [inner];
       }
     }
     if (parsed.canonicalId || parsed.pb_stage_claimed) return [parsed];
   }
   return [];
+}
+
+export function extractSingleResultFromCliOutput(stdoutText, fallbackCanonicalId = '') {
+  const rows = extractResultsFromCliOutput(stdoutText);
+  if (rows.length === 0) return null;
+  const match = fallbackCanonicalId
+    ? (rows.find((r) => r && r.canonicalId === fallbackCanonicalId) || rows[0])
+    : rows[0];
+  if (!match || typeof match !== 'object') return null;
+  return {
+    canonicalId: trimStr(match.canonicalId) || trimStr(fallbackCanonicalId),
+    ...normalizeLlmResult(match)
+  };
 }
 
 export function dryRunExtract(listings) {
@@ -376,9 +419,11 @@ const LlmAdParser = {
   computeDescriptionHash,
   normalizeLlmResult,
   evaluateCredibility,
+  buildSingleAdPrompt,
   buildExtractionPrompt,
   parseJsonResponseText,
   extractResultsFromCliOutput,
+  extractSingleResultFromCliOutput,
   dryRunExtract,
   analyzeListingsWithGeminiApi,
   getSessionApiKey,

@@ -72,6 +72,15 @@ export function createApiClient(options = {}) {
       const es = new ES(`${baseUrl}${streamUrl}`);
       let settled = false;
 
+      es.addEventListener('item', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onItem?.(payload);
+        } catch (err) {
+          logger?.warn('api-client', 'sse_item_parse_error', { error: err?.message || String(err) });
+        }
+      });
+
       es.addEventListener('progress', (ev) => {
         try {
           const payload = JSON.parse(ev.data);
@@ -87,6 +96,19 @@ export function createApiClient(options = {}) {
         es.close();
         try {
           resolve(JSON.parse(ev.data));
+        } catch (err) {
+          reject(err);
+        }
+      });
+
+      es.addEventListener('cancelled', (ev) => {
+        if (settled) return;
+        settled = true;
+        es.close();
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onCancelled?.(payload);
+          resolve({ ok: false, cancelled: true, ...payload });
         } catch (err) {
           reject(err);
         }
@@ -124,6 +146,85 @@ export function createApiClient(options = {}) {
     };
   }
 
+  function getAgyStatus() {
+    return requestJson('GET', '/api/agy/status');
+  }
+
+  function startAgyAnalysis(agyOpts = {}) {
+    return requestJson('POST', '/api/analyze-agy', agyOpts);
+  }
+
+  function getAgyJob(jobId) {
+    return requestJson('GET', `/api/agy/jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  function cancelAgyJob(jobId) {
+    return requestJson('POST', `/api/agy/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+  }
+
+  async function runAgyAnalysis(agyOpts = {}) {
+    const started = await startAgyAnalysis({
+      canonicalIds: agyOpts.canonicalIds,
+      limit: agyOpts.limit,
+      model: agyOpts.model,
+      force: Boolean(agyOpts.force),
+      dryRun: Boolean(agyOpts.dryRun)
+    });
+    agyOpts.onStarted?.(started);
+
+    if (started.totalQueued === 0 || started.status === 'completed') {
+      const boot = await bootstrap().catch(() => null);
+      return {
+        ok: true,
+        jobId: started.jobId,
+        status: started.status,
+        totalQueued: 0,
+        cachedSkipped: started.cachedSkipped || 0,
+        listings: boot?.listings || null
+      };
+    }
+
+    const ES = opts.EventSourceImpl || win?.EventSource;
+    if (typeof ES === 'function' && started.streamUrl) {
+      const streamRes = await subscribeJobStream(started.streamUrl, {
+        onItem: agyOpts.onItem,
+        onProgress: agyOpts.onProgress,
+        onCancelled: agyOpts.onCancelled
+      });
+      return {
+        ok: !streamRes?.cancelled,
+        cancelled: Boolean(streamRes?.cancelled),
+        jobId: started.jobId,
+        totalQueued: started.totalQueued,
+        cachedSkipped: started.cachedSkipped || 0,
+        scorecard: streamRes?.scorecard || null,
+        listings: streamRes?.listings || null
+      };
+    }
+
+    // Fallback polling when EventSource is unavailable
+    let snapshot = await getAgyJob(started.jobId);
+    while (snapshot?.job?.status === 'running') {
+      await new Promise((r) => setTimeout(r, 250));
+      snapshot = await getAgyJob(started.jobId);
+      agyOpts.onProgress?.({
+        jobId: started.jobId,
+        completed: snapshot?.job?.completed || 0,
+        total: snapshot?.job?.totalQueued || started.totalQueued
+      });
+    }
+    const boot = await bootstrap().catch(() => null);
+    return {
+      ok: snapshot?.job?.status !== 'cancelled' && snapshot?.job?.status !== 'error',
+      cancelled: snapshot?.job?.status === 'cancelled',
+      jobId: started.jobId,
+      totalQueued: started.totalQueued,
+      cachedSkipped: started.cachedSkipped || 0,
+      scorecard: snapshot?.job?.scorecard || null,
+      listings: boot?.listings || null
+    };
+  }
+
   function sendLogs(entries) {
     return requestJson('POST', '/api/logs', { entries }, { keepalive: true });
   }
@@ -144,6 +245,11 @@ export function createApiClient(options = {}) {
     clearListings,
     clearCaches,
     verifyListings,
+    getAgyStatus,
+    startAgyAnalysis,
+    getAgyJob,
+    cancelAgyJob,
+    runAgyAnalysis,
     subscribeJobStream,
     sendLogs,
     createServerOverApi

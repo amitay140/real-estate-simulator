@@ -230,11 +230,23 @@ export function bootstrapClientApp(options = {}) {
         }
       : undefined,
     onVerifyRequested: apiClient
-      ? async ({ retryFailed, canonicalIds, onProgress }) => {
+      ? async ({ retryFailed, forceAll, canonicalIds, onProgress }) => {
           listingsMutationSeq++;
           const fallbackCity = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
-          return apiClient.verifyListings({ retryFailed, canonicalIds, city: fallbackCity, onProgress });
+          return apiClient.verifyListings({ retryFailed, forceAll, canonicalIds, city: fallbackCity, onProgress });
         }
+      : undefined,
+    onAgyStatus: apiClient
+      ? () => apiClient.getAgyStatus()
+      : undefined,
+    onRunAgy: apiClient
+      ? (agyOpts) => {
+          listingsMutationSeq++;
+          return apiClient.runAgyAnalysis(agyOpts);
+        }
+      : undefined,
+    onCancelAgy: apiClient
+      ? (jobId) => apiClient.cancelAgyJob(jobId)
       : undefined
   });
 
@@ -381,6 +393,12 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-run-gemini':
           void dealRankerUI.runBrowserGeminiAnalysis();
+          break;
+        case 'ranker-run-agy':
+          void dealRankerUI.runAgyAnalysis();
+          break;
+        case 'ranker-cancel-agy':
+          void dealRankerUI.cancelAgyAnalysis();
           break;
         case 'ranker-enrich-all':
           void dealRankerUI.enrichAndRankAll();
@@ -533,6 +551,7 @@ export function bootstrapClientApp(options = {}) {
     destroy: () => {
       unsubStateSave();
       if (stateSaveTimer) clearTimeout(stateSaveTimer);
+      dealRankerUI.destroy?.();
       stopForwarding();
     }
   };

@@ -57,9 +57,15 @@
       border: 1px solid rgba(16, 185, 129, 0.35);
       font-size: 11px;
       color: #a7f3d0;
-      margin-bottom: 10px;
+      margin-bottom: 9px;
+    }
+    .sync-pill.idle {
+      background: rgba(245, 158, 11, 0.10);
+      border-color: rgba(245, 158, 11, 0.35);
+      color: #fde68a;
     }
     .dot { width: 7px; height: 7px; border-radius: 50%; background: #34d399; flex-shrink: 0; }
+    .dot.idle { background: #fbbf24; }
     .btn-stack { display: flex; flex-direction: column; gap: 7px; margin-bottom: 10px; }
     button {
       width: 100%;
@@ -74,6 +80,13 @@
       transition: background 0.15s ease, border-color 0.15s ease;
     }
     button:hover { background: #202433; border-color: #3b4257; }
+    button.primary {
+      background: rgba(99, 102, 241, 0.18);
+      border-color: rgba(99, 102, 241, 0.5);
+      color: #c7d2fe;
+      margin-bottom: 9px;
+    }
+    button.primary:hover { background: rgba(99, 102, 241, 0.28); }
     button.record-off {
       background: rgba(16, 185, 129, 0.16);
       border-color: rgba(16, 185, 129, 0.48);
@@ -134,12 +147,13 @@
     </div>
   </div>
 
-  <div id="ext-sync-pill" class="sync-pill">
-    <span id="ext-sync-dot" class="dot"></span>
-    <span id="ext-sync-text">בודק הרשאת סנכרון אוטומטי לסימולטור...</span>
+  <div id="ext-sync-pill" class="sync-pill idle">
+    <span id="ext-sync-dot" class="dot idle"></span>
+    <span id="ext-sync-text">בודק חיבור חי לסימולטור המקומי...</span>
   </div>
-  <button id="btn-fix-file-perm" type="button" style="display:none;margin-bottom:9px;background:rgba(245,158,11,0.16);border-color:rgba(245,158,11,0.5);color:#fde68a;">
-    פתח הגדרות תוסף והפעל Allow access to file URLs ↗
+
+  <button id="btn-open-simulator" class="primary" type="button">
+    פתח סימולטור (127.0.0.1:8787) ↗
   </button>
 
   <div id="ext-status" class="status">לחץ Play ועבור בין העמודים ביד2. הנתונים יזרמו אוטומטית לסימולטור.</div>
@@ -154,7 +168,7 @@
   </div>
 
   <div class="footer">
-    פסיבי לחלוטין: מקליט רק עמודים שאתה פותח בעצמך. ודא ש-Allow access to file URLs מופעל פעם אחת ב-chrome://extensions.
+    פסיבי לחלוטין: מקליט רק עמודים שאתה פותח בעצמך ומסנכרן לשרת המקומי (127.0.0.1:8787).
   </div>
 
   <script src="parser.js"></script>

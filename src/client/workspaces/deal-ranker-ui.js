@@ -74,9 +74,44 @@ export function createDealRankerUI(deps = {}) {
     extConnectedAt: null,
     lastSyncPayloadMeta: null,
     isEnriching: false,
+    pendingAutoVerify: false,
+    isAgyRunning: false,
+    activeAgyJobId: null,
+    agyAvailable: null,
+    pendingImportPromise: null,
+    clearSeq: 0,
     pendingExtensionQueue: [],
     hydrated: Boolean(deps.startHydrated !== false)
   };
+
+  let autoVerifyTimer = null;
+  let autoLlmTimer = null;
+  const autoVerifyDebounceMs = Math.max(0, Number(deps.autoVerifyDebounceMs ?? 2000));
+  const autoLlmDebounceMs = Math.max(0, Number(deps.autoLlmDebounceMs ?? 4000));
+
+  function needsDeltaVerify(l) {
+    return Boolean(l && (!l.gov || (l.gov.status === 'unverified_address' && Boolean(l.hasExactAddress))));
+  }
+
+  function isAutoVerifyEnabled() {
+    const chk = getEl('dr-auto-verify');
+    return chk ? Boolean(chk.checked) : true;
+  }
+
+  function isAutoLlmEnabled() {
+    return Boolean(getEl('dr-auto-llm')?.checked);
+  }
+
+  function clearAutoTimers() {
+    if (autoVerifyTimer) {
+      clearTimeout(autoVerifyTimer);
+      autoVerifyTimer = null;
+    }
+    if (autoLlmTimer) {
+      clearTimeout(autoLlmTimer);
+      autoLlmTimer = null;
+    }
+  }
 
   /**
    * @param {string} id
@@ -458,12 +493,25 @@ export function createDealRankerUI(deps = {}) {
     renderSearchProgress();
 
     if (typeof deps.onListingsImported === 'function') {
-      deps.onListingsImported({
+      const p = Promise.resolve(deps.onListingsImported({
         listings: rankerState.listings,
         searchMeta: rankerState.searchMeta,
         source: sourceLabel,
         mergeRes
+      })).catch((err) => {
+        log('warn', 'on_listings_imported_failed', { source: sourceLabel, error: err?.message || String(err) });
+      }).finally(() => {
+        if (rankerState.pendingImportPromise === p) {
+          rankerState.pendingImportPromise = null;
+        }
       });
+      rankerState.pendingImportPromise = p;
+    }
+
+    const isImportSource = sourceLabel === 'extension' || String(sourceLabel).startsWith('json:');
+    if (isImportSource && incoming.length > 0) {
+      scheduleAutoVerify();
+      scheduleAutoLlm();
     }
 
     log('info', 'listings_imported', {
@@ -504,9 +552,14 @@ export function createDealRankerUI(deps = {}) {
   }
 
   function clearAllListings() {
+    clearAutoTimers();
+    rankerState.pendingAutoVerify = false;
+    rankerState.clearSeq++;
     rankerState.listings = [];
     rankerState.scored = [];
     rankerState.searchMeta = {};
+    rankerState.lastCapturedSearchUrl = '';
+    rankerState.lastSearchKey = '';
     if (typeof deps.onClearListings === 'function') {
       deps.onClearListings();
     }
@@ -578,7 +631,18 @@ export function createDealRankerUI(deps = {}) {
         const match = enrichedMap[item.canonicalId];
         if (!match) return item;
         updated++;
-        return { ...item, llm: match };
+        const descHash = llmAdParser.computeDescriptionHash
+          ? llmAdParser.computeDescriptionHash(item.description)
+          : '';
+        return {
+          ...item,
+          llm: {
+            ...match,
+            ...(descHash ? { descriptionHash: descHash } : {}),
+            model,
+            analyzedAt: new Date().toISOString()
+          }
+        };
       });
       if (typeof deps.onListingsImported === 'function') {
         deps.onListingsImported({ listings: rankerState.listings, source: 'gemini-browser' });
@@ -616,14 +680,223 @@ export function createDealRankerUI(deps = {}) {
     });
   }
 
+  function scheduleAutoVerify() {
+    if (!rankerState.hydrated || !isAutoVerifyEnabled()) return;
+    if (!deps.onVerifyRequested && (!overApi || !dealRanker || !marketEngine)) return;
+    if (!rankerState.listings.some(needsDeltaVerify)) return;
+    if (rankerState.isEnriching) {
+      rankerState.pendingAutoVerify = true;
+      return;
+    }
+    if (autoVerifyTimer) clearTimeout(autoVerifyTimer);
+    autoVerifyTimer = setTimeout(() => {
+      autoVerifyTimer = null;
+      if (!rankerState.hydrated || !isAutoVerifyEnabled()) return;
+      if (!rankerState.listings.some(needsDeltaVerify)) return;
+      void runEnrichment({ retryFailed: false, forceAll: false, isAuto: true });
+    }, autoVerifyDebounceMs);
+  }
+
+  function getTopLlmCandidates(limit = 10) {
+    const pool = rankerState.scored.length > 0 ? rankerState.scored : rankerState.listings;
+    return pool
+      .filter((l) => l && !l.disqualified && String(l.description || '').trim().length >= 5)
+      .slice(0, limit);
+  }
+
+  function scheduleAutoLlm() {
+    if (!rankerState.hydrated || !isAutoLlmEnabled() || rankerState.agyAvailable === false) return;
+    if (!deps.onRunAgy) return;
+    if (rankerState.isAgyRunning) return;
+    const candidates = getTopLlmCandidates(10);
+    const needsLlm = candidates.some((item) => {
+      const h = llmAdParser?.computeDescriptionHash ? llmAdParser.computeDescriptionHash(item.description) : '';
+      return !item.llm || (h && item.llm.descriptionHash !== h);
+    });
+    if (!needsLlm) return;
+
+    if (autoLlmTimer) clearTimeout(autoLlmTimer);
+    autoLlmTimer = setTimeout(() => {
+      autoLlmTimer = null;
+      if (!rankerState.hydrated || !isAutoLlmEnabled() || rankerState.isAgyRunning) return;
+      void runAgyAnalysis({ auto: true });
+    }, autoLlmDebounceMs);
+  }
+
+  async function refreshAgyStatus() {
+    const pill = getEl('dr-agy-status-pill');
+    if (typeof deps.onAgyStatus !== 'function') {
+      if (pill) {
+        pill.textContent = 'agy: זמין בשרת מקומי';
+      }
+      return null;
+    }
+    try {
+      const st = await deps.onAgyStatus();
+      rankerState.agyAvailable = Boolean(st?.available);
+      if (pill) {
+        if (st?.available) {
+          pill.className = 'px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] text-emerald-300 tnum';
+          pill.textContent = `agy זמין · ${st.defaultConcurrency || 4} workers`;
+        } else {
+          pill.className = 'px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] text-amber-200 tnum';
+          pill.textContent = 'agy לא מותקן';
+        }
+      }
+      return st;
+    } catch (err) {
+      log('warn', 'agy_status_check_failed', { error: err?.message || String(err) });
+      if (pill) pill.textContent = 'agy: לא זמין';
+      return null;
+    }
+  }
+
+  async function runAgyAnalysis(options = {}) {
+    if (rankerState.isAgyRunning) return null;
+    if (rankerState.pendingImportPromise) {
+      try {
+        await rankerState.pendingImportPromise;
+      } catch (err) {
+        log('warn', 'agy_wait_import_failed', { error: err?.message || String(err) });
+      }
+    }
+
+    const candidates = getTopLlmCandidates(10);
+    if (candidates.length === 0) {
+      if (!options.auto) {
+        setStatus('warn', 'אין מודעות מובילות עם תיאור מלא (Pass 2) לניתוח עם agy.');
+      }
+      return null;
+    }
+    if (typeof deps.onRunAgy !== 'function') {
+      if (!options.auto) {
+        setStatus('warn', 'ניתוח agy אוטומטי זמין רק כשהאפליקציה רצה דרך השרת המקומי (npm start).');
+      }
+      return null;
+    }
+
+    const model = getEl('dr-agy-model')?.value || 'gemini-3.8-flash-low';
+    const runBtn = getEl('dr-btn-run-agy');
+    const cancelBtn = getEl('dr-btn-cancel-agy');
+    const startClearSeq = rankerState.clearSeq;
+
+    rankerState.isAgyRunning = true;
+    rankerState.activeAgyJobId = null;
+    if (runBtn) {
+      runBtn.disabled = true;
+      runBtn.textContent = 'מנתח עם agy...';
+    }
+    if (cancelBtn) cancelBtn.classList.remove('hidden');
+
+    setStatus('loading', `מפעיל agy (${escHtml(model)}) על ${candidates.length} מודעות מובילות...`);
+
+    try {
+      const res = await deps.onRunAgy({
+        canonicalIds: candidates.map((c) => c.canonicalId),
+        model,
+        force: Boolean(options.force),
+        onStarted: (started) => {
+          rankerState.activeAgyJobId = started?.jobId || null;
+          if (started?.totalQueued === 0) {
+            setStatus('info', `כל ${started.cachedSkipped || 0} המודעות המובילות כבר מנותחות (descriptionHash תואם).`);
+          } else {
+            setStatus('loading', `agy מנתח ${started?.totalQueued || candidates.length} מודעות (דולגו ${started?.cachedSkipped || 0} שמורות)...`);
+          }
+        },
+        onItem: (ev) => {
+          if (rankerState.clearSeq !== startClearSeq) return;
+          if (ev?.canonicalId && ev?.llm) {
+            rankerState.listings = rankerState.listings.map((item) => (
+              item.canonicalId === ev.canonicalId ? { ...item, llm: ev.llm } : item
+            ));
+            rescoreAndRender();
+          }
+          setStatus('loading', `agy מנתח תיאורים (${ev?.completed || 0}/${ev?.totalQueued || candidates.length})...`);
+        },
+        onProgress: (p) => {
+          if (rankerState.clearSeq !== startClearSeq) return;
+          setStatus('loading', `agy מנתח תיאורים (${p?.completed || 0}/${p?.totalQueued || p?.total || candidates.length})...`);
+        },
+        onCancelled: () => {
+          setStatus('warn', 'ניתוח agy הופסק לבקשתך (תוצאות חלקיות נשמרו).');
+        }
+      });
+
+      if (rankerState.clearSeq !== startClearSeq) return res;
+      if (res && Array.isArray(res.listings)) {
+        const serverById = new Map(res.listings.map((item) => [item.canonicalId, item]));
+        const merged = res.listings.slice();
+        for (let i = 0; i < rankerState.listings.length; i++) {
+          const localItem = rankerState.listings[i];
+          if (localItem && !serverById.has(localItem.canonicalId)) {
+            merged.push(localItem);
+          }
+        }
+        rankerState.listings = merged;
+        rescoreAndRender();
+      }
+      if (res?.scorecard) {
+        recordScorecardInLogger(res.scorecard);
+      }
+      if (res?.cancelled) {
+        setStatus('warn', 'ניתוח agy הופסק לבקשתך.');
+      } else if (res?.totalQueued === 0) {
+        setStatus('info', `כל ${res.cachedSkipped || candidates.length} המודעות המובילות כבר מנותחות (ללא שימוש במכסה).`);
+      } else {
+        const sc = res?.scorecard || {};
+        setStatus('info', `ניתוח agy הושלם: ${sc.verified ?? candidates.length} נותחו · ${sc.cachedSkipped ?? res?.cachedSkipped ?? 0} דולגו מהמטמון.`);
+      }
+      return res;
+    } catch (err) {
+      setStatus('error', `שגיאה בניתוח agy: ${escHtml(err?.message || String(err))}`);
+      return null;
+    } finally {
+      rankerState.isAgyRunning = false;
+      rankerState.activeAgyJobId = null;
+      if (runBtn) {
+        runBtn.disabled = false;
+        runBtn.textContent = 'נתח Top 10 עם agy';
+      }
+      if (cancelBtn) cancelBtn.classList.add('hidden');
+    }
+  }
+
+  async function cancelAgyAnalysis() {
+    if (!rankerState.activeAgyJobId || typeof deps.onCancelAgy !== 'function') return null;
+    try {
+      const res = await deps.onCancelAgy(rankerState.activeAgyJobId);
+      setStatus('warn', 'שולח בקשת עצירה ל-agy...');
+      return res;
+    } catch (err) {
+      log('warn', 'cancel_agy_failed', { jobId: rankerState.activeAgyJobId, error: err?.message || String(err) });
+      return null;
+    }
+  }
+
   async function runEnrichment(options = {}) {
-    if (rankerState.isEnriching) return;
+    if (rankerState.isEnriching) {
+      if (options.isAuto) rankerState.pendingAutoVerify = true;
+      return;
+    }
+    if (rankerState.pendingImportPromise) {
+      try {
+        await rankerState.pendingImportPromise;
+      } catch (err) {
+        log('warn', 'enrich_wait_import_failed', { error: err?.message || String(err) });
+      }
+    }
     if (rankerState.listings.length === 0) {
-      setStatus('warn', 'אין מודעות לאימות. סנכרן מודעות מיד2 או טען JSON.');
+      if (!options.isAuto) {
+        setStatus('warn', 'אין מודעות לאימות. סנכרן מודעות מיד2 או טען JSON.');
+      }
+      return;
+    }
+    if (options.isAuto && !rankerState.listings.some(needsDeltaVerify)) {
       return;
     }
 
     rankerState.isEnriching = true;
+    const startClearSeq = rankerState.clearSeq;
     const btn = getEl('dr-btn-enrich');
     if (btn) btn.disabled = true;
 
@@ -632,13 +905,23 @@ export function createDealRankerUI(deps = {}) {
         const res = await deps.onVerifyRequested({
           listings: rankerState.listings,
           retryFailed: Boolean(options.retryFailed),
+          forceAll: Boolean(options.forceAll),
           config: getUnderwritingConfig(),
           onProgress: (p) => {
             setStatus('loading', `מאמת כתובות ו-GIS (${p.completed}/${p.total})...`);
           }
         });
+        if (rankerState.clearSeq !== startClearSeq) return;
         if (res && Array.isArray(res.listings)) {
-          rankerState.listings = res.listings;
+          const serverById = new Map(res.listings.map((item) => [item.canonicalId, item]));
+          const merged = res.listings.slice();
+          for (let i = 0; i < rankerState.listings.length; i++) {
+            const localItem = rankerState.listings[i];
+            if (localItem && !serverById.has(localItem.canonicalId)) {
+              merged.push(localItem);
+            }
+          }
+          rankerState.listings = merged;
         }
         rescoreAndRender();
         const sc = res?.scorecard;
@@ -660,7 +943,14 @@ export function createDealRankerUI(deps = {}) {
       const cityBbox = dealRanker.getCanonicalCityBbox ? dealRanker.getCanonicalCityBbox(city) : null;
       const toProcess = options.retryFailed
         ? rankerState.listings.filter((l) => !l.gov || l.gov.status === 'api_error' || l.gov.status === 'address_not_found' || l.gov.status === 'error' || l.gov.gisStatus === 'gis_error' || (l.gov.status === 'unverified_address' && l.hasExactAddress))
-        : rankerState.listings;
+        : (options.forceAll ? rankerState.listings : rankerState.listings.filter(needsDeltaVerify));
+
+      if (toProcess.length === 0) {
+        if (!options.isAuto) {
+          setStatus('info', 'כל המודעות כבר מאומתות.');
+        }
+        return;
+      }
 
       setStatus('loading', `מאמת ${toProcess.length} מודעות מול רשות המסים ו-GIS...`);
       const enrichedSubset = await dealRanker.enrichListingsWithGovData(toProcess, {
@@ -688,11 +978,20 @@ export function createDealRankerUI(deps = {}) {
     } finally {
       rankerState.isEnriching = false;
       if (btn) btn.disabled = false;
+      if (rankerState.pendingAutoVerify) {
+        rankerState.pendingAutoVerify = false;
+        if (isAutoVerifyEnabled() && rankerState.listings.some(needsDeltaVerify)) {
+          void runEnrichment({ retryFailed: false, forceAll: false, isAuto: true });
+        }
+      } else if (isAutoLlmEnabled()) {
+        scheduleAutoLlm();
+      }
     }
   }
 
   function enrichAndRankAll() {
-    return runEnrichment({ retryFailed: false });
+    const hasDelta = rankerState.listings.some(needsDeltaVerify);
+    return runEnrichment({ retryFailed: false, forceAll: !hasDelta });
   }
 
   function retryFailedEnrichment() {
@@ -1170,6 +1469,15 @@ export function createDealRankerUI(deps = {}) {
       if (typeof rm.neighbourhood === 'string' && getEl('dr-neighbourhood')) {
         getEl('dr-neighbourhood').value = rm.neighbourhood;
       }
+      if (typeof rm.autoVerify === 'boolean' && getEl('dr-auto-verify')) {
+        getEl('dr-auto-verify').checked = rm.autoVerify;
+      }
+      if (typeof rm.autoLlm === 'boolean' && getEl('dr-auto-llm')) {
+        getEl('dr-auto-llm').checked = rm.autoLlm;
+      }
+      if (typeof rm.agyModel === 'string' && rm.agyModel && getEl('dr-agy-model')) {
+        getEl('dr-agy-model').value = rm.agyModel;
+      }
     }
     rankerState.hydrated = true;
 
@@ -1180,6 +1488,8 @@ export function createDealRankerUI(deps = {}) {
     if (rankerState.pendingExtensionQueue.length > 0) {
       const queued = rankerState.pendingExtensionQueue.splice(0);
       queued.forEach((evt) => handleExtensionSyncMessage(evt));
+    } else if (isAutoVerifyEnabled() && rankerState.listings.some(needsDeltaVerify)) {
+      scheduleAutoVerify();
     }
   }
 
@@ -1199,13 +1509,17 @@ export function createDealRankerUI(deps = {}) {
       neighborhoodNewPpsqm: Number(getEl('dr-new-ppsqm')?.value) || 42000,
       lastCapturedSearchUrl: rankerState.lastCapturedSearchUrl || '',
       city: getEl('dr-city')?.value?.trim() || 'רמת גן',
-      neighbourhood: getEl('dr-neighbourhood')?.value?.trim() || ''
+      neighbourhood: getEl('dr-neighbourhood')?.value?.trim() || '',
+      autoVerify: isAutoVerifyEnabled(),
+      autoLlm: isAutoLlmEnabled(),
+      agyModel: getEl('dr-agy-model')?.value || 'gemini-3.8-flash-low'
     });
   }
 
   function init() {
     updateYad2SearchHref();
     renderTable();
+    void refreshAgyStatus();
 
     const keyInp = getEl('dr-gemini-key');
     if (keyInp && llmAdParser?.getSessionApiKey) {
@@ -1234,6 +1548,37 @@ export function createDealRankerUI(deps = {}) {
         }
       });
     });
+
+    const autoVerifyChk = getEl('dr-auto-verify');
+    if (autoVerifyChk) {
+      autoVerifyChk.addEventListener('change', () => {
+        emitMetaChanged();
+        if (autoVerifyChk.checked) {
+          scheduleAutoVerify();
+        } else if (autoVerifyTimer) {
+          clearTimeout(autoVerifyTimer);
+          autoVerifyTimer = null;
+        }
+      });
+    }
+
+    const autoLlmChk = getEl('dr-auto-llm');
+    if (autoLlmChk) {
+      autoLlmChk.addEventListener('change', () => {
+        emitMetaChanged();
+        if (autoLlmChk.checked) {
+          scheduleAutoLlm();
+        } else if (autoLlmTimer) {
+          clearTimeout(autoLlmTimer);
+          autoLlmTimer = null;
+        }
+      });
+    }
+
+    const agyModelSel = getEl('dr-agy-model');
+    if (agyModelSel) {
+      agyModelSel.addEventListener('change', () => emitMetaChanged());
+    }
 
     const fileInp = getEl('dr-file-input');
     if (fileInp) {
@@ -1267,6 +1612,9 @@ export function createDealRankerUI(deps = {}) {
     clearAllListings,
     copyAgyCliCommand,
     runBrowserGeminiAnalysis,
+    refreshAgyStatus,
+    runAgyAnalysis,
+    cancelAgyAnalysis,
     enrichAndRankAll,
     retryFailedEnrichment,
     openTopAdsForPass2,
@@ -1276,6 +1624,7 @@ export function createDealRankerUI(deps = {}) {
     renderTable,
     handleExtensionSyncMessage,
     requestExtensionSync,
+    destroy: clearAutoTimers,
     getState: () => rankerState
   };
 }

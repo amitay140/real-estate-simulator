@@ -1,0 +1,420 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createAppDb } from '../src/server/db.js';
+import { createAppServer } from '../src/server/index.js';
+import { createAgyPool, DEFAULT_AGY_MODEL, resolveAgyBinary } from '../src/server/agy-pool.js';
+import { createServerLogger } from '../src/server/logger.js';
+import { computeDescriptionHash } from '../src/core/llm-ad-parser.js';
+import { runAnalyzeAdsCli } from '../scripts/analyze-ads-cli.js';
+
+const tempDirs = [];
+
+function makeTempDir(prefix = 're-sim-n3-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function createMockSpawn({ delayMs = 20, handler = null } = {}) {
+  let pidCounter = 50000;
+  let activeCount = 0;
+  let maxConcurrent = 0;
+  const calls = [];
+
+  const spawnImpl = (bin, args, opts) => {
+    /** @type {any} */
+    const child = new EventEmitter();
+    child.pid = ++pidCounter;
+    child.stdout = new EventEmitter();
+    child.stderr = new EventEmitter();
+    child.killedWith = null;
+    child.kill = (sig) => {
+      child.killedWith = sig;
+      activeCount = Math.max(0, activeCount - 1);
+      child.emit('close', null);
+    };
+
+    activeCount++;
+    if (activeCount > maxConcurrent) maxConcurrent = activeCount;
+
+    const modelIdx = args.indexOf('--model');
+    const promptIdx = args.indexOf('--print');
+    const logIdx = args.indexOf('--log-file');
+    const schemaIdx = args.indexOf('--json-schema');
+    const promptStr = promptIdx >= 0 ? args[promptIdx + 1] : '';
+    const cidMatch = promptStr.match(/"canonicalId"\s*:\s*"([^"]+)"/);
+    const canonicalId = cidMatch ? cidMatch[1] : '';
+
+    calls.push({
+      bin,
+      args,
+      opts,
+      canonicalId,
+      model: modelIdx >= 0 ? args[modelIdx + 1] : null,
+      logFile: logIdx >= 0 ? args[logIdx + 1] : null,
+      schemaPath: schemaIdx >= 0 ? args[schemaIdx + 1] : null
+    });
+
+    const timer = setTimeout(() => {
+      if (child.killedWith) return;
+      activeCount = Math.max(0, activeCount - 1);
+      const outcome = handler
+        ? handler({ canonicalId, callIndex: calls.length, args, opts })
+        : {
+            code: 0,
+            stdout: JSON.stringify({
+              structured_output: {
+                canonicalId,
+                pb_stage_claimed: 'signatures',
+                claimed_extra_sqm: 14,
+                claimed_developer: 'אזורים',
+                condition: 'livable',
+                red_flags: ['ללא מעלית'],
+                summary_he: 'תוצאה מ-agy mock.'
+              }
+            })
+          };
+      if (outcome.holdOpen) return;
+      if (outcome.stderr) child.stderr.emit('data', outcome.stderr);
+      if (outcome.stdout) child.stdout.emit('data', outcome.stdout);
+      child.emit('close', outcome.code ?? 0);
+    }, delayMs);
+    child._timer = timer;
+
+    return child;
+  };
+
+  return {
+    spawnImpl,
+    getCalls: () => calls,
+    getMaxConcurrent: () => maxConcurrent
+  };
+}
+
+describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI', () => {
+  it('resolveAgyBinary & getStatus expose default gemini-3.8-flash-low and cap concurrency', () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    expect(resolveAgyBinary({ agyBin: fakeBin })).toBe(fakeBin);
+    expect(resolveAgyBinary({ agyBin: path.join(dir, 'missing-agy') })).toBeNull();
+
+    const pool = createAgyPool({ agyBin: fakeBin, cpuCount: 8, rootDir: dir });
+    const status = pool.getStatus();
+    expect(status.ok).toBe(true);
+    expect(status.available).toBe(true);
+    expect(status.binPath).toBe(fakeBin);
+    expect(status.defaultModel).toBe(DEFAULT_AGY_MODEL);
+    expect(status.defaultModel).toBe('gemini-3.8-flash-low');
+    expect(status.defaultConcurrency).toBe(4);
+    expect(status.models).toContain('gemini-3.8-flash-low');
+    pool.close();
+  });
+
+  it('Executes up to 4 concurrent workers with isolated sandbox cwd, per-slot logs, and deduplicates by descriptionHash', async () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const db = createAppDb({ dbPath: path.join(dir, 'pool.db') });
+
+    const listings = [];
+    for (let i = 1; i <= 6; i++) {
+      listings.push({
+        sourceId: `p${i}`,
+        street: 'ביאליק',
+        houseNumber: String(i),
+        city: 'רמת גן',
+        price: 2000000 + i * 50000,
+        rooms: 3,
+        sqm: 68,
+        description: `דירה ${i} עם 85% חתימות לפינוי בינוי ותוספת 14 מ"ר`
+      });
+    }
+    db.upsertListings(listings);
+
+    const mockSpawn = createMockSpawn({ delayMs: 40 });
+    const pool = createAgyPool({
+      db,
+      rootDir: dir,
+      agyBin: fakeBin,
+      cpuCount: 8,
+      staggerMs: 2,
+      spawnImpl: mockSpawn.spawnImpl
+    });
+
+    try {
+      const started = pool.startJob({ limit: 10 });
+      expect(started.totalQueued).toBe(6);
+      expect(started.cachedSkipped).toBe(0);
+
+      let snap = pool.getJob(started.jobId);
+      while (snap && snap.status === 'running') {
+        await new Promise((r) => setTimeout(r, 20));
+        snap = pool.getJob(started.jobId);
+      }
+
+      expect(snap?.status).toBe('completed');
+      expect(snap?.succeeded).toBe(6);
+      expect(mockSpawn.getMaxConcurrent()).toBe(4);
+
+      const calls = mockSpawn.getCalls();
+      expect(calls).toHaveLength(6);
+      for (const c of calls) {
+        expect(c.model).toBe('gemini-3.8-flash-low');
+        expect(c.opts.cwd).toBe(path.join(dir, 'data/agy-sandbox'));
+        expect(fs.existsSync(c.opts.cwd)).toBe(true);
+        expect(c.opts.detached).toBe(true);
+        expect(c.opts.env.LANG).toBe('en_US.UTF-8');
+        expect(c.logFile).toMatch(/agy-worker-[1-4]\.log$/);
+      }
+
+      const stored = db.getListings();
+      expect(stored.every((l) => l.llm && l.llm.descriptionHash === computeDescriptionHash(l.description))).toBe(true);
+
+      // Second run with identical descriptions skips all 6 via descriptionHash cache!
+      const second = pool.startJob({ limit: 10 });
+      expect(second.totalQueued).toBe(0);
+      expect(second.cachedSkipped).toBe(6);
+      expect(second.status).toBe('completed');
+      expect(mockSpawn.getCalls()).toHaveLength(6);
+    } finally {
+      pool.close();
+      db.close();
+    }
+  });
+
+  it('Throttles under macOS VM pressure and steps down 4 -> 2 -> 1 with backoff + 1 retry on 429', async () => {
+    const dir = makeTempDir();
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const db = createAppDb({ dbPath: path.join(dir, 'throttle.db') });
+
+    db.upsertListings([1, 2, 3, 4].map((i) => ({
+      sourceId: `t${i}`,
+      street: 'הרואה',
+      houseNumber: String(i),
+      city: 'רמת גן',
+      price: 2100000,
+      rooms: 3,
+      sqm: 66,
+      description: `תיאור בדיקה ${i} למודעה ישנה`
+    })));
+
+    // 1. VM pressure >= 2 clamps cap down to 2
+    const mockPressureSpawn = createMockSpawn({ delayMs: 30 });
+    const pressurePool = createAgyPool({
+      db,
+      rootDir: dir,
+      agyBin: fakeBin,
+      cpuCount: 8,
+      staggerMs: 0,
+      spawnImpl: mockPressureSpawn.spawnImpl,
+      getSystemPressureImpl: async () => ({ vmPressure: 2, load1: 1.0 })
+    });
+    const j1 = pressurePool.startJob({ limit: 4 });
+    while (pressurePool.getJob(j1.jobId)?.status === 'running') {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    expect(mockPressureSpawn.getMaxConcurrent()).toBeLessThanOrEqual(2);
+    pressurePool.close();
+
+    // 2. 429 / RESOURCE_EXHAUSTED steps down and retries once
+    let firstAttemptHit429 = false;
+    const mock429Spawn = createMockSpawn({
+      delayMs: 10,
+      handler: ({ canonicalId }) => {
+        if (canonicalId === 'yad2:t1' && !firstAttemptHit429) {
+          firstAttemptHit429 = true;
+          return { code: 1, stderr: 'HTTP 429 RESOURCE_EXHAUSTED: slow down' };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            canonicalId,
+            pb_stage_claimed: 'early_talk',
+            claimed_extra_sqm: null,
+            claimed_developer: null,
+            condition: 'unknown',
+            red_flags: [],
+            summary_he: 'הצליח בניסיון חוזר.'
+          })
+        };
+      }
+    });
+
+    const retryPool = createAgyPool({
+      db,
+      rootDir: dir,
+      agyBin: fakeBin,
+      cpuCount: 8,
+      staggerMs: 0,
+      rateLimitBackoffMs: 15,
+      spawnImpl: mock429Spawn.spawnImpl,
+      getSystemPressureImpl: async () => ({ vmPressure: 1, load1: 0.5 })
+    });
+    const j2 = retryPool.startJob({ limit: 4, force: true });
+    while (retryPool.getJob(j2.jobId)?.status === 'running') {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const snap2 = retryPool.getJob(j2.jobId);
+    expect(snap2?.status).toBe('completed');
+    expect(snap2?.succeeded).toBe(4);
+    expect(snap2?.rateLimitRetries).toBe(1);
+    retryPool.close();
+    db.close();
+  });
+
+  it('HTTP endpoints (/api/agy/status, POST /api/analyze-agy, SSE stream, cancel) work end-to-end with dryRun and cancellation', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const db = createAppDb({ dbPath: path.join(dir, 'http.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'app.jsonl') });
+
+    db.upsertListings([
+      {
+        sourceId: 's1',
+        street: 'ביאליק',
+        houseNumber: '10',
+        city: 'רמת גן',
+        price: 2150000,
+        rooms: 3,
+        sqm: 68,
+        description: 'בניין עם 80% חתימות ותוספת +15 מ"ר.'
+      },
+      {
+        sourceId: 's2',
+        street: 'הרצל',
+        houseNumber: '20',
+        city: 'רמת גן',
+        price: 2250000,
+        rooms: 3,
+        sqm: 70,
+        description: 'דירה משופצת בהיתר בנייה.'
+      }
+    ]);
+
+    const holdMock = createMockSpawn({
+      delayMs: 5,
+      handler: () => ({ holdOpen: true })
+    });
+
+    const agyPool = createAgyPool({
+      db,
+      logger,
+      rootDir: dir,
+      agyBin: fakeBin,
+      staggerMs: 0,
+      spawnImpl: holdMock.spawnImpl
+    });
+
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logger,
+      agyPool,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      const stRes = await fetch(`${base}/api/agy/status`);
+      expect(stRes.status).toBe(200);
+      const stBody = await stRes.json();
+      expect(stBody.available).toBe(true);
+      expect(stBody.defaultModel).toBe('gemini-3.8-flash-low');
+
+      // 1. Dry-run SSE streaming
+      const dryRes = await fetch(`${base}/api/analyze-agy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dryRun: true })
+      });
+      expect(dryRes.status).toBe(202);
+      const dryBody = await dryRes.json();
+      expect(dryBody.totalQueued).toBe(2);
+      expect(dryBody.streamUrl).toContain('/api/agy/jobs/');
+
+      const sseRes = await fetch(`${base}${dryBody.streamUrl}`);
+      expect(sseRes.status).toBe(200);
+      const sseText = await sseRes.text();
+      expect(sseText).toContain('event: item');
+      expect(sseText).toContain('event: progress');
+      expect(sseText).toContain('event: completed');
+
+      const stored = db.getListings();
+      expect(stored.find((l) => l.sourceId === 's1')?.llm?.pb_stage_claimed).toBe('signatures');
+      expect(stored.find((l) => l.sourceId === 's2')?.llm?.pb_stage_claimed).toBe('permit_soon');
+      expect(db.getPipelineRuns(5).some((r) => r.type === 'agy-llm')).toBe(true);
+
+      // 2. Cancel running non-dryRun job via POST /api/agy/jobs/:id/cancel
+      const runRes = await fetch(`${base}/api/analyze-agy`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ force: true, dryRun: false })
+      });
+      expect(runRes.status).toBe(202);
+      const runBody = await runRes.json();
+      await new Promise((r) => setTimeout(r, 40));
+
+      const cancelRes = await fetch(`${base}/api/agy/jobs/${encodeURIComponent(runBody.jobId)}/cancel`, {
+        method: 'POST'
+      });
+      expect(cancelRes.status).toBe(200);
+      const cancelJson = await cancelRes.json();
+      expect(cancelJson.status).toBe('cancelled');
+
+      const jobCheck = await fetch(`${base}/api/agy/jobs/${encodeURIComponent(runBody.jobId)}`);
+      expect((await jobCheck.json()).job.status).toBe('cancelled');
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('scripts/analyze-ads-cli.js --dry-run enriches shortlist JSON and skips cached descriptions', async () => {
+    const dir = makeTempDir();
+    const inputPath = path.join(dir, 'shortlist-for-llm.json');
+    const outPath = path.join(dir, 'shortlist-for-llm-enriched.json');
+    fs.writeFileSync(inputPath, JSON.stringify({
+      listings: [
+        {
+          canonicalId: 'yad2:cli1',
+          address: 'החשמונאים 10, רמת גן',
+          price: 2150000,
+          sqm: 70,
+          rooms: 3,
+          description: 'דירה לשיפוץ עם תב"ע מאושרת ותוספת 12 מ"ר.'
+        }
+      ]
+    }), 'utf8');
+
+    const exitCode = await runAnalyzeAdsCli([inputPath, '--dry-run'], { rootDir: dir, staggerMs: 0 });
+    expect(exitCode).toBe(0);
+    expect(fs.existsSync(outPath)).toBe(true);
+    const enriched = JSON.parse(fs.readFileSync(outPath, 'utf8'));
+    expect(enriched.listings[0].llm.pb_stage_claimed).toBe('approved');
+    expect(enriched.listings[0].llm.condition).toBe('needs_renovation');
+  });
+});

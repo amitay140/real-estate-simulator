@@ -518,4 +518,146 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     app.destroy();
   });
+
+  it('Workspace 3 Phase N3: 2s Auto-Verify (ON default), follow-up pendingAutoVerify, forceAll manual button, clearAllListings & agy UI controls', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { window } = dom;
+    const { document } = window;
+    const postedMsgs = [];
+    const winMock = {
+      addEventListener: () => {},
+      postMessage: (m) => postedMsgs.push(m)
+    };
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+
+    const verifyCalls = [];
+    let releaseFirstVerify = () => {};
+    let firstVerifyBlocked = true;
+    let clearedServer = 0;
+
+    const agyRuns = [];
+    const agyCancels = [];
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      appStore: store,
+      appLogger: logger,
+      document,
+      window: winMock,
+      autoVerifyDebounceMs: 35,
+      autoLlmDebounceMs: 35,
+      onVerifyRequested: async (opts) => {
+        verifyCalls.push({ retryFailed: opts.retryFailed, forceAll: opts.forceAll });
+        const snapshotIds = new Set((opts.listings || []).map((l) => l.canonicalId));
+        if (firstVerifyBlocked) {
+          firstVerifyBlocked = false;
+          await new Promise((resolve) => {
+            releaseFirstVerify = () => resolve(undefined);
+          });
+        }
+        return {
+          ok: true,
+          listings: drUi.getState().listings
+            .filter((l) => snapshotIds.has(l.canonicalId))
+            .map((l) => ({
+              ...l,
+              gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'outside', buildingYearMin: 1968 }
+            })),
+          scorecard: { runId: 'v_1', total: snapshotIds.size, verified: snapshotIds.size, gisInside: 0, cacheHitRate: 0 }
+        };
+      },
+      onClearListings: async () => { clearedServer++; },
+      onAgyStatus: async () => ({
+        ok: true,
+        available: true,
+        defaultModel: 'gemini-3.8-flash-low',
+        models: ['gemini-3.8-flash-low', 'gemini-3.8-flash-medium'],
+        defaultConcurrency: 4
+      }),
+      onRunAgy: async (opts) => {
+        agyRuns.push(opts);
+        opts.onStarted?.({ jobId: 'agy_job_1', totalQueued: 1, cachedSkipped: 0 });
+        opts.onItem?.({
+          jobId: 'agy_job_1',
+          canonicalId: opts.canonicalIds[0],
+          completed: 1,
+          totalQueued: 1,
+          llm: {
+            pb_stage_claimed: 'signatures',
+            claimed_extra_sqm: 15,
+            claimed_developer: null,
+            condition: 'livable',
+            red_flags: [],
+            summary_he: 'בניין עם חתימות.'
+          }
+        });
+        return { ok: true, jobId: 'agy_job_1', totalQueued: 1, cachedSkipped: 0 };
+      },
+      onCancelAgy: async (jobId) => {
+        agyCancels.push(jobId);
+        return { ok: true, jobId, status: 'cancelled' };
+      }
+    });
+
+    drUi.init();
+    await new Promise((r) => setTimeout(r, 15));
+    expect(document.getElementById('dr-auto-verify').checked).toBe(true);
+    expect(document.getElementById('dr-auto-llm').checked).toBe(false);
+    expect(document.getElementById('dr-agy-model').value).toBe('gemini-3.8-flash-low');
+    expect(document.getElementById('dr-agy-status-pill').textContent).toContain('agy זמין');
+    expect(document.getElementById('dr-agy-cmd').textContent).toContain('npm run analyze-ads --');
+
+    // 1. Extension sync triggers debounced Auto-Verify
+    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
+      data: {
+        type: 'RE_SIM_EXTENSION_SYNC',
+        protocolVersion: 2,
+        msgId: 'auto_1',
+        listings: [{ sourceId: 'a1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2100000, rooms: 3, sqm: 68, description: 'דירה עם חתימות לפינוי בינוי.' }]
+      }
+    }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(verifyCalls).toHaveLength(1);
+    expect(verifyCalls[0].forceAll).toBe(false);
+
+    // 2. While first verify is running, another sync arrives -> sets pendingAutoVerify and executes follow-up in finally!
+    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
+      data: {
+        type: 'RE_SIM_EXTENSION_SYNC',
+        protocolVersion: 2,
+        msgId: 'auto_2',
+        listings: [{ sourceId: 'a2', street: 'הרואה', houseNumber: '12', city: 'רמת גן', price: 2200000, rooms: 3, sqm: 70 }]
+      }
+    }));
+    await new Promise((r) => setTimeout(r, 60));
+    expect(drUi.getState().pendingAutoVerify).toBe(true);
+    releaseFirstVerify();
+    await new Promise((r) => setTimeout(r, 40));
+    expect(verifyCalls).toHaveLength(2);
+    expect(verifyCalls[1].forceAll).toBe(false);
+
+    // 3. Manual enrich when 0 delta listings remain passes forceAll: true
+    await drUi.enrichAndRankAll();
+    expect(verifyCalls).toHaveLength(3);
+    expect(verifyCalls[2].forceAll).toBe(true);
+
+    // 4. agy Top 10 run streams item into listings
+    await drUi.runAgyAnalysis();
+    expect(agyRuns).toHaveLength(1);
+    expect(agyRuns[0].model).toBe('gemini-3.8-flash-low');
+    expect(drUi.getState().listings.find((l) => l.sourceId === 'a1')?.llm?.pb_stage_claimed).toBe('signatures');
+
+    // 5. clearAllListings coordinates server delete + RE_SIM_CLEAR_EXTENSION_BATCH
+    drUi.clearAllListings();
+    expect(clearedServer).toBe(1);
+    expect(drUi.getState().listings).toHaveLength(0);
+    expect(postedMsgs.some((m) => m.type === 'RE_SIM_CLEAR_EXTENSION_BATCH')).toBe(true);
+
+    drUi.destroy();
+  });
 });
