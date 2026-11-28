@@ -65,7 +65,18 @@ export function createEnrichService(deps) {
 
   /** @type {Map<string, any>} */
   const jobs = new Map();
+  /** @type {Set<import('node:http').ServerResponse>} */
+  const activeStreams = new Set();
+  /** @type {Set<ReturnType<typeof setTimeout>>} */
+  const pendingTimers = new Set();
+  let closed = false;
   let jobSeq = 0;
+
+  function canWriteDb() {
+    if (closed || !db) return false;
+    if (db.db && db.db.isOpen === false) return false;
+    return true;
+  }
 
   function emitJobEvent(job, eventName, payload) {
     const msg = `event: ${eventName}\ndata: ${JSON.stringify(payload)}\n\n`;
@@ -92,7 +103,8 @@ export function createEnrichService(deps) {
     const runId = opts.runId || ('verify_' + Date.now().toString(36) + '_' + (++jobSeq));
     const startedAt = new Date().toISOString();
     const t0 = Date.now();
-    const bypassParcelCache = Boolean(opts.bypassParcelCache !== undefined ? opts.bypassParcelCache : opts.retryFailed);
+    const bypassParcelCache = Boolean(opts.bypassParcelCache != null ? opts.bypassParcelCache : opts.retryFailed);
+    const bypassHttpCache = Boolean(opts.bypassHttpCache != null ? opts.bypassHttpCache : opts.retryFailed);
 
     if (targetList.length === 0) {
       const emptyScorecard = {
@@ -112,10 +124,12 @@ export function createEnrichService(deps) {
         gisInside: 0,
         elapsedMs: 0
       };
-      db.savePipelineRun(emptyScorecard);
+      if (canWriteDb()) {
+        db.savePipelineRun(emptyScorecard);
+      }
       return {
         ok: true,
-        listings: db.getListings(),
+        listings: canWriteDb() ? db.getListings() : allListings,
         processedCount: 0,
         scorecard: emptyScorecard
       };
@@ -127,7 +141,8 @@ export function createEnrichService(deps) {
       totalStored: allListings.length,
       retryFailed: Boolean(opts.retryFailed),
       forceAll: Boolean(opts.forceAll),
-      bypassParcelCache
+      bypassParcelCache,
+      bypassHttpCache
     });
 
     const byCity = new Map();
@@ -165,6 +180,7 @@ export function createEnrichService(deps) {
         parcelCacheAdapter: db.parcelCacheAdapter,
         gisCacheAdapter: db.gisCacheAdapter,
         bypassParcelCache,
+        bypassHttpCache,
         bypassGisCache: Boolean(opts.bypassGisCache),
         concurrency: opts.concurrency || 3,
         neighborhoodOldMedianPpsqm: opts.neighborhoodOldMedianPpsqm,
@@ -183,7 +199,7 @@ export function createEnrichService(deps) {
       for (let j = 0; j < groupEntries.length; j++) {
         const resItem = groupEnriched[j];
         enriched[groupEntries[j].idx] = resItem;
-        if (resItem && resItem.canonicalId && resItem.gov) {
+        if (resItem && resItem.canonicalId && resItem.gov && canWriteDb()) {
           db.mergeListingGov(resItem.canonicalId, resItem.gov);
         }
       }
@@ -214,7 +230,9 @@ export function createEnrichService(deps) {
       finishedAt: new Date().toISOString(),
       elapsedMs: Date.now() - t0
     };
-    db.savePipelineRun(scorecard);
+    if (canWriteDb()) {
+      db.savePipelineRun(scorecard);
+    }
 
     logger?.info('enrich-service', 'verify_completed', {
       runId,
@@ -228,7 +246,7 @@ export function createEnrichService(deps) {
 
     return {
       ok: true,
-      listings: db.getListings(),
+      listings: canWriteDb() ? db.getListings() : enriched,
       processedCount: enriched.length,
       scorecard
     };
@@ -258,7 +276,9 @@ export function createEnrichService(deps) {
       }
     }
 
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer);
+      if (closed) return;
       void verifyListings({
         ...(options || {}),
         runId: id,
@@ -285,6 +305,7 @@ export function createEnrichService(deps) {
         emitJobEvent(job, 'error', { jobId: id, error: job.error });
       });
     }, 10);
+    pendingTimers.add(timer);
 
     return { jobId: id, status: 'running' };
   }
@@ -300,7 +321,7 @@ export function createEnrichService(deps) {
    */
   function subscribeJobStream(jobId, res) {
     const job = jobs.get(jobId);
-    if (!job) return false;
+    if (!job || closed) return false;
 
     res.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -315,25 +336,48 @@ export function createEnrichService(deps) {
     }
 
     for (const h of job.history) {
+      if (res.writableEnded) break;
       res.write(`event: ${h.eventName}\ndata: ${JSON.stringify(h.payload)}\n\n`);
     }
     if (job.status === 'completed' || job.status === 'error') {
-      res.end();
+      if (!res.writableEnded) res.end();
       return true;
     }
 
+    activeStreams.add(res);
     const writeChunk = (chunk) => {
       if (!res.writableEnded) res.write(chunk);
       if (job.status === 'completed' || job.status === 'error') {
         job.listeners.delete(writeChunk);
+        activeStreams.delete(res);
         if (!res.writableEnded) res.end();
       }
     };
     job.listeners.add(writeChunk);
     res.on('close', () => {
       job.listeners.delete(writeChunk);
+      activeStreams.delete(res);
     });
     return true;
+  }
+
+  function close() {
+    closed = true;
+    for (const timer of pendingTimers) {
+      clearTimeout(timer);
+    }
+    pendingTimers.clear();
+    for (const res of activeStreams) {
+      try {
+        if (!res.writableEnded) res.end();
+      } catch (err) {
+        logger?.debug('enrich-service', 'sse_close_error', { error: err?.message || String(err) });
+      }
+    }
+    activeStreams.clear();
+    for (const job of jobs.values()) {
+      job.listeners.clear();
+    }
   }
 
   return {
@@ -341,7 +385,8 @@ export function createEnrichService(deps) {
     verifyListings,
     startVerifyJob,
     getJob,
-    subscribeJobStream
+    subscribeJobStream,
+    close
   };
 }
 

@@ -713,11 +713,13 @@ async function enrichSingleListing(listing, deps) {
     addrRes = await addrCache.get(addrKey);
   } else {
     if (deps._stats) deps._stats.cacheMisses++;
+    const addrReqOpts = { runId: deps.runId || null };
+    if (deps.bypassHttpCache) addrReqOpts.bypassCache = true;
     const p = overApi.lookupAddress({
       city: listing.city,
       street: listing.street,
       number: listing.houseNumber
-    }, { runId: deps.runId || null });
+    }, addrReqOpts);
     if (addrCache) addrCache.set(addrKey, p);
     addrRes = await p;
     if (addrRes && addrRes.retries && deps._stats) deps._stats.retries += addrRes.retries;
@@ -751,7 +753,9 @@ async function enrichSingleListing(listing, deps) {
     if (parcelDealsCache && parcelDealsCache.has(parcelKey)) {
       dealsRes = await parcelDealsCache.get(parcelKey);
     } else {
-      const dp = overApi.getParcelDeals(gush, helka, { limit: 150, runId: deps.runId || null });
+      const dealsReqOpts = { limit: 150, runId: deps.runId || null };
+      if (deps.bypassHttpCache) dealsReqOpts.bypassCache = true;
+      const dp = overApi.getParcelDeals(gush, helka, dealsReqOpts);
       if (parcelDealsCache) parcelDealsCache.set(parcelKey, dp);
       dealsRes = await dp;
       if (dealsRes && dealsRes.retries && deps._stats) deps._stats.retries += dealsRes.retries;
@@ -899,12 +903,16 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
       if (!servedFromGisAdapter) {
         try {
           if (typeof overApi.getUrbanRenewalPolygonsInBbox === 'function') {
-            gisRes = await overApi.getUrbanRenewalPolygonsInBbox(minLon - pad, minLat - pad, maxLon + pad, maxLat + pad, { runId });
+            const gisReqOpts = { runId };
+            if (d.bypassHttpCache) gisReqOpts.bypassCache = true;
+            gisRes = await overApi.getUrbanRenewalPolygonsInBbox(minLon - pad, minLat - pad, maxLon + pad, maxLat + pad, gisReqOpts);
           } else if (typeof overApi.getUrbanRenewalPolygons === 'function') {
             const centerLon = (minLon + maxLon) / 2;
             const centerLat = (minLat + maxLat) / 2;
             const delta = Math.max(0.008, (maxLon - minLon) / 2 + pad, (maxLat - minLat) / 2 + pad);
-            gisRes = await overApi.getUrbanRenewalPolygons(centerLon, centerLat, { delta, runId });
+            const gisReqOpts = { delta, runId };
+            if (d.bypassHttpCache) gisReqOpts.bypassCache = true;
+            gisRes = await overApi.getUrbanRenewalPolygons(centerLon, centerLat, gisReqOpts);
           }
         } catch (gisErr) {
           emitLog(d, 'error', 'gis_prefetch_exception', { error: gisErr && gisErr.message ? gisErr.message : String(gisErr) }, { runId });

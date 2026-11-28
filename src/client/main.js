@@ -231,6 +231,7 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onVerifyRequested: apiClient
       ? async ({ retryFailed, canonicalIds, onProgress }) => {
+          listingsMutationSeq++;
           const fallbackCity = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
           return apiClient.verifyListings({ retryFailed, canonicalIds, city: fallbackCity, onProgress });
         }

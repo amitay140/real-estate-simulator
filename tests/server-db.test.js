@@ -12,6 +12,7 @@ import { createApiClient } from '../src/client/api-client.js';
 import { bootstrapClientApp } from '../src/client/main.js';
 import { createLogger } from '../src/core/app-logger.js';
 import { createStore } from '../src/core/app-store.js';
+import { createClient as createOverClient } from '../src/core/over-api.js';
 import * as SimEngine from '../src/core/sim-engine.js';
 
 const tempDirs = [];
@@ -39,12 +40,15 @@ function makeMockOverApi() {
           identity: {
             gush: '6204',
             helka: '410',
-            point: { lon: 34.815, lat: 32.075 }
+            point: { lon: 34.815, lat: 32.075 },
+            addresses: [`${street} ${number}`]
           },
-          streets: [street],
-          addresses: [`${street} ${number}`],
-          gazetteer: { building_year_min: 1968, building_year_max: 1968, dwellings: 12, floors_max: 3 },
-          socioEconomic: { eshkol: 7 }
+          sources: {
+            gazetteer: {
+              fields: { building_year_min: 1968, building_year_max: 1968, n_dwellings: 12, floors_max: 3 }
+            }
+          },
+          stat_area: { socio: { eshkol: 7 } }
         }
       };
     },
@@ -815,6 +819,183 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       expect(fullStreamText).toContain('sse_slow_1');
     } finally {
       releaseLookup?.();
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('retryFailed: true bypasses over_http_cache & memCache for address_not_found, and POST /api/caches/clear clears enrichService memCache', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    const db = createAppDb({ dbPath: path.join(dir, 'http-cache-retry.db') });
+    let addrFetchCalls = 0;
+    const cachedOverApi = createOverClient({
+      cacheAdapter: {
+        get: (key) => db.getOverHttpCache(key)?.data ?? null,
+        set: (key, value, ttlMs) => db.setOverHttpCache(key, value, ttlMs),
+        clear: () => db.clearCaches()
+      },
+      fetchImpl: async (url) => {
+        const u = String(url);
+        if (u.includes('/nadlan/address')) {
+          addrFetchCalls++;
+          if (addrFetchCalls === 1 || addrFetchCalls === 3) {
+            return new Response(JSON.stringify({ data: [] }), {
+              status: 200,
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          return new Response(JSON.stringify({
+            data: [{
+              identity: { gush: '6204', helka: '410', point: { lon: 34.815, lat: 32.075 } },
+              sources: { gazetteer: { fields: { building_year_min: 1968, n_dwellings: 12, floors_max: 3 } } },
+              stat_area: { socio: { eshkol: 7 } }
+            }]
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        if (u.includes('/deals')) {
+          return new Response(JSON.stringify({ data: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        }
+        return new Response(JSON.stringify({ type: 'FeatureCollection', features: [] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+    });
+
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logFile: path.join(dir, 'app.jsonl'),
+      overApi: cachedOverApi,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      db.upsertListings([
+        { sourceId: 'nf_1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 }
+      ]);
+
+      // 1. Initial verify caches 200 OK { data: [] } in both memCache & over_http_cache -> address_not_found
+      const res1 = await (await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      })).json();
+      expect(res1.listings[0].gov.status).toBe('address_not_found');
+      expect(addrFetchCalls).toBe(1);
+
+      // 2. Retry Failed bypasses memCache & over_http_cache and upgrades to verified
+      const res2 = await (await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryFailed: true })
+      })).json();
+      expect(addrFetchCalls).toBe(2);
+      expect(res2.listings[0].gov.status).toBe('verified');
+      expect(res2.listings[0].gov.buildingYearMin).toBe(1968);
+      expect(res2.listings[0].gov.eshkol).toBe(7);
+
+      // 3. Re-seed address_not_found via forceAll, then POST /api/caches/clear must wipe memCache + SQLite
+      const res3 = await (await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceAll: true, bypassParcelCache: true, bypassHttpCache: true })
+      })).json();
+      expect(addrFetchCalls).toBe(3);
+      expect(res3.listings[0].gov.status).toBe('address_not_found');
+
+      const clr = await fetch(`${base}/api/caches/clear`, { method: 'POST' });
+      expect(clr.status).toBe(200);
+
+      // Even with bypassHttpCache: false and bypassParcelCache: false, cleared memCache forces upstream fetch #4
+      const res4 = await (await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ retryFailed: true, bypassParcelCache: false, bypassHttpCache: false })
+      })).json();
+      expect(addrFetchCalls).toBe(4);
+      expect(res4.listings[0].gov.status).toBe('verified');
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('srv.close() resolves promptly with an active open SSE stream and malformed jobId returns 400', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    let releaseLookup = () => {};
+    const lookupGate = new Promise((resolve) => {
+      releaseLookup = () => resolve(undefined);
+    });
+    let lookupStartedResolve = () => {};
+    const lookupStarted = new Promise((resolve) => {
+      lookupStartedResolve = () => resolve(undefined);
+    });
+
+    const slowOverApi = {
+      ...makeMockOverApi(),
+      async lookupAddress(args) {
+        lookupStartedResolve();
+        await lookupGate;
+        return makeMockOverApi().lookupAddress(args);
+      }
+    };
+
+    const db = createAppDb({ dbPath: path.join(dir, 'sse-close.db') });
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logFile: path.join(dir, 'app.jsonl'),
+      overApi: slowOverApi,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+
+      const badJobRes = await fetch(`${base}/api/jobs/%E0%A4%A/stream`);
+      expect(badJobRes.status).toBe(400);
+
+      db.upsertListings([
+        { sourceId: 'close_sse_1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2400000, rooms: 3, sqm: 70 }
+      ]);
+      const startRes = await fetch(`${base}/api/listings/verify`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ async: true })
+      });
+      const { streamUrl } = await startRes.json();
+      await lookupStarted;
+
+      const sseResp = await fetch(`${base}${streamUrl}`);
+      const reader = sseResp.body.getReader();
+      await reader.read();
+
+      const closeResult = await Promise.race([
+        srv.close().then(() => 'closed'),
+        new Promise((resolve) => setTimeout(() => resolve('timed_out'), 1000))
+      ]);
+      expect(closeResult).toBe('closed');
+      await reader.cancel().catch((err) => {
+        void err;
+      });
+    } finally {
+      releaseLookup();
       await srv.close();
       db.close();
     }

@@ -392,6 +392,9 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'POST' && pathname === '/api/caches/clear') {
+        if (enrichService?.overApi && typeof enrichService.overApi.clearCache === 'function') {
+          enrichService.overApi.clearCache();
+        }
         db.clearCaches();
         logger.info('server', 'sqlite_caches_cleared', {});
         sendJson(res, 200, { ok: true });
@@ -417,7 +420,16 @@ export function createAppServer(options = {}) {
 
       if (method === 'GET' && pathname.startsWith('/api/jobs/') && pathname.endsWith('/stream')) {
         const parts = pathname.split('/').filter(Boolean);
-        const jobId = parts[2] ? decodeURIComponent(parts[2]) : '';
+        let jobId = '';
+        if (parts.length === 4 && parts[2]) {
+          try {
+            jobId = decodeURIComponent(parts[2]);
+          } catch (err) {
+            logger.debug('server', 'invalid_job_id_encoding', { path: pathname, error: err?.message || String(err) });
+            sendJson(res, 400, { ok: false, error: 'Invalid job ID encoding' });
+            return;
+          }
+        }
         if (!jobId || !enrichService.subscribeJobStream(jobId, res)) {
           sendJson(res, 404, { ok: false, error: 'Unknown job ID' });
         }
@@ -600,12 +612,20 @@ export function createAppServer(options = {}) {
   }
 
   async function close() {
+    if (typeof enrichService?.close === 'function') {
+      enrichService.close();
+    }
     if (viteServer && typeof viteServer.close === 'function') {
       await viteServer.close();
       viteServer = null;
     }
     if (server.listening) {
-      await new Promise((resolve) => server.close(() => resolve()));
+      await new Promise((resolve) => {
+        server.close(() => resolve());
+        if (typeof server.closeAllConnections === 'function') {
+          server.closeAllConnections();
+        }
+      });
     }
     if (ownsDb && db && typeof db.close === 'function') {
       db.close();
