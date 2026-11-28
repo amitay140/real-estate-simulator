@@ -72,10 +72,12 @@
     return '';
   }
 
-  // --- Commercial / Sponsored / New-Project (Yad1) Ad Filter ---
-  const COMMERCIAL_KEY_RE = /^(?:projects|yad1|commercial|banners|sponsored|promoted|spotlight|leadForms|realEstateProjects|ads|platinumProjects|newProjects)$/i;
-  const COMMERCIAL_TYPE_RE = /project|yad1|commercial|banner|sponsor|lead|contractor|developer|spotlight/i;
-  const COMMERCIAL_TEXT_RE = /(?:החל\s*מ[\s\-–₪\d]|פרויקט\s*חדש|מבצע\s*קבלן|מימון\s*קבלן|הלוואת\s*קבלן|תנאי\s*מימון|פריסייל|pre[\s-]*sale|מכירה\s*מוקדמת|תוכן\s*שיווקי|מודעה\s*ממומנת|ממומן|השאירו\s*פרטים|חדש\s*מקבלן|אכלוס\s*צפוי|דירות\s*\d\s*[-–]\s*\d\s*חד)/i;
+  // --- Sponsored / Banner / New-Project (Yad1) Ad Filter ---
+  // NOTE: On Yad2, broker/agency resale listings use `adType: "commercial"` and live under
+  // `agency` / `commercial` / `platinum` buckets — NEVER block `commercial` blindly!
+  const COMMERCIAL_KEY_RE = /^(?:projects|yad1|banners|sponsored|leadForms|realEstateProjects|platinumProjects|newProjects)$/i;
+  const COMMERCIAL_TYPE_RE = /project|yad1|banner|sponsor|lead|contractor|developer/i;
+  const COMMERCIAL_TEXT_RE = /(?:החל\s*מ[\s\-–₪\d]|פרויקט\s*חדש|מבצע\s*קבלן|מימון\s*קבלן|הלוואת\s*קבלן|תנאי\s*מימון|פריסייל|pre[\s-]*sale|מכירה\s*מוקדמת|תוכן\s*שיווקי|מודעה\s*ממומנת|השאירו\s*פרטים|חדש\s*מקבלן|אכלוס\s*צפוי|דירות\s*\d\s*[-–]\s*\d\s*חד)/i;
   const ROOM_RANGE_RE = /\b\d(?:\.\d)?\s*[-–]\s*\d(?:\.\d)?\s*חד(?:רים|׳|')/;
 
   function isCommercialCardText(text) {
@@ -87,14 +89,14 @@
   function isCommercialUrl(href) {
     const u = trimStr(href);
     if (!u) return false;
-    if (/\/(?:project|projects|yad1|commercial|campaign|promo)\b/i.test(u)) return true;
+    if (/\/(?:project|projects|yad1|campaign|promo)\b/i.test(u)) return true;
     if (/^https?:\/\//i.test(u) && !/^https?:\/\/(?:www\.)?yad2\.co\.il\//i.test(u)) return true;
     return false;
   }
 
   function isCommercialNextItem(item) {
     if (!item || typeof item !== 'object') return true;
-    if (item.isProject || item.isYad1 || item.isCommercial || item.isSponsored || item.isPromoted || item.isBanner) return true;
+    if (item.isProject || item.isYad1 || item.isSponsored || item.isBanner) return true;
     if (item.projectName || item.projectId || item.contractorName || item.developerId) return true;
 
     const typeFields = [item.adType, item.type, item.feed_type, item.feedType, item.category, item.subCategory, item.sourceType];
@@ -387,9 +389,10 @@
     let skippedCommercialCount = 0;
     for (let i = 0; i < nodes.length; i++) {
       const el = nodes[i];
+      // Prefer organic /item/ link first so a broker/agency logo link earlier in the card never hijacks href
       const linkEl = el.tagName === 'A'
         ? el
-        : (typeof el.querySelector === 'function' ? el.querySelector('a[href*="/item/"], a[href]') : null);
+        : (typeof el.querySelector === 'function' ? (el.querySelector('a[href*="/item/"]') || el.querySelector('a[href]')) : null);
       const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
       const text = el.innerText || el.textContent || '';
 

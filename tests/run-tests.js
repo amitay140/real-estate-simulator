@@ -1351,6 +1351,7 @@
           private: [
             {
               token: 'real_old_1',
+              adType: 'private',
               price: 2050000,
               address: { city: { text: 'רמת גן' }, street: { text: 'החשמונאים' }, house: { number: 12, floor: 2 } },
               additionalDetails: { roomsCount: 3, squareMeter: 68, propertyCondition: { id: 3 } }
@@ -1371,6 +1372,16 @@
               additionalDetails: { roomsCount: 3, squareMeter: 78, propertyCondition: { id: 1 } }
             }
           ],
+          agency: [
+            {
+              token: 'real_broker_1',
+              adType: 'commercial',
+              isPromoted: true,
+              price: 2180000,
+              address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 20, floor: 3 } },
+              additionalDetails: { roomsCount: 3, squareMeter: 72, propertyCondition: { id: 3 } }
+            }
+          ],
           yad1: [
             { token: 'yad1_proj_99', price: 2300000, projectName: 'מגדלי רמת גן', additionalDetails: { roomsCount: 4, squareMeter: 95 } }
           ]
@@ -1381,8 +1392,9 @@
       getElementById: (id) => id === '__NEXT_DATA__' ? { textContent: JSON.stringify(mixedNext) } : null
     };
     const rNext = Yad2PassiveParser.extractSearchListingsFromDoc(mockNextDoc, 'https://www.yad2.co.il/realestate/forsale', '2026-11-27T12:00:00Z');
-    assert(rNext.ok && rNext.count === 1 && rNext.listings[0].sourceId === 'real_old_1', 'Kept only organic resale listing from __NEXT_DATA__');
-    assert(rNext.skippedCommercialCount === 2, 'Counted 2 skipped commercial/contractor items in feed');
+    assert(rNext.ok && rNext.count === 2, 'Kept both private AND broker (adType=commercial) resale listings, got ' + rNext.count);
+    assert(rNext.listings.some(l => l.sourceId === 'real_old_1') && rNext.listings.some(l => l.sourceId === 'real_broker_1'), 'Preserved real_old_1 and real_broker_1');
+    assert(rNext.skippedCommercialCount === 2, 'Counted 2 skipped sponsored/contractor items in feed');
 
     // DOM commercial/project ads test
     const mockDomDoc = {
@@ -1824,7 +1836,7 @@
 
     const bridgeSrc = loadTextFile('chrome-extension/simulator-bridge.js');
     const extManifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
-    assert(extManifest.version === '1.3.0', 'Extension manifest bumped to v1.3.0');
+    assert(extManifest.version === '1.3.1', 'Extension manifest bumped to v1.3.1');
     assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
   });
 

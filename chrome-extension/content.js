@@ -197,7 +197,11 @@
       }
 
       if (!res || !res.ok || !res.listings || res.listings.length === 0) {
-        appendExtLog('warn', 'search_page_empty', { page: getPageNumberLabel(curUrl), isSpaNavigated: isSpaNavigated });
+        appendExtLog('warn', 'search_page_empty', {
+          page: getPageNumberLabel(curUrl),
+          isSpaNavigated: isSpaNavigated,
+          skippedCommercial: res ? (res.skippedCommercialCount || 0) : 0
+        });
         updateHud('הקלטה פעילה · לא זוהו כרטיסי מודעות בעמוד זה', true);
         return;
       }
