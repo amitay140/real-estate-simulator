@@ -155,6 +155,9 @@
               if (logs[i] && typeof logs[i].seq === 'number' && logs[i].seq > seq) {
                 seq = logs[i].seq;
               }
+              if (logs[i] && logs[i].extId) {
+                ingestedExtIds.add(logs[i].extId);
+              }
             }
           }
         } catch (_e) {
@@ -221,6 +224,7 @@
           : (meta && typeof meta.durationMs === 'number' ? Math.round(meta.durationMs) : null),
         meta: meta !== undefined ? redactSecrets(meta) : null
       };
+      if (ex.extId) entry.extId = ex.extId;
 
       logs.push(entry);
       if (logs.length > maxEvents) {
@@ -399,7 +403,7 @@
           item.module || 'ext',
           item.event || 'ext_event',
           item.meta || null,
-          { ts: item.ts, durationMs: item.durationMs }
+          { ts: item.ts, durationMs: item.durationMs, extId: dedupKey }
         );
         added++;
       }

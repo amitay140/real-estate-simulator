@@ -1252,6 +1252,20 @@
     const rSpa = Yad2PassiveParser.extractSearchListingsFromDoc(spaPage2Doc, 'https://www.yad2.co.il/realestate/forsale?page=2', '2026-11-27T10:10:00Z');
     assert(rSpa.ok && rSpa.source === 'dom_spa' && rSpa.count === 2, 'Auto-detected stale __NEXT_DATA__ on SPA Page 2 and read live DOM');
     assert(rSpa.listings[0].sourceId === 'page2_a' && rSpa.listings[0].city === 'רמת גן' && rSpa.listings[0].neighbourhood === 'מרכז העיר א', 'Parsed Page 2 ID, city & neighbourhood from live DOM');
+
+    // Regression: 1 stray non-overlapping DOM card must NEVER override a valid SSR __NEXT_DATA__ feed!
+    const strayCardDoc = {
+      getElementById: (id) => id === '__NEXT_DATA__' ? { textContent: JSON.stringify(nextPayload) } : null,
+      querySelectorAll: (sel) => sel.includes('feed-item') ? [
+        {
+          tagName: 'DIV',
+          innerText: 'אלרואי 47\nדירה, תל יהודה, רמת גן\n3 חדרים • קומה 2 • 70 מ"ר\n2,100,000 ₪',
+          querySelector: () => ({ getAttribute: () => '/realestate/item/stray_sidebar_1' })
+        }
+      ] : []
+    };
+    const rStray = Yad2PassiveParser.extractSearchListingsFromDoc(strayCardDoc, 'https://www.yad2.co.il/realestate/forsale?page=1', '2026-11-28T12:00:00Z');
+    assert(rStray.ok && rStray.source === 'next_data' && rStray.count === 2, 'Single stray DOM card must not discard SSR __NEXT_DATA__ feed, got ' + rStray.source + ' count=' + rStray.count);
   });
 
   test('Yad2PassiveParser Pass 2 detail extraction merges cleanly into batch & DealRanker', () => {
@@ -1836,7 +1850,7 @@
 
     const bridgeSrc = loadTextFile('chrome-extension/simulator-bridge.js');
     const extManifest = JSON.parse(loadTextFile('chrome-extension/manifest.json'));
-    assert(extManifest.version === '1.3.1', 'Extension manifest bumped to v1.3.1');
+    assert(extManifest.version === '1.3.2', 'Extension manifest bumped to v1.3.2');
     assert(bridgeSrc.includes('RE_SIM_SYNC_ACK') && bridgeSrc.includes('RE_SIM_CLEAR_ACK') && bridgeSrc.includes('extLogs'), 'Bridge implements full PROTOCOL_V2');
   });
 

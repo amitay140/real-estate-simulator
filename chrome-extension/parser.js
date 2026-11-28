@@ -350,26 +350,71 @@
   function extractDomListings(doc, ts, origin) {
     if (!doc || typeof doc.querySelectorAll !== 'function') return { listings: [], skippedCommercialCount: 0 };
 
+    function extractFromNodes(nodesList) {
+      const out = [];
+      let skipped = 0;
+      for (let i = 0; i < nodesList.length; i++) {
+        const el = nodesList[i];
+        // Prefer /item/ link on self, descendant, OR ancestor before falling back to generic a[href]
+        let linkEl = null;
+        if (el.tagName === 'A' && typeof el.getAttribute === 'function' && /\/(?:item|realestate\/item)\//.test(el.getAttribute('href') || '')) {
+          linkEl = el;
+        }
+        if (!linkEl && typeof el.querySelector === 'function') {
+          linkEl = el.querySelector('a[href*="/item/"]');
+        }
+        if (!linkEl && typeof el.closest === 'function') {
+          linkEl = el.closest('a[href*="/item/"]');
+        }
+        if (!linkEl) {
+          linkEl = el.tagName === 'A'
+            ? el
+            : (typeof el.querySelector === 'function' ? el.querySelector('a[href]') : null);
+        }
+
+        const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
+        const text = el.innerText || el.textContent || '';
+
+        if (isCommercialDomNode(el, href, text)) {
+          skipped++;
+          continue;
+        }
+        // Organic Yad2 resale cards link to /item/ or /realestate/item/
+        if (href && !/\/(?:item|realestate\/item)\//.test(href)) {
+          skipped++;
+          continue;
+        }
+
+        const rec = parseCardTextFallback(text, href, ts, origin);
+        if (rec) out.push(rec);
+      }
+      return { listings: dedupeByKey(out), skippedCommercialCount: skipped };
+    }
+
     const selectors = [
       '[data-testid*="feed-item"]',
       '[data-nagish*="feed-item"]',
       '[class*="item-layout"]',
       '[class*="feed-item"]'
     ];
-    let nodes = [];
+    let best = { listings: [], skippedCommercialCount: 0 };
     for (let i = 0; i < selectors.length; i++) {
       const matched = doc.querySelectorAll(selectors[i]);
       if (matched && matched.length > 0) {
-        nodes = Array.from(matched);
-        break;
+        const res = extractFromNodes(Array.from(matched));
+        if (res.listings.length > best.listings.length || (best.listings.length === 0 && res.skippedCommercialCount > best.skippedCommercialCount)) {
+          best = res;
+        }
+        if (best.listings.length >= 3) break;
       }
     }
 
     // Fallback: locate all rendered /item/ anchors and walk up to their card container
-    if (nodes.length === 0) {
+    if (best.listings.length < 3) {
       const links = doc.querySelectorAll('a[href*="/item/"]');
       if (links && links.length > 0) {
         const seenCards = new Set();
+        const anchorNodes = [];
         Array.from(links).forEach(function (a) {
           let card = a;
           for (let step = 0; step < 4 && card && card.parentElement; step++) {
@@ -379,38 +424,17 @@
           }
           if (card && !seenCards.has(card)) {
             seenCards.add(card);
-            nodes.push(card);
+            anchorNodes.push(card);
           }
         });
+        const anchorRes = extractFromNodes(anchorNodes);
+        if (anchorRes.listings.length > best.listings.length) {
+          best = anchorRes;
+        }
       }
     }
 
-    const domListings = [];
-    let skippedCommercialCount = 0;
-    for (let i = 0; i < nodes.length; i++) {
-      const el = nodes[i];
-      // Prefer organic /item/ link first so a broker/agency logo link earlier in the card never hijacks href
-      const linkEl = el.tagName === 'A'
-        ? el
-        : (typeof el.querySelector === 'function' ? (el.querySelector('a[href*="/item/"]') || el.querySelector('a[href]')) : null);
-      const href = linkEl && typeof linkEl.getAttribute === 'function' ? (linkEl.getAttribute('href') || '') : '';
-      const text = el.innerText || el.textContent || '';
-
-      if (isCommercialDomNode(el, href, text)) {
-        skippedCommercialCount++;
-        continue;
-      }
-      // Organic Yad2 resale cards link to /item/ or /realestate/item/
-      if (href && !/\/(?:item|realestate\/item)\//.test(href)) {
-        skippedCommercialCount++;
-        continue;
-      }
-
-      const rec = parseCardTextFallback(text, href, ts, origin);
-      if (rec) domListings.push(rec);
-    }
-
-    return { listings: dedupeByKey(domListings), skippedCommercialCount };
+    return best;
   }
 
   // --- Pass 1: Extract all listings currently rendered on search page ---
@@ -441,9 +465,16 @@
       nextListings = dedupeByKey(filtered);
     }
 
-    // Detect stale __NEXT_DATA__ after client-side SPA pagination (e.g. clicking Page 2/3)
+    // Detect stale __NEXT_DATA__ ONLY after SPA nav (opts.preferDom) OR when DOM has a genuine
+    // multi-card feed (>= 2 cards and at least half as many as nextListings) with low ID overlap.
+    // Prevents a single stray/recommended DOM card from discarding a full SSR __NEXT_DATA__ feed!
     let nextDataIsStale = Boolean(opts.preferDom);
-    if (!nextDataIsStale && domIds.size > 0 && nextListings.length > 0) {
+    if (
+      !nextDataIsStale &&
+      domIds.size >= 2 &&
+      nextListings.length > 0 &&
+      domListings.length >= Math.min(3, nextListings.length)
+    ) {
       const nextIds = new Set(nextListings.map(l => l.sourceId).filter(Boolean));
       let overlap = 0;
       domIds.forEach(function (id) {
@@ -459,6 +490,8 @@
         ok: true,
         source: 'dom_spa',
         count: domListings.length,
+        nextCount: nextListings.length,
+        domCount: domListings.length,
         skippedCommercialCount: domResult.skippedCommercialCount,
         listings: domListings
       };
@@ -469,6 +502,8 @@
         ok: true,
         source: 'next_data',
         count: nextListings.length,
+        nextCount: nextListings.length,
+        domCount: domListings.length,
         skippedCommercialCount: skippedNextCommercial,
         listings: nextListings
       };
@@ -479,12 +514,22 @@
         ok: true,
         source: 'dom',
         count: domListings.length,
+        nextCount: 0,
+        domCount: domListings.length,
         skippedCommercialCount: domResult.skippedCommercialCount,
         listings: domListings
       };
     }
 
-    return { ok: false, source: 'none', count: 0, skippedCommercialCount: domResult.skippedCommercialCount + skippedNextCommercial, listings: [] };
+    return {
+      ok: false,
+      source: 'none',
+      count: 0,
+      nextCount: 0,
+      domCount: 0,
+      skippedCommercialCount: domResult.skippedCommercialCount + skippedNextCommercial,
+      listings: []
+    };
   }
 
   // --- Pass 2: Extract full ad detail & description from currently open /item/ page ---

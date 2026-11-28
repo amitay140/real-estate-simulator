@@ -287,6 +287,8 @@
             source: res.source || 'unknown',
             page: pageMeta ? pageMeta.currentPage : 1,
             count: res.listings.length,
+            nextCount: res.nextCount || 0,
+            domCount: res.domCount || 0,
             added: stats.addedCount,
             skippedCommercial: res.skippedCommercialCount || 0,
             totalCount: stats.totalCount
