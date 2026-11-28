@@ -970,8 +970,11 @@
     return results;
   }
 
-  // --- Built-in Fallback Purchase Tax Helper (matches simulator brackets) ---
+  // --- Built-in Fallback Purchase Tax Helper (delegates to SimEngine when loaded) ---
   function defaultPurchaseTax(price, taxProfile) {
+    if (globalRoot && globalRoot.SimEngine && typeof globalRoot.SimEngine.calcIsraeliPurchaseTax === 'function') {
+      return globalRoot.SimEngine.calcIsraeliPurchaseTax(price, taxProfile);
+    }
     const p = Math.max(0, Number(price) || 0);
     if (p <= 0) return 0;
     if (taxProfile === 'investor') {

@@ -100,21 +100,29 @@
   assert(scriptMatches.length > 0, 'No inline <script> tag found in simulator HTML');
   const appJs = scriptMatches[scriptMatches.length - 1][1];
 
+  const SimEngineMod = loadModule('js/sim-engine.js', 'SimEngine');
+  const AppStoreMod = loadModule('js/app-store.js', 'AppStore');
+
   // Instantiate the simulator engine in an isolated scope with minimal DOM stubs
   function createSimulatorSandbox() {
-    const windowStub = { addEventListener: function () {} };
-    const documentStub = { getElementById: function () { return null; } };
     const localStorageStub = {
       getItem: function () { return null; },
       setItem: function () {},
       removeItem: function () {}
     };
+    const storeInstance = AppStoreMod.createStore({ simEngine: SimEngineMod, storageImpl: localStorageStub });
+    const windowStub = {
+      addEventListener: function () {},
+      SimEngine: SimEngineMod,
+      AppStore: storeInstance
+    };
+    const documentStub = { getElementById: function () { return null; } };
 
     const factory = new Function(
       'window',
       'document',
       'localStorage',
-      appJs + '\nreturn { state, DEFAULT_STATE, runSimulation, calcIsraeliPurchaseTax, solveAnnualIRR };'
+      appJs + '\nreturn { state, DEFAULT_STATE, runSimulation, calcIsraeliPurchaseTax, solveAnnualIRR, SimulatorBridge: window.SimulatorBridge };'
     );
     return factory(windowStub, documentStub, localStorageStub);
   }
@@ -1711,7 +1719,9 @@
       'js/deal-ranker-ui.js',
       'js/market-ui.js',
       'js/llm-ad-parser.js',
-      'js/debug-ui.js'
+      'js/debug-ui.js',
+      'js/sim-engine.js',
+      'js/app-store.js'
     ];
     const emptyCatchRe = /catch\s*\([^)]*\)\s*\{\s*\}/g;
     const violations = [];
@@ -1723,6 +1733,48 @@
     const htmlHits = appJs.match(emptyCatchRe);
     if (htmlHits && htmlHits.length > 0) violations.push('real_estate_vs_stock_simulator-v2.html (' + htmlHits.length + ')');
     assert(violations.length === 0, 'Found silent empty catch blocks: ' + violations.join(', '));
+  });
+
+  log('\n=== Redesign Phase R3: Pure SimEngine (js/sim-engine.js) & Unified AppStore (js/app-store.js) ===');
+
+  test('SimEngine: Pure standalone UMD execution matches sandbox identically & supports all presets', () => {
+    const direct = SimEngineMod.runSimulation({ propertyPrice: 2400000, pbYear: 5 });
+    const viaSandbox = createSimulatorSandbox().runSimulation({ propertyPrice: 2400000, pbYear: 5 });
+    assertClose(direct.yearsData[9].netWorthRealEstate, viaSandbox.yearsData[9].netWorthRealEstate, 1e-6, 'Standalone SimEngine matches sandbox');
+    assertClose(SimEngineMod.calcIsraeliPurchaseTax(2400000, 'investor'), 192000, 1e-6, 'Standalone purchase tax');
+    for (const preset of ['sheet', 'test1', 'test2', 'test3', 'test4']) {
+      const patch = SimEngineMod.getPresetPatch(preset);
+      assert(patch && patch.propertyPrice > 0, 'Preset ' + preset + ' valid');
+    }
+  });
+
+  test('AppStore: Persists state, emits typed pub/sub events, supports preset/reset, and registers Phase 6 workspaces', () => {
+    const mem = {};
+    const mockStorage = {
+      getItem: (k) => (k in mem ? mem[k] : null),
+      setItem: (k, v) => { mem[k] = String(v); },
+      removeItem: (k) => { delete mem[k]; }
+    };
+    const events = [];
+    const store = AppStoreMod.createStore({ simEngine: SimEngineMod, storageImpl: mockStorage });
+    store.on('preset:loaded', (p) => events.push('preset:' + p.presetName));
+    store.on('state:reset', () => events.push('reset'));
+
+    assert(store.applyPreset('test3') === true, 'Applied kablan preset test3');
+    assert(store.getState().mode === 'kablan', 'State mutated in place to kablan');
+    assert(store.save() === true, 'Saved to storage');
+
+    const store2 = AppStoreMod.createStore({ simEngine: SimEngineMod, storageImpl: mockStorage });
+    assert(store2.load() === true && store2.getState().mode === 'kablan', 'Hydrated saved kablan state');
+
+    store.reset();
+    assert(store.getState().mode === 'yad2' && store.getState().propertyPrice === 2400000, 'Reset restored DEFAULT_STATE');
+    assert(events.join(',') === 'preset:test3,reset', 'Typed pub/sub events fired in order');
+
+    // Phase 6 extensibility seam
+    assert(store.resolveWorkspace('complexes') === 'simulator', 'Unregistered workspace falls back to simulator');
+    store.registerWorkspace('complexes');
+    assert(store.resolveWorkspace('complexes') === 'complexes', 'Registered Phase 6 workspace resolves cleanly');
   });
 
   Promise.all(
