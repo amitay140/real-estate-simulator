@@ -1,71 +1,33 @@
-# Architecture & Phased Development Roadmap
+# Architecture & Roadmap - RE / EQUITY Node.js 24 App
 
-## 1. Goal
-Upgrade the Real Estate vs. Stock Simulator with **real Israeli market data** so an investor can:
-1. Measure true market prices (median price & price/sqm) for **Old** (`<=1980`) vs. **New** (`>=2015` / off-plan) apartments by city, neighborhood, and room count.
-2. Compute the **empirical Pinui-Binui value jump (%)** in a neighborhood (e.g., 3-room old apartment vs. 4-room new apartment) and inject it into the simulator in one click.
-3. Inspect a specific address or `gush/chelka` to view deal history, `קומבינציה` renewal signals, and whether the parcel falls inside a declared **Urban Renewal (Pinui-Binui)** GIS polygon.
+## Overview
+`real-estate-simulator` is a local-only single-port (`http://127.0.0.1:8787/`) Node.js 24 LTS investment simulator and Israeli urban-renewal deal analyzer. It preserves 100% of the domain math and statistical cleaning pipeline while running on a modular ESM architecture with SQLite WAL persistence, Vite frontend bundling, and an optional parallel `agy` CLI analysis pool.
 
-## 2. Modular File Architecture (Zero-Server `file://` Compatible)
-To prevent the single HTML file (~1,600 lines) from becoming an unmaintainable monolith while preserving double-click `file://` compatibility (no bundler/server required):
+## Runtime Stack
+- **Runtime:** Node.js 24 LTS (`fnm`, `.node-version = 24`), `"type": "module"`, TypeScript `checkJs` (`npm run typecheck`).
+- **Backend (`src/server/`):**
+  - `src/server/index.js` — Single-port HTTP server on `127.0.0.1:8787` (plus `--dev` Vite middleware mode). Performs lightweight loopback `Host`/`Origin` validation and detects an already-running simulator instance on `EADDRINUSE` via `/api/health`.
+  - `src/server/db.js` — Built-in `node:sqlite` WAL database (`data/simulator.db`, zero native C++ addons) storing simulator state, ranker metadata, listings, OverAPI cache, LLM ad analysis cache (`descriptionHash`), and pipeline telemetry runs.
+  - `src/server/enrich-service.js` — Server-side listing verification against `/nadlan/*` and `over.org.il` GIS layers with SSE progress streaming (`/api/listings/verify`, `/api/jobs/:id/stream`).
+  - `src/server/agy-pool.js` — Parallel 4-worker `agy` CLI pool (`gemini-3.8-flash-low` default) with macOS VM memory-pressure check, isolated empty `data/agy-sandbox` working directory, per-slot `--log-file`, `descriptionHash` deduplication, SSE streaming (`/api/analyze-agy`), and cancellation.
+  - `src/server/logger.js` — Rotating JSONL telemetry (`data/logs/app.jsonl`) with secret redaction and `/api/logs` query/ingest endpoints.
+- **Core Pure Modules (`src/core/`):**
+  - Shared cleanly across Node server, Vite client, Vitest, CLI (`scripts/`), and Chrome extension build:
+  - `sim-engine.js`, `market-engine.js`, `over-api.js`, `yad2-parser.js`, `llm-ad-parser.js`, `deal-ranker.js`, `app-store.js`, `app-logger.js`.
+- **Frontend (`index.html` + `src/client/`):**
+  - Vite 6 + Tailwind CSS (`^3.4`) + Chart.js (`^4.4`). Zero inline `<script>` or `on*=` attributes (`data-action` delegated router in `src/client/main.js`).
+  - **Workspace 1 (`simulator-ui.js`):** 25-year Yad 2 (Pinui-Binui) & Kablan 10/90 vs. Stock Market simulator, sensitivity heatmap, amortization/equity charts, capital sources drawer.
+  - **Workspace 2 (`market-ui.js`):** Tax Authority deal cleaner, split-deal merge, Standard-21 Pinui-Binui uplift histograms, GIS parcel inspector.
+  - **Workspace 3 (`deal-ranker-ui.js`):** Strictly passive Chrome extension sync (`v1.4.0`), debounced 2s Auto-Verify, negation-safe red-flag demotion, Unified GIS contradictions, Executive Verdict (`Silent GIS Alpha`), manual 4-worker `agy` Deep AI extraction.
+  - **Workspace 4 (`complex-explorer-ui.js`):** City-wide 4-stage Urban Renewal Complex Explorer (`CITY_CATALOG`), cadastral parcel/address reveal, cross-matching against Workspace 3 listings, 1-click jump to Workspace 2 Inspector.
+  - **Observability Drawer (`debug-ui.js`):** Merged client + `/api/logs` server telemetry, Pipeline Scorecard, extension sync health, and Debug Bundle JSON export (including all 4 workspace snapshots).
+- **Packaging (`scripts/build-macos-app.js`):** Generates `~/Applications/RE-Equity-Simulator.app` (`LSUIElement` silent background server launcher + macOS `osascript` fallback Chrome window check).
 
-```text
-real-estate-simulator/
-├── AGENTS.md                                # Concise agent & domain rules
-├── real_estate_vs_stock_simulator-v2.html   # Simulator UI & layout
-├── plan-viewer.html                         # Reusable RTL Hebrew reader
-├── review.md                                # Financial engine audit
-├── docs/
-│   ├── architecture-and-roadmap.md          # This document
-│   ├── over-api-reference.md                # Verified over.org.il endpoints & schemas
-│   └── testing-strategy.md                  # Unit, dataset, contract & smoke tests
-├── js/                                      # Pure browser-safe modules (UMD/global)
-│   ├── market-engine.js                     # Pure cleaning, stats & GIS math
-│   ├── over-api.js                          # Live API client + cache + fallback
-│   └── market-ui.js                         # Simulator panel & "Inject" bridge
-└── tests/
-    ├── run-tests.html / run-tests.js        # Automated test runner
-    └── fixtures/
-        └── rg-edge-cases.json               # Real edge-case rows from 8600.csv
-```
-
-> **Note on `file://` Loading:** ES `<script type="module">` triggers CORS errors under `file://`. Therefore `js/*.js` files must use an IIFE/UMD pattern (attaching to `window.MarketEngine` / `window.OverAPI` in browsers, and `module.exports` if run in Node/JSC).
-
-## 3. Data Cleaning Pipeline (4 Layers in `js/market-engine.js`)
-
-| Layer | Rule | Rationale (Verified on 84,697 rows of `8600.csv`) |
-|---|---|---|
-| **1. Nature Filter** | Keep `דירה בבית קומות` (toggle for `ד. מגורים`). Exclude `משרד`, `מחסנים`, `חנות`, `חניה`, `קרקע`, `בניין`. Keep `קומבינציה` count separately as a renewal signal. | `8600.csv` has 4,875 `קומבינציה`, 2,647 offices, 1,317 storage rooms, etc. |
-| **2. Portion Resolution** | **Merge splits:** Group rows with identical `(gush, chelka, sub_chelka)` within `<= 7` days; if `sum(portion)` is `0.98–1.02`, combine into 1 full deal (`sum(amount)`).<br>**Exclude lone partials:** Drop single rows with `portion < 0.95` by default (optional toggle for normalized view). | 45% of rows (38,245) have `portion < 1.0`. Many are technical splits (e.g., `0.310 + 0.690` or `0.940 + 0.060`), while lone `0.500` rows are often family/divorce transfers. |
-| **3. Safe `year_built` & Age Buckets** | If `year_built == 0`, infer from other deals on the same parcel **only if** the parcel is not mixed-era (no renewal transition).<br>Buckets:<br>• **Old:** `<= 1980` (pre-seismic code / no Mamad)<br>• **Mid:** `1981–2014`<br>• **New (Yad 2):** `>= 2015` and `<= dealYear`<br>• **Off-plan (Kablan):** `year_built > dealYear` | 15,969 rows have `year_built == 0`. 454 parcels in Ramat Gan alone contain both `<=1975` and `>=2018` apartments (Tama 38/2 & Pinui-Binui). |
-| **4. Outlier Filtering (IQR)** | Require `25 <= area <= 300` sqm and valid positive amount. Compute `pricePerSqm` and drop extreme outliers outside `[Q1 - 1.5*IQR, Q3 + 1.5*IQR]` (plus hard sanity bounds ₪10k–₪120k/sqm). | Removes nominal gifts, typos, and mislabeled commercial bundles. |
-
-## 4. Phased Implementation Plan
-
-### Phase 0 — Financial Engine Bug Fixes (Recommended First)
-Fix Critical Bugs #1–#3 from `review.md`:
-- **#1:** Deduct `cumulativeFamilyLoanInterest` symmetrically from `netWorthStock` as well as real estate.
-- **#2:** Include `buyCosts` in the stock-market investment base (apples-to-apples Day-1 cash comparison).
-- **#3:** Subtract `buyCosts` from `idleCashDuringConstruction` in Kablan mode.
-- **Exit Criteria:** Math unit tests pass; clean Git commit.
-
-### Phase 1 — Core Data Engine & Test Suite (`js/market-engine.js` + `tests/`)
-- Unified normalizer for both local CSV (`8600.csv` schema) and `over.org.il` JSON schema.
-- Full 4-layer cleaning pipeline + transparency counters (`raw`, `mergedSplits`, `droppedNonApt`, `droppedPartial`, `droppedOutliers`, `clean`).
-- Old vs. New aggregation (medians, price/sqm, empirical uplift %) + `ParcelRenewalDetector` + Point-in-Polygon helper.
-- **Exit Criteria:** All golden edge-case unit tests pass + full 84,697-row `8600.csv` sanity test runs in `< 1s` with zero `NaN`s; clean Git commit.
-
-### Phase 2 — Live API Client & Market Explorer UI (`js/over-api.js` + `js/market-ui.js`)
-- `over-api.js` client with in-memory/`sessionStorage` caching, pagination (up to 600 deals), timeout, and offline fallback.
-- Add collapsible **"🔎 חוקר שוק אמת (רשות המסים)"** panel to the simulator:
-  - Live mode: City $\rightarrow$ Neighborhood $\rightarrow$ Years $\rightarrow$ Old rooms vs. New rooms.
-  - Offline mode: Local CSV upload (`📂 טען CSV`).
-  - Comparison table (Old / Mid / New / Off-plan) + Filter Transparency bar + historical annual appreciation from `/api/deals/series`.
-  - **"⚡ הזרק לסימולטור"** button setting `propertyPrice` and `pbUplift` (and syncing `localStorage`).
-- **Exit Criteria:** Verified live on Ramat Gan (`הלל`, `הגפן`) and offline on `8600.csv`; DOM ID check passes; clean Git commit.
-
-### Phase 3 — Building / Address Inspector & Pinui-Binui GIS Detector
-- Search by street address (`city + street + house`) or `gush + chelka`.
-- Display Parcel Dossier (Gazetteer units/floors/year, socio-economic cluster, full deal timeline, `קומבינציה` & renewal transition alert).
-- Fetch declared Urban Renewal GIS polygons (`append_gis_urban_renewal_fbc765da_a225ac29`) around the parcel's `lat/lon` bounding box and run Point-in-Polygon to show Pinui-Binui status, unit multiplier, approval date, and direct links to Mavat & GovMap.
-- **Exit Criteria:** Verified against known Ramat Gan parcels (declared Pinui-Binui parcel, renewed parcel `6203/138`, and regular parcel); clean Git commit.
+## Completed Implementation Phases
+- **Phase N0:** Node 24 LTS + ESM scaffold, `src/core/*` extraction, Vitest test suite migration, `esbuild` extension IIFE build.
+- **Phase N1:** Modular `index.html` + `src/client/workspaces/*`, Tailwind v3, delegated action router, HTTP server & static DOM/no-emoji/no-silent-catch guards.
+- **Phase N2:** `node:sqlite` WAL `db.js`, `/api/*` state & proxy endpoints, hydration barrier, server enrichment + SSE.
+- **Phase N3:** Chrome Extension `v1.4.0` (`127.0.0.1` / `localhost` portless matching), 2s Auto-Verify, 4-worker `agy-pool.js`, Node CLI `scripts/analyze-ads-cli.js`.
+- **Phase N4:** Unified GIS contradictions, severe red-flag demotion, Top-3 Executive Verdict (`#dr-verdict-card`).
+- **Phase N5:** Workspace 4 Complex Explorer, `/api/over/append/*` proxy, `EADDRINUSE` smart launcher, `~/Applications/RE-Equity-Simulator.app`.
+- **Phase N6:** Post-audit handle-leak fix, scoped tabular city filtering, server log drawer merge + WS4 debug bundle snapshot, real Headless Google Chrome CDP E2E runner (`npm run test:e2e`), and docs sync.

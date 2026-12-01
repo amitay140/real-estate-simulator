@@ -274,6 +274,10 @@ export function bootstrapClientApp(options = {}) {
     showSimToast: simulatorUI.showSimToast,
     getMarketState: () => marketUI.getUiState(),
     getRankerState: () => dealRankerUI.getState(),
+    getComplexesState: () => complexExplorerUI.getState(),
+    onFetchServerLogs: apiClient && typeof apiClient.getServerLogs === 'function'
+      ? async (params) => apiClient.getServerLogs(params)
+      : undefined,
     onClearCaches: apiClient
       ? async () => {
           try {
@@ -464,6 +468,9 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'debug-clear-logs':
           debugUI.clearLogs();
+          break;
+        case 'debug-refresh-server-logs':
+          void debugUI.refreshServerLogs();
           break;
         default:
           logger.log('debug', 'router', 'unhandled_action', { action });

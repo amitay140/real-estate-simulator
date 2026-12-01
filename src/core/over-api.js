@@ -592,8 +592,11 @@ export function createClient(options = {}) {
     }
 
     let filtered = allRows;
-    if (rOpts.semelYeshuv !== undefined && rOpts.semelYeshuv !== null && String(rOpts.semelYeshuv).trim() !== '') {
-      const targetCode = String(Number(String(rOpts.semelYeshuv).trim()) || String(rOpts.semelYeshuv).trim());
+    const rawSemel = rOpts.semelYeshuv !== undefined && rOpts.semelYeshuv !== null && String(rOpts.semelYeshuv).trim() !== ''
+      ? rOpts.semelYeshuv
+      : /** @type {any} */ (rOpts).SemelYeshuv;
+    if (rawSemel !== undefined && rawSemel !== null && String(rawSemel).trim() !== '') {
+      const targetCode = String(Number(String(rawSemel).trim()) || String(rawSemel).trim());
       filtered = filtered.filter((r) => {
         const rc = String(r.SemelYeshuv || '').trim();
         return rc && String(Number(rc) || rc) === targetCode;

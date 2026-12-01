@@ -235,6 +235,8 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(app.appLogger.isDebugMode()).toBe(true);
     const bundle = app.debugUI.exportDebugBundle();
     expect(bundle.stateSnapshot.simulator.propertyPrice).toBe(2400000);
+    expect(bundle.stateSnapshot.complexes).toBeTruthy();
+    expect(bundle.stateSnapshot.complexes).toHaveProperty('city');
 
     // Scorecard Strip reads appLogger.getLatestRun() directly (no nested .scorecard bug)
     const runId = app.appLogger.startRun('deal-ranker', {});
@@ -244,6 +246,72 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(stripHtml).toContain('3/4');
     expect(stripHtml).toContain('50%');
 
+    app.destroy();
+  });
+
+  it('Debug Drawer merges /api/logs server telemetry when clicking debug-refresh-server-logs and clears cleanly', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { window } = dom;
+    const { document } = window;
+    if (window.HTMLCanvasElement) window.HTMLCanvasElement.prototype.getContext = () => null;
+
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+    const overApi = createOverClient({ fetchImpl: async () => ({ ok: false, status: 503, text: async () => '' }), logger });
+
+    const fetchedUrls = [];
+    const { createApiClient } = await import('../src/client/api-client.js');
+    const apiClient = createApiClient({
+      baseUrl: 'http://127.0.0.1:8787',
+      fetchImpl: async (url) => {
+        fetchedUrls.push(String(url));
+        if (String(url).includes('/api/bootstrap')) {
+          return new Response(JSON.stringify({ ok: true, state: null, rankerMeta: null, listings: [], agyStatus: null }), { status: 200 });
+        }
+        if (String(url).includes('/api/logs')) {
+          return new Response(JSON.stringify({
+            ok: true,
+            count: 1,
+            entries: [
+              { ts: '2026-12-01T12:00:00.000Z', level: 'info', module: 'server', event: 'server_test_heartbeat', meta: { port: 8787 } }
+            ]
+          }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+      },
+      window,
+      logger
+    });
+
+    const app = bootstrapClientApp({
+      document,
+      window,
+      appLogger: logger,
+      appStore: store,
+      simEngine: SimEngine,
+      marketEngine: MarketEngine,
+      overApi,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      dealRanker: DealRanker,
+      apiClient,
+      enableServerLogs: false
+    });
+    await app.readyPromise;
+
+    logger.info('client-test', 'client_local_event', { ok: true });
+    const serverLogsBtn = document.getElementById('dbg-btn-server-logs');
+    expect(serverLogsBtn).not.toBeNull();
+    serverLogsBtn.click();
+    await new Promise((r) => setTimeout(r, 30));
+
+    expect(fetchedUrls.some((u) => u.includes('/api/logs?limit=150'))).toBe(true);
+    const bodyHtml = document.getElementById('dbg-log-body').innerHTML;
+    expect(bodyHtml).toContain('server_test_heartbeat');
+    expect(bodyHtml).toContain('client_local_event');
+
+    app.debugUI.clearLogs();
+    expect(document.getElementById('dbg-log-body').innerHTML).not.toContain('server_test_heartbeat');
     app.destroy();
   });
 

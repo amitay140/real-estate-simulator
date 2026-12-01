@@ -676,6 +676,31 @@ export function createAppServer(options = {}) {
           if (healthJson && healthJson.ok === true && healthJson.dbReady !== undefined) {
             alreadyRunning = true;
             actualPort = requestedPort;
+            if (typeof agyPool?.close === 'function') {
+              agyPool.close();
+            }
+            if (typeof enrichService?.close === 'function') {
+              enrichService.close();
+            }
+            if (viteServer && typeof viteServer.close === 'function') {
+              try {
+                await viteServer.close();
+                viteServer = null;
+              } catch (viteCloseErr) {
+                logger.warn('server', 'already_running_vite_close_failed', {
+                  error: viteCloseErr?.message || String(viteCloseErr)
+                });
+              }
+            }
+            if (ownsDb && db && typeof db.close === 'function') {
+              try {
+                db.close();
+              } catch (dbCloseErr) {
+                logger.warn('server', 'already_running_db_close_failed', {
+                  error: dbCloseErr?.message || String(dbCloseErr)
+                });
+              }
+            }
             logger.info('server', 'server_already_running', {
               url: `http://${host}:${actualPort}`,
               existingPid: healthJson.pid || null

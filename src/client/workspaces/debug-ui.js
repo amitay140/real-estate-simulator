@@ -34,6 +34,7 @@ export function createDebugUI(deps = {}) {
     levelFilter: 'all',
     moduleFilter: 'all',
     searchQuery: '',
+    serverLogs: [],
     unsubscribe: null
   };
 
@@ -118,12 +119,48 @@ export function createDebugUI(deps = {}) {
     }
   }
 
+  function getCombinedLogs() {
+    const clientLogs = appLogger ? appLogger.getLogs() : [];
+    const srvLogs = Array.isArray(uiState.serverLogs) ? uiState.serverLogs : [];
+    const seen = new Set();
+    const combined = [];
+    for (const entry of clientLogs.concat(srvLogs)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const key = `${entry.ts || ''}|${entry.level || ''}|${entry.module || ''}|${entry.event || ''}|${entry.runId || ''}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      combined.push(entry);
+    }
+    combined.sort((a, b) => {
+      const aTs = String(a.ts || '');
+      const bTs = String(b.ts || '');
+      return aTs < bTs ? -1 : aTs > bTs ? 1 : 0;
+    });
+    return combined;
+  }
+
+  async function refreshServerLogs() {
+    if (typeof deps.onFetchServerLogs !== 'function') return [];
+    try {
+      const res = await deps.onFetchServerLogs({ limit: 150 });
+      const rows = Array.isArray(res) ? res : (Array.isArray(res?.entries) ? res.entries : (Array.isArray(res?.logs) ? res.logs : []));
+      uiState.serverLogs = rows.filter((entry) => entry && typeof entry === 'object');
+      renderDrawer();
+      return uiState.serverLogs;
+    } catch (err) {
+      if (appLogger && typeof appLogger.warn === 'function') {
+        appLogger.warn('debug-ui', 'refresh_server_logs_failed', { error: err?.message || String(err) });
+      }
+      return uiState.serverLogs;
+    }
+  }
+
   function renderDrawer() {
     updateHeaderPill();
     renderScorecardAndSync();
     if (!appLogger) return;
 
-    const logs = appLogger.getLogs();
+    const logs = getCombinedLogs();
     const countEl = getEl('dbg-log-count');
     if (countEl) countEl.textContent = `${logs.length} אירועים`;
 
@@ -178,8 +215,12 @@ export function createDebugUI(deps = {}) {
     const nextOpen = forceOpen !== undefined ? Boolean(forceOpen) : !uiState.open;
     uiState.open = nextOpen;
     panel.classList.toggle('hidden', !nextOpen);
-    if (nextOpen) renderDrawer();
-    else updateHeaderPill();
+    if (nextOpen) {
+      renderDrawer();
+      if (typeof deps.onFetchServerLogs === 'function') {
+        void refreshServerLogs();
+      }
+    } else updateHeaderPill();
   }
 
   function toggleDebugMode() {
@@ -192,7 +233,8 @@ export function createDebugUI(deps = {}) {
     return {
       simulator: appStore ? appStore.getState() : null,
       market: deps.getMarketState ? deps.getMarketState() : null,
-      ranker: deps.getRankerState ? deps.getRankerState() : null
+      ranker: deps.getRankerState ? deps.getRankerState() : null,
+      complexes: deps.getComplexesState ? deps.getComplexesState() : null
     };
   }
 
@@ -214,7 +256,11 @@ export function createDebugUI(deps = {}) {
   }
 
   function clearLogs() {
-    if (!appLogger) return;
+    uiState.serverLogs = [];
+    if (!appLogger) {
+      renderDrawer();
+      return;
+    }
     appLogger.clearLogs();
     renderDrawer();
   }
@@ -285,6 +331,7 @@ export function createDebugUI(deps = {}) {
     toggleDebugMode,
     updateHeaderPill,
     renderDrawer,
+    refreshServerLogs,
     collectAppStateSnapshot,
     exportDebugBundle,
     clearLogs,

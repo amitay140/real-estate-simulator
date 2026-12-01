@@ -1,17 +1,21 @@
-# Yad2 Passive Collector — Chrome Extension (Phase 5C + Auto-Record & URL Builder)
+# Real Estate vs. Stock Simulator - Chrome Extension (v1.4.0)
 
-תוסף כרום מקומי, פסיבי לחלוטין (Read-Only), שמקליט אוטומטית את המודעות ופרמטרי החיפוש מהעמודים שאתה פותח בעצמך ביד2, ומייצא JSON נקי לטאב **`3. סורק עסקאות (יד2)`** בסימולטור.
+Strictly passive Chrome Manifest V3 capture extension (`activeTab` + `storage` permissions only) for syncing viewed Yad2 real-estate listings into the local Node.js simulator (`http://127.0.0.1:8787/` or `http://localhost:8787/`).
 
-## עקרונות בטיחות
-- **ללא דפדוף אוטומטי (No Crawling):** התוסף אינו לוחץ על כפתורים, אינו פותח טאבים ברקע, ואינו שולח בקשות רשת ליד2.
-- **מקומי בלבד:** הנתונים נשמרים אך ורק ב-`chrome.storage.local` עד שאתה מעתיק/מוריד JSON.
+## Boundaries & Security Model
+- **Strictly Passive:** Only extracts DOM/Next.js state from tabs you explicitly open in Google Chrome. Zero background crawling, zero headless fetching, zero anti-bot/CAPTCHA evasion.
+- **Minimal Permissions:** Uses only `activeTab` and `chrome.storage.local`.
+- **Same-Origin Protocol (`RE_SIM_PROTOCOL_V2`):** Communicates with the local simulator tab on `http://127.0.0.1/*` or `http://localhost/*` (identified by `[data-re-simulator="v2"]`) with `RE_SIM_EXTENSION_SYNC` / `RE_SIM_SYNC_ACK` handshakes and extension telemetry log forwarding.
+- **Popup Quick Launch:** Includes an **Open Simulator** button pointing to `http://127.0.0.1:8787/`.
 
-## התקנה / עדכון (30 שניות)
-1. פתח בכרום את `chrome://extensions/` והפעל **Developer mode**.
-2. לחץ **Load unpacked** ובחר את התיקייה `chrome-extension/` (אם כבר טענת קודם — לחץ רק על כפתור **Reload** בתוסף).
+## Development & Build
+`chrome-extension/parser.js` is an auto-generated IIFE bundle compiled from `src/core/yad2-parser.js` (`npm run build:ext` / `npm run build`). Do not hand-edit `chrome-extension/parser.js`.
 
-## זרימת עבודה מהירה עם Auto-Record + URL Builder
-1. **הפעל הקלטה (Play):** פתח את התוסף ולחץ **`התחל הקלטה אוטומטית (Play)`**. מעכשיו יופיע פס קטן בתחתית המסך שמתעדכן אוטומטית בכל עמוד חיפוש או מודעה שתיכנס אליה — ללא שום קליק נוסף בתוסף.
-2. **צמצום חכם עם קישורי סינון:** פתח פעם אחת חיפוש ביד2 בשכונה שלך — התוסף קולט אוטומטית את פרמטרי ה-URL (`city`, `neighborhood`, `price`, `rooms`) ומייצר קישורי סינון ממוקדים לפי מחיר וחדרים (למשל `2-3 חד׳ עד ₪2.3M`).
-3. **ייצוא ודירוג:** כשסיימת לעבור על העמודים, לחץ **`העתק JSON לסימולטור`** ← הדבק בטאב **`3. סורק עסקאות`** ← **`אמת מול רשות המסים ו-GIS ודרג`**.
-4. **Pass 2 (רק למובילות):** כשהקלטה פעילה, פשוט פתח את הקישורים של 5–10 המודעות המובילות ביד2 — התיאור המלא יישמר אוטומטית לכל מודעה!
+```bash
+npm run build:ext
+```
+
+## Loading in Chrome
+1. Start the local simulator (`npm start` or open `~/Applications/RE-Equity-Simulator.app`).
+2. Open `chrome://extensions`, enable **Developer mode**, and click **Load unpacked** -> select the `chrome-extension/` folder (or click Reload after running `npm run build:ext`).
+3. Browse Yad2 search results or individual listing pages, then open `http://127.0.0.1:8787/` and switch to Workspace 3 (Deal Ranker).

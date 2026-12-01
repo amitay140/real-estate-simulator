@@ -343,7 +343,7 @@ export function createComplexExplorerUI(deps = {}) {
           entry.bbox.maxLat
         ),
         typeof overApi.getUrbanRenewalTabularRows === 'function'
-          ? overApi.getUrbanRenewalTabularRows()
+          ? overApi.getUrbanRenewalTabularRows({ semelYeshuv: entry.semelYeshuv })
           : Promise.resolve({ ok: true, data: [] })
       ]);
 

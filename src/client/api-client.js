@@ -229,6 +229,14 @@ export function createApiClient(options = {}) {
     return requestJson('POST', '/api/logs', { entries }, { keepalive: true });
   }
 
+  function getServerLogs(params = {}) {
+    const sp = new URLSearchParams();
+    sp.set('limit', String(params.limit ?? 150));
+    if (params.level) sp.set('level', String(params.level));
+    if (params.module) sp.set('module', String(params.module));
+    return requestJson('GET', `/api/logs?${sp.toString()}`);
+  }
+
   function createServerOverApi() {
     return createOverClient({
       baseUrl: `${baseUrl}/api/over`,
@@ -252,6 +260,7 @@ export function createApiClient(options = {}) {
     runAgyAnalysis,
     subscribeJobStream,
     sendLogs,
+    getServerLogs,
     createServerOverApi
   };
 }

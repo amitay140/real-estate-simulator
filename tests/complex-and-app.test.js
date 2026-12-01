@@ -90,6 +90,22 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
       expect(info2.port).toBe(info1.port);
       await srv2.close();
       db2.close();
+
+      // Owned db (no injected db option) must be closed immediately on alreadyRunning without handle leak
+      const ownedDbPath = path.join(dir, 'db-owned.db');
+      const srvOwned = createAppServer({
+        rootDir: dir,
+        distDir,
+        dbPath: ownedDbPath,
+        logFile: path.join(dir, 'app-owned.jsonl'),
+        port: info1.port,
+        skipBuildCheck: true
+      });
+      const infoOwned = await srvOwned.start();
+      expect(infoOwned.alreadyRunning).toBe(true);
+      expect(fs.existsSync(`${ownedDbPath}-wal`)).toBe(false);
+      expect(fs.existsSync(`${ownedDbPath}-shm`)).toBe(false);
+      await expect(srvOwned.close()).resolves.toBeUndefined();
     } finally {
       await srv1.close();
       db1.close();
@@ -187,6 +203,12 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
     const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
     const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
     const overApi = createOverClient({ fetchImpl: mockFetch, storageImpl: null, logger, maxRetries: 0 });
+    const tabularCalls = [];
+    const origGetTabularRows = overApi.getUrbanRenewalTabularRows.bind(overApi);
+    overApi.getUrbanRenewalTabularRows = (reqOpts) => {
+      tabularCalls.push(reqOpts);
+      return origGetTabularRows(reqOpts);
+    };
 
     const app = bootstrapClientApp({
       document,
@@ -224,6 +246,7 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
 
     // Load Ramat Gan complexes
     await app.complexExplorerUI.loadComplexes('רמת גן');
+    expect(tabularCalls).toContainEqual({ semelYeshuv: '8600' });
     const gridHtml = document.getElementById('cx-complexes-grid').innerHTML;
     expect(gridHtml).toContain('ביאליק בנימין');
     expect(gridHtml).toContain('ביאליק 20, רמת גן');
