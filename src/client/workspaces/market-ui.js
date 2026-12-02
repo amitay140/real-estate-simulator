@@ -4,6 +4,14 @@
  * Pure ES Module without inline handlers or global window assumptions.
  */
 
+import {
+  buildParcelTaintIndex,
+  computeListingSpatialValuation,
+  indexPointParcels,
+  resolveSpatialBenchmarkForRadius
+} from '../../core/spatial-valuation.js';
+import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
+
 /**
  * @param {unknown} str
  */
@@ -93,7 +101,9 @@ export function createMarketUI(deps = {}) {
     settlementsLoaded: false,
     loadedCityForAreas: '',
     selectedPercentile: 'p50',
-    lastParcelDossier: null
+    lastParcelDossier: null,
+    lastInspectedParcelKey: '',
+    lastInspectedAddressKey: ''
   };
 
   /**
@@ -122,35 +132,34 @@ export function createMarketUI(deps = {}) {
     }
   }
 
-  function switchWs(target) {
+  function switchWs(target, opts) {
     if (typeof deps.switchWorkspace === 'function') {
-      deps.switchWorkspace(target);
+      deps.switchWorkspace(target, opts);
     } else if (simulatorUI && typeof simulatorUI.switchWorkspace === 'function') {
-      simulatorUI.switchWorkspace(target);
+      simulatorUI.switchWorkspace(target, opts);
     }
   }
+
+  const statusCtrl = createLiveStatusBanner({
+    getBannerEl: () => getEl('me-status-banner'),
+    rolePrefix: 'market'
+  });
 
   /**
    * @param {'info'|'loading'|'warn'|'error'} type
    * @param {string} htmlMsg
+   * @param {any} [loadingOpts]
    */
-  function setStatus(type, htmlMsg) {
-    const banner = getEl('me-status-banner');
-    if (!banner) return;
-    banner.classList.remove('hidden');
-    const styles = {
-      info: 'bg-indigo-500/10 border-indigo-500/30 text-indigo-200',
-      loading: 'bg-[#13151c] border-indigo-500/40 text-indigo-200',
-      warn: 'bg-amber-500/10 border-amber-500/35 text-amber-200',
-      error: 'bg-rose-500/10 border-rose-500/35 text-rose-200'
-    };
-    banner.className = `rounded-xl px-4 py-3 text-xs border flex flex-wrap items-center justify-between gap-2 ${styles[type] || styles.info}`;
-    banner.innerHTML = htmlMsg;
+  function setStatus(type, htmlMsg, loadingOpts = {}) {
+    if (type === 'loading') {
+      statusCtrl.setLoading(htmlMsg, loadingOpts);
+      return;
+    }
+    statusCtrl.setFinal(type, htmlMsg);
   }
 
   function clearStatus() {
-    const banner = getEl('me-status-banner');
-    if (banner) banner.classList.add('hidden');
+    statusCtrl.clear();
   }
 
   function showOfflineFallback(reasonText) {
@@ -178,8 +187,10 @@ export function createMarketUI(deps = {}) {
 
   /**
    * @param {'live'|'csv'|'inspector'} mode
+   * @param {{ skipHistory?: boolean }} [opts]
    */
-  function setSourceMode(mode) {
+  function setSourceMode(mode, opts = {}) {
+    const prevMode = uiState.sourceMode;
     uiState.sourceMode = mode;
     const isLive = mode === 'live';
     const isCsv = mode === 'csv';
@@ -210,6 +221,9 @@ export function createMarketUI(deps = {}) {
     if (btnInsp) btnInsp.className = isInsp ? activeCls : idleCls;
 
     clearStatus();
+    if (!opts?.skipHistory && prevMode !== mode && typeof deps.onRoutePush === 'function') {
+      deps.onRoutePush({ workspace: 'market', marketMode: mode });
+    }
     if ((isLive || isInsp) && !uiState.settlementsLoaded) {
       void loadSettlementsDatalist();
     }
@@ -224,23 +238,40 @@ export function createMarketUI(deps = {}) {
   }
 
   function openInspector(city, street, number) {
-    switchWs('market');
-    setSourceMode('inspector');
+    switchWs('market', { skipHistory: true });
+    setSourceMode('inspector', { skipHistory: true });
     if (city && getEl('me-insp-city')) getEl('me-insp-city').value = city;
     if (street && getEl('me-insp-street')) getEl('me-insp-street').value = street;
     if (number && getEl('me-insp-number')) getEl('me-insp-number').value = String(number);
+    if (typeof deps.onRoutePush === 'function') {
+      deps.onRoutePush({
+        workspace: 'market',
+        marketMode: 'inspector',
+        inspCity: city || '',
+        inspStreet: street || '',
+        inspNumber: number !== undefined && number !== null ? String(number) : ''
+      }, { scrollToTop: true });
+    }
     if (city && street && number) {
-      void inspectByAddress();
+      void inspectByAddress({ skipHistory: true });
     }
   }
 
   function openParcelInspector(gush, helka) {
-    switchWs('market');
-    setSourceMode('inspector');
+    switchWs('market', { skipHistory: true });
+    setSourceMode('inspector', { skipHistory: true });
     if (gush && getEl('me-insp-gush')) getEl('me-insp-gush').value = String(gush);
     if (helka && getEl('me-insp-helka')) getEl('me-insp-helka').value = String(helka);
+    if (typeof deps.onRoutePush === 'function') {
+      deps.onRoutePush({
+        workspace: 'market',
+        marketMode: 'inspector',
+        gush: String(gush || ''),
+        helka: String(helka || '')
+      }, { scrollToTop: true });
+    }
     if (gush && helka) {
-      return inspectByGushHelka();
+      return inspectByGushHelka({ skipHistory: true });
     }
     return Promise.resolve();
   }
@@ -325,11 +356,12 @@ export function createMarketUI(deps = {}) {
     const minYear = Math.max(2015, new Date().getFullYear() - yearsNum + 1);
     const btn = getEl('me-btn-analyze');
 
-    setStatus('loading', `שולף נתוני אמת עבור <strong>${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}</strong>...`);
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'שולף נתונים...';
-    }
+    setStatus('loading', `שולף נתוני אמת עבור <strong>${escHtml(city)}${neighbourhood ? ' · ' + escHtml(neighbourhood) : ''}</strong>...`, {
+      stageBadge: 'נתוני שוק',
+      subHtml: 'מאחזר עסקאות נקיות מ-over.org.il וממטמון השרת',
+      resetClock: true
+    });
+    setButtonBusy(btn, true, 'שולף נתונים...', 'נתח עסקאות');
 
     try {
       void loadAreasForCity(city);
@@ -343,7 +375,11 @@ export function createMarketUI(deps = {}) {
           maxRows: 1000,
           pageSize: 200,
           onProgress: (p) => {
-            setStatus('loading', `נשלפו ${p.fetched} מתוך ${p.total} עסקאות (עמוד ${p.page})...`);
+            const pct = p.total > 0 ? Math.min(95, Math.round((p.fetched / p.total) * 100)) : null;
+            setStatus('loading', `נשלפו ${p.fetched} מתוך ${p.total} עסקאות (עמוד ${p.page})...`, {
+              stageBadge: 'שליפת עסקאות',
+              pct
+            });
           }
         }),
         overApi.getSeries({
@@ -375,13 +411,13 @@ export function createMarketUI(deps = {}) {
       uiState.loadedCagr = seriesObj ? seriesObj.cagrPct : null;
 
       reanalyzeLoadedData();
+      if (typeof deps.onSubStateChanged === 'function') {
+        deps.onSubStateChanged();
+      }
     } catch (err) {
       showOfflineFallback(err?.message || 'שגיאת חיבור');
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'נתח עסקאות';
-      }
+      setButtonBusy(btn, false, 'שולף נתונים...', 'נתח עסקאות');
     }
   }
 
@@ -729,7 +765,7 @@ export function createMarketUI(deps = {}) {
   }
 
   /**
-   * @param {{ gush?: string|number, helka?: string|number, dossier?: any, resolvedAddress?: string|null, identity?: any }} opts
+   * @param {{ gush?: string|number, helka?: string|number, dossier?: any, resolvedAddress?: string|null, identity?: any, skipHistory?: boolean }} opts
    */
   async function inspectParcelDossier(opts = {}) {
     if (!overApi || !marketEngine) return;
@@ -739,7 +775,13 @@ export function createMarketUI(deps = {}) {
     const resolvedAddress = opts.resolvedAddress || null;
     if (!cleanGush || !cleanHelka) return;
 
-    setStatus('loading', `שולף תיק נכס מלא עבור גוש <strong>${escHtml(cleanGush)}</strong> חלקה <strong>${escHtml(cleanHelka)}</strong>...`);
+    setStatus('loading', `שולף תיק נכס מלא עבור גוש <strong>${escHtml(cleanGush)}</strong> חלקה <strong>${escHtml(cleanHelka)}</strong>...`, {
+      stageBadge: 'מפקח חלקה',
+      subHtml: 'שולף עסקאות, שנת בנייה, זיהוי מיקרו-סביבה ומתחמי GIS',
+      resetClock: true
+    });
+    const inspParcelBtn = getEl('me-insp-btn-parcel');
+    setButtonBusy(inspParcelBtn, true, 'בודק...', 'בדוק חלקה');
     try {
       let parcelMeta = preloaded;
       let dealsRes;
@@ -771,12 +813,14 @@ export function createMarketUI(deps = {}) {
 
       let gisMatches = { inside: [], nearby: [], totalChecked: 0 };
       let gisLookupOk = false;
+      let loadedGisFc = null;
       const lat = summary.identity?.lat;
       const lon = summary.identity?.lon;
       if (Number.isFinite(lon) && Number.isFinite(lat)) {
         try {
           const fcRes = await overApi.getUrbanRenewalPolygons(lon, lat, { delta: 0.008 });
           if (fcRes?.ok && fcRes.data) {
+            loadedGisFc = fcRes.data;
             gisMatches = marketEngine.findUrbanRenewalMatches(lon, lat, fcRes.data);
             gisLookupOk = true;
           }
@@ -805,19 +849,115 @@ export function createMarketUI(deps = {}) {
       if (getEl('me-insp-gush') && summary.identity?.gush) getEl('me-insp-gush').value = summary.identity.gush;
       if (getEl('me-insp-helka') && summary.identity?.helka) getEl('me-insp-helka').value = summary.identity.helka;
 
+      const currentParcelKey = `${summary.identity?.gush || cleanGush}/${summary.identity?.helka || cleanHelka}`;
       uiState.lastParcelDossier = dossier;
+      uiState.lastInspectedParcelKey = currentParcelKey;
       renderParcelInspector(dossier);
+      if (!opts?.skipHistory && typeof deps.onSubStateChanged === 'function') {
+        deps.onSubStateChanged();
+      }
       const pbTag = gisMatches.inside.length > 0 ? ' · בתוך מתחם פינוי-בינוי מוכרז' : '';
       setStatus(
         'info',
         `הושלמה בדיקת חלקה <strong>${escHtml(summary.identity.parcelKey)}</strong> (${escHtml(summary.identity.settlement || '')}) · ${summary.dealsStats.totalRaw} עסקאות היסטוריות${pbTag}`
       );
+
+      if (Number.isFinite(lon) && Number.isFinite(lat) && typeof overApi.getParcelsAroundPoint === 'function') {
+        void (async () => {
+          try {
+            const ptRes = await overApi.getParcelsAroundPoint({ lat, lon, radiusMeters: 550, limit: 200, deals: true, statArea: true });
+            if (uiState.lastInspectedParcelKey !== currentParcelKey || !ptRes?.ok) return;
+            const parcelsByKey = indexPointParcels(ptRes.data || []);
+            parcelsByKey.set(currentParcelKey, {
+              parcelKey: currentParcelKey,
+              gush: String(cleanGush),
+              helka: String(cleanHelka),
+              lon,
+              lat,
+              buildingYearMin: summary.gazetteer?.buildingYearMin || null,
+              statAreaCode: summary.socioEconomic?.statAreaCode || null,
+              streets: (summary.identity?.streets || []).map((st) => String(st || '').trim()).filter(Boolean)
+            });
+
+            const gushes = Array.from(new Set([String(cleanGush), ...Array.from(parcelsByKey.values()).map((x) => x.gush).filter(Boolean)])).slice(0, 5);
+            const mergedRaw = rawDeals.map((d) => ({ gush: cleanGush, helka: cleanHelka, ...d }));
+            if (typeof overApi.searchDeals === 'function') {
+              const gDeals = await Promise.all(gushes.map((gNum) =>
+                overApi.searchDeals({ gush: Number(gNum) || gNum, sort: 'date_desc' }, { maxRows: 250, pageSize: 200 }).catch((gErr) => {
+                  log('debug', 'inspector_gush_deals_err', { gush: gNum, error: gErr?.message || String(gErr) });
+                  return { ok: false, data: [] };
+                })
+              ));
+              for (let i = 0; i < gDeals.length; i++) {
+                if (gDeals[i]?.ok && Array.isArray(gDeals[i].data)) mergedRaw.push(...gDeals[i].data);
+              }
+            }
+            if (uiState.lastInspectedParcelKey !== currentParcelKey) return;
+
+            const cleaned = marketEngine.cleanDeals(mergedRaw, { includeResidentialLegacy: true, applyIqrFilter: false });
+            const taintIndex = buildParcelTaintIndex({ parcelsByKey, gisFeatureCollection: loadedGisFc, rawDeals: mergedRaw });
+            const sp = computeListingSpatialValuation({
+              targetLon: lon,
+              targetLat: lat,
+              targetParcelKey: currentParcelKey,
+              targetStreet: summary.identity?.streets?.[0] || '',
+              targetRooms: 3,
+              targetStatArea: summary.socioEconomic?.statAreaCode || null,
+              gush: cleanGush,
+              helka: cleanHelka,
+              parcelsByKey,
+              cleanedDeals: cleaned.deals,
+              taintIndex
+            });
+            const resolved = resolveSpatialBenchmarkForRadius(sp, 300);
+            const spCard = getEl('me-insp-spatial-card');
+            if (spCard && resolved.ok && uiState.lastInspectedParcelKey === currentParcelKey) {
+              spCard.classList.remove('hidden');
+              spCard.innerHTML = `
+                <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2">
+                  <span class="font-bold text-white">שמאות מיקרו-סביבתית וניקוי פ"ב (רדיוס ${resolved.radiusUsedMeters} מ׳${resolved.expandedRing ? ' מורחב' : ''})</span>
+                  <span class="text-[11px] text-indigo-300 tnum">מקדם מיקום lambda_loc: x${resolved.lambdaLoc} (${fmtPct(resolved.microLocationPct)})</span>
+                </div>
+                <div class="grid grid-cols-2 md:grid-cols-4 gap-3 tnum">
+                  <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5">
+                    <div class="text-[10px] text-slate-500">שווי ישן נקי מפ"ב (מותאם)</div>
+                    <div class="text-sm font-bold text-emerald-400 mt-0.5">${resolved.pureOldLocPpsqm ? fmtNum(resolved.pureOldLocPpsqm) + ' ₪/מ"ר' : '—'}</div>
+                    <div class="text-[10px] text-slate-500">n=${resolved.pureOldCount} (N_eff=${resolved.pureOldNeff})</div>
+                  </div>
+                  <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5">
+                    <div class="text-[10px] text-slate-500">עסקאות ישנות בפ"ב שסוננו</div>
+                    <div class="text-sm font-bold text-amber-300 mt-0.5">${resolved.pbTaintedCount} עסקאות</div>
+                    <div class="text-[10px] text-slate-500">${resolved.pbTaintedOldPpsqm ? fmtNum(resolved.pbTaintedOldPpsqm) + ' ₪/מ"ר' : 'אין זיהום בטבעת'}</div>
+                  </div>
+                  <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5">
+                    <div class="text-[10px] text-slate-500">מדד חדש בסביבה (מותאם 65%)</div>
+                    <div class="text-sm font-bold text-white mt-0.5">${resolved.newLocPpsqm ? fmtNum(resolved.newLocPpsqm) + ' ₪/מ"ר' : '—'}</div>
+                    <div class="text-[10px] text-slate-500">n=${resolved.newCount}</div>
+                  </div>
+                  <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5">
+                    <div class="text-[10px] text-slate-500">עסקאות עבר בחלקה/ברחוב</div>
+                    <div class="text-sm font-bold text-indigo-300 mt-0.5">${resolved.microDealCount} עסקאות נקיות</div>
+                    <div class="text-[10px] text-slate-500">גולמי x${resolved.lambdaRaw} -> מכווץ x${resolved.lambdaLoc}</div>
+                  </div>
+                </div>
+              `;
+            }
+          } catch (spErr) {
+            log('debug', 'inspector_spatial_failed', { parcelKey: currentParcelKey, error: spErr?.message || String(spErr) });
+          }
+        })();
+      }
     } catch (err) {
       setStatus('error', `לא ניתן לטעון תיק חלקה (${escHtml(cleanGush)}/${escHtml(cleanHelka)}): ${escHtml(err?.message || String(err))}`);
+    } finally {
+      setButtonBusy(inspParcelBtn, false, 'בודק...', 'בדוק חלקה');
     }
   }
 
-  async function inspectByAddress() {
+  /**
+   * @param {{ skipHistory?: boolean }} [opts]
+   */
+  async function inspectByAddress(opts = {}) {
     if (!overApi) return;
     const city = getEl('me-insp-city')?.value?.trim() || 'רמת גן';
     const street = getEl('me-insp-street')?.value?.trim() || '';
@@ -828,12 +968,13 @@ export function createMarketUI(deps = {}) {
     }
 
     const btn = getEl('me-insp-btn-address');
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'מחפש...';
-    }
-    setStatus('loading', `מאתר גוש/חלקה לכתובת <strong>${escHtml(street)} ${escHtml(number)}, ${escHtml(city)}</strong>...`);
+    setButtonBusy(btn, true, 'מחפש...', 'חפש כתובת');
+    setStatus('loading', `מאתר גוש/חלקה לכתובת <strong>${escHtml(street)} ${escHtml(number)}, ${escHtml(city)}</strong>...`, {
+      stageBadge: 'איתור כתובת',
+      resetClock: true
+    });
     try {
+      uiState.lastInspectedAddressKey = `${city}|${street}|${number}`;
       const addrRes = await overApi.lookupAddress({ city, street, number });
       if (!addrRes?.ok) {
         showOfflineFallback(addrRes?.error || 'שגיאה בחיפוש כתובת');
@@ -853,26 +994,27 @@ export function createMarketUI(deps = {}) {
         gush,
         helka,
         dossier: first?.identity ? first : null,
-        resolvedAddress: `${street} ${number}, ${city}`.trim()
+        resolvedAddress: `${street} ${number}, ${city}`.trim(),
+        skipHistory: Boolean(opts?.skipHistory)
       });
     } catch (err) {
       setStatus('error', `שגיאה באיתור הכתובת: ${escHtml(err?.message || String(err))}`);
     } finally {
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'חפש כתובת';
-      }
+      setButtonBusy(btn, false, 'מחפש...', 'חפש כתובת');
     }
   }
 
-  async function inspectByGushHelka() {
+  /**
+   * @param {{ skipHistory?: boolean }} [opts]
+   */
+  async function inspectByGushHelka(opts = {}) {
     const gush = getEl('me-insp-gush')?.value?.trim();
     const helka = getEl('me-insp-helka')?.value?.trim();
     if (!gush || !helka) {
       setStatus('warn', 'יש להזין מספר גוש ומספר חלקה.');
       return;
     }
-    await inspectParcelDossier({ gush, helka });
+    await inspectParcelDossier({ gush, helka, skipHistory: Boolean(opts?.skipHistory) });
   }
 
   function runInspectorSample(kind) {
@@ -899,6 +1041,8 @@ export function createMarketUI(deps = {}) {
     const root = getEl('me-inspector-results');
     if (!root || !d) return;
     root.classList.remove('hidden');
+    const spCardReset = getEl('me-insp-spatial-card');
+    if (spCardReset) spCardReset.classList.add('hidden');
 
     const id = d.identity || {};
     const gaz = d.gazetteer || {};
@@ -1062,6 +1206,45 @@ export function createMarketUI(deps = {}) {
     });
   }
 
+  function getRouteSnapshot() {
+    return {
+      marketMode: uiState.sourceMode || 'live',
+      marketCity: getEl('me-city')?.value?.trim() || '',
+      marketNeighbourhood: getEl('me-neighbourhood')?.value?.trim() || '',
+      gush: getEl('me-insp-gush')?.value?.trim() || '',
+      helka: getEl('me-insp-helka')?.value?.trim() || '',
+      inspCity: getEl('me-insp-city')?.value?.trim() || '',
+      inspStreet: getEl('me-insp-street')?.value?.trim() || '',
+      inspNumber: getEl('me-insp-number')?.value?.trim() || ''
+    };
+  }
+
+  function applyRouteState(route = {}) {
+    const targetMode = route.marketMode || 'live';
+    setSourceMode(targetMode, { skipHistory: true });
+
+    if (targetMode === 'inspector') {
+      if (route.gush && route.helka) {
+        if (getEl('me-insp-gush')) getEl('me-insp-gush').value = route.gush;
+        if (getEl('me-insp-helka')) getEl('me-insp-helka').value = route.helka;
+        if (uiState.lastInspectedParcelKey !== `${route.gush}/${route.helka}`) {
+          void inspectByGushHelka({ skipHistory: true });
+        }
+      } else if (route.inspStreet) {
+        if (route.inspCity && getEl('me-insp-city')) getEl('me-insp-city').value = route.inspCity;
+        if (getEl('me-insp-street')) getEl('me-insp-street').value = route.inspStreet;
+        if (route.inspNumber !== undefined && getEl('me-insp-number')) getEl('me-insp-number').value = route.inspNumber;
+        const addrKey = `${route.inspCity || ''}|${route.inspStreet}|${route.inspNumber || ''}`;
+        if (uiState.lastInspectedAddressKey !== addrKey) {
+          void inspectByAddress({ skipHistory: true });
+        }
+      }
+    } else if (targetMode === 'live') {
+      if (route.marketCity && getEl('me-city')) getEl('me-city').value = route.marketCity;
+      if (route.marketNeighbourhood && getEl('me-neighbourhood')) getEl('me-neighbourhood').value = route.marketNeighbourhood;
+    }
+  }
+
   function init() {
     populateCitiesDatalist(POPULAR_CITIES);
     const cityInp = getEl('me-city');
@@ -1093,6 +1276,8 @@ export function createMarketUI(deps = {}) {
   return {
     init,
     setOverApi,
+    getRouteSnapshot,
+    applyRouteState,
     togglePanel,
     setSourceMode,
     clearNeighbourhood,
@@ -1114,6 +1299,7 @@ export function createMarketUI(deps = {}) {
     runInspectorSample,
     renderParcelInspector,
     injectParcelPrice,
+    destroy: () => statusCtrl.destroy(),
     getUiState: () => uiState
   };
 }

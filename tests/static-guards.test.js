@@ -26,7 +26,6 @@ describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
   const htmlIds = new Set([...html.matchAll(/\bid="([^"]+)"/g)].map((m) => m[1]));
   const clientFiles = walkJsFiles(path.join(rootDir, 'src/client'));
   const allSrcFiles = walkJsFiles(path.join(rootDir, 'src'));
-  const extFiles = walkJsFiles(path.join(rootDir, 'chrome-extension'));
 
   it('All getElementById(...) and getEl(...) references in src/client/**/*.js match an id="..." in index.html', () => {
     const missing = [];
@@ -65,10 +64,10 @@ describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
     expect(violations).toEqual([]);
   });
 
-  it('Zero silent empty catch blocks across src/**/*.js and chrome-extension/*.js', () => {
+  it('Zero silent empty catch blocks across src/**/*.js', () => {
     const emptyCatchRe = /catch\s*(?:\([^)]*\))?\s*\{\s*\}/g;
     const violations = [];
-    for (const file of [...allSrcFiles, ...extFiles]) {
+    for (const file of allSrcFiles) {
       const src = fs.readFileSync(file, 'utf8');
       const hits = src.match(emptyCatchRe);
       if (hits && hits.length > 0) {
@@ -95,21 +94,14 @@ describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
     expect(unhandled).toEqual([]);
   });
 
-  it('Zero emojis across index.html, src/**/*.js, and chrome-extension/*.{html,js}', () => {
+  it('Zero emojis across index.html and src/**/*.js', () => {
     const emojiRe = /[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B50}\u{26A0}]/gu;
     const violations = [];
 
     const htmlHits = html.match(emojiRe);
     if (htmlHits && htmlHits.length > 0) violations.push(`index.html (${htmlHits.length})`);
 
-    const extHtmlPath = path.join(rootDir, 'chrome-extension/popup.html');
-    if (fs.existsSync(extHtmlPath)) {
-      const popHtml = fs.readFileSync(extHtmlPath, 'utf8');
-      const hits = popHtml.match(emojiRe);
-      if (hits && hits.length > 0) violations.push(`chrome-extension/popup.html (${hits.length})`);
-    }
-
-    for (const file of [...allSrcFiles, ...extFiles]) {
+    for (const file of allSrcFiles) {
       const src = fs.readFileSync(file, 'utf8');
       const hits = src.match(emojiRe);
       if (hits && hits.length > 0) {
@@ -117,5 +109,26 @@ describe('Phase N1 Static Integrity & Code Hygiene Guards', () => {
       }
     }
     expect(violations).toEqual([]);
+  });
+
+  it('Chrome extension and Option B/C dead code are completely removed, and Yad2 collector stays evasion-free with persistent Chrome profile', () => {
+    expect(fs.existsSync(path.join(rootDir, 'chrome-extension'))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, 'scripts/build-ext.js'))).toBe(false);
+    expect(fs.existsSync(path.join(rootDir, 'scripts/analyze-ads-cli.js'))).toBe(false);
+
+    const legacyBridgeRe = /RE_SIM_EXTENSION_SYNC|RE_SIM_PROTOCOL_V2|RE_SIM_SYNC_ACK|RE_SIM_CLEAR_EXTENSION_BATCH|analyzeListingsWithGeminiApi|shortlist-for-llm/;
+    expect(legacyBridgeRe.test(html)).toBe(false);
+    for (const file of allSrcFiles) {
+      const src = fs.readFileSync(file, 'utf8');
+      expect(legacyBridgeRe.test(src), `Legacy bridge found in ${path.relative(rootDir, file)}`).toBe(false);
+    }
+
+    const collectorSrc = fs.readFileSync(path.join(rootDir, 'src/server/yad2-collector.js'), 'utf8');
+    expect(collectorSrc).toContain("channel: 'chrome'");
+    expect(collectorSrc).toContain('headless: false');
+    expect(collectorSrc).toContain('launchPersistentContext');
+
+    expect(/puppeteer-extra|playwright-extra|AutomationControlled|--proxy-server|setExtraHTTPHeaders/i.test(collectorSrc)).toBe(false);
+    expect(/\.click\s*\(/.test(collectorSrc)).toBe(false);
   });
 });

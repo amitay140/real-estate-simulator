@@ -143,10 +143,25 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
       expect(getJson.entries).toHaveLength(1);
       expect(getJson.entries[0].event).toBe('boom');
 
-      // 5. Static dist serving + path traversal check
+      // 5. Static dist serving + SPA routing + path traversal check
       const rootHtml = await fetch(`${base}/`);
       expect(rootHtml.status).toBe(200);
       expect(await rootHtml.text()).toContain('OK');
+
+      const rankerHtml = await fetch(`${base}/ranker`);
+      expect(rankerHtml.status).toBe(200);
+      expect(await rankerHtml.text()).toContain('OK');
+
+      const inspHtml = await fetch(`${base}/market/inspector?gush=6204&helka=410`);
+      expect(inspHtml.status).toBe(200);
+      expect(await inspHtml.text()).toContain('OK');
+
+      const missingAsset = await fetch(`${base}/nonexistent.js`);
+      expect(missingAsset.status).toBe(404);
+
+      const localhostRanker = await fetch(`http://localhost:${info.port}/ranker`, { redirect: 'manual' });
+      expect(localhostRanker.status).toBe(302);
+      expect(localhostRanker.headers.get('location')).toBe(`http://127.0.0.1:${info.port}/ranker`);
 
       const traversalRes = await new Promise((resolve, reject) => {
         const req = http.request({
@@ -163,8 +178,42 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
         req.on('error', reject);
         req.end();
       });
-      expect([403, 200]).toContain(traversalRes.status);
+      expect([403, 404]).toContain(traversalRes.status);
       expect(traversalRes.body).not.toContain('"vitest"');
+
+      // 5b. Listing Explainability HTML report endpoint
+      const upsertResp = await fetch(`${base}/api/listings/upsert`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          listings: [
+            {
+              canonicalId: 'yad2:exp1',
+              sourceId: 'exp1',
+              url: 'https://www.yad2.co.il/realestate/item/exp1',
+              street: 'המבדיל',
+              houseNumber: '22',
+              city: 'רמת גן',
+              neighbourhood: 'מרכז העיר',
+              price: 2100000,
+              sqm: 68,
+              rooms: 3,
+              gov: { status: 'verified', gush: '6204', helka: '410', parcelKey: '6204/410', ageClass: 'verified_old', gisStatus: 'approved', govMapUrl: 'https://www.govmap.gov.il/?q=6204/410' }
+            }
+          ]
+        })
+      });
+      expect(upsertResp.status).toBe(200);
+
+      const explainResp = await fetch(`${base}/api/listings/yad2%3Aexp1/explain?mode=naive&radius=300`);
+      expect(explainResp.status).toBe(200);
+      const explainHtml = await explainResp.text();
+      expect(explainHtml).toContain('דוח שקיפות חישוב מלא');
+      expect(explainHtml).toContain('6204/410');
+      expect(explainHtml).toContain('over.org.il/api/nadlan/parcel/6204/410/deals');
+
+      const missingExplain = await fetch(`${base}/api/listings/yad2%3Amissing/explain`);
+      expect(missingExplain.status).toBe(404);
 
       // 6. Diagnostics script
       const diag = await collectDiagnostics({
@@ -199,8 +248,8 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
     expect(isDistStale(dir)).toBe(true);
   });
 
-  it('ensureFreshBuild builds missing dist/ and parser.js on start() and Vite --dev middleware serves ESM modules cleanly', async () => {
-    // 1. Real isolated build fixture where dist/ and chrome-extension/parser.js are initially missing
+  it('ensureFreshBuild builds missing dist/ on start() and Vite --dev middleware serves ESM modules cleanly', async () => {
+    // 1. Real isolated build fixture where dist/ is initially missing
     const buildDir = makeTempDir('re-sim-autobuild-');
     fs.mkdirSync(path.join(buildDir, 'src/client'), { recursive: true });
     fs.mkdirSync(path.join(buildDir, 'src/core'), { recursive: true });
@@ -215,11 +264,6 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
       'export const appBooted = true;\ndocument.body.dataset.boot = "1";\n',
       'utf8'
     );
-    fs.writeFileSync(
-      path.join(buildDir, 'src/core/yad2-parser.js'),
-      'export function pingParser() { return "ok"; }\nexport default { pingParser };\n',
-      'utf8'
-    );
 
     const autoSrv = createAppServer({
       rootDir: buildDir,
@@ -231,7 +275,6 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
     const autoInfo = await autoSrv.start();
     try {
       expect(fs.existsSync(path.join(buildDir, 'dist/index.html'))).toBe(true);
-      expect(fs.existsSync(path.join(buildDir, 'chrome-extension/parser.js'))).toBe(true);
       const htmlRes = await fetch(`http://127.0.0.1:${autoInfo.port}/`);
       expect(htmlRes.status).toBe(200);
       expect(await htmlRes.text()).toContain('<script type="module"');

@@ -1,14 +1,11 @@
 /**
  * src/core/yad2-parser.js
- * Canonical strictly passive read-only extractor for Yad2 search pages (Pass 1),
- * individual ad detail pages (Pass 2), and Search URL Query Parameter Builder.
+ * Canonical read-only extractor for Yad2 search pages (Pass 1),
+ * individual ad detail pages (Pass 2), network JSON payloads, anomaly detection,
+ * and Search URL Query Parameter Builder.
  *
- * Pure ES Module. Bundled via esbuild into chrome-extension/parser.js (IIFE)
- * for classic MV3 content scripts & popup.
+ * Pure ES Module shared across Node Playwright collector, Vite client, and Vitest.
  */
-
-export const ITEM_KEY_PREFIX = 'yad2_item:';
-export const PAGE_META_KEY_PREFIX = 'yad2_page:';
 
 function trimStr(v) {
   return v === null || v === undefined ? '' : String(v).trim();
@@ -156,6 +153,7 @@ function normalizeNextItem(item, nowIso, origin) {
   const description = trimStr(
     meta.description ||
     item.infoText ||
+    item.info_text ||
     item.description ||
     (item.additionalDetails && item.additionalDetails.description) ||
     ''
@@ -589,196 +587,465 @@ export function extractAdDetailFromDoc(doc, pageUrl, nowIso) {
   return { ok: true, source, listing: best };
 }
 
-export function getPageMetaStorageKey(searchKey, pageNum) {
-  const sk = trimStr(searchKey);
-  const p = Math.max(1, Math.round(Number(pageNum) || 1));
-  return sk ? (PAGE_META_KEY_PREFIX + sk + '#p' + p) : '';
+export function buildListingsSignature(listings) {
+  const list = Array.isArray(listings) ? listings : [];
+  if (list.length === 0) return '';
+  return list
+    .map((l) => (l && (l.sourceId || l.url || (l.address + '|' + l.price))) || '')
+    .filter(Boolean)
+    .sort()
+    .join(',');
 }
 
-export function collectSearchMetaFromStorageMap(storageAll, legacyMetaKey) {
-  const result = {};
-  if (!storageAll || typeof storageAll !== 'object') return result;
+/**
+ * Adapts a plain JSON snapshot captured via Playwright `page.evaluate()` into the
+ * minimal DOM-like interface consumed by `extractSearchListingsFromDoc`,
+ * `extractAdDetailFromDoc`, and `extractSearchPaginationMeta`.
+ * @param {any} snapshot
+ */
+export function createDocFromSnapshot(snapshot) {
+  const snap = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const feedCards = Array.isArray(snap.feedCards) ? snap.feedCards : [];
+  const itemAnchors = Array.isArray(snap.itemAnchors) ? snap.itemAnchors : [];
+  const paginationItems = Array.isArray(snap.paginationItems) ? snap.paginationItems : [];
 
-  function mergeEntry(searchKey, entry) {
-    if (!searchKey || !entry || typeof entry !== 'object') return;
-    const cur = result[searchKey] || {
-      searchKey,
-      url: entry.url || '',
-      totalResults: 0,
-      totalPages: 0,
-      capturedPages: [],
-      highestCapturedPrice: 0,
-      lastPageMaxPrice: 0,
-      updatedAt: ''
-    };
-    const pagesSet = new Set(Array.isArray(cur.capturedPages) ? cur.capturedPages : []);
-    if (Array.isArray(entry.capturedPages)) {
-      for (let i = 0; i < entry.capturedPages.length; i++) {
-        const p = Number(entry.capturedPages[i]);
-        if (p >= 1) pagesSet.add(p);
+  function wrapCard(c) {
+    const href = trimStr(c?.href);
+    const text = String(c?.text || '');
+    const anchorMock = href ? { getAttribute: (k) => (k === 'href' ? href : '') } : null;
+    return {
+      tagName: trimStr(c?.tagName || 'DIV').toUpperCase(),
+      className: trimStr(c?.className),
+      innerText: text,
+      textContent: text,
+      getAttribute(attr) {
+        if (attr === 'data-testid') return trimStr(c?.dataTestId);
+        if (attr === 'data-nagish') return trimStr(c?.dataNagish);
+        if (attr === 'class') return trimStr(c?.className);
+        if (attr === 'href') return href;
+        return '';
+      },
+      querySelector(sel) {
+        if (!anchorMock) return null;
+        if (sel.includes('/item/') && !/\/(?:item|realestate\/item)\//.test(href)) return null;
+        return anchorMock;
+      },
+      closest() {
+        return null;
       }
-    }
-    if (Number(entry.page) >= 1) {
-      pagesSet.add(Number(entry.page));
-    }
-    const nextMax = Number(entry.maxPriceOnPage || entry.highestCapturedPrice || 0);
-    cur.totalResults = Math.max(cur.totalResults, Number(entry.totalResults) || 0);
-    cur.totalPages = Math.max(cur.totalPages, Number(entry.totalPages) || 0, Number(entry.page) || 0);
-    cur.capturedPages = Array.from(pagesSet).sort((a, b) => a - b);
-    cur.highestCapturedPrice = Math.max(cur.highestCapturedPrice, nextMax);
-    if ((entry.updatedAt || '') >= (cur.updatedAt || '')) {
-      if (entry.url) cur.url = entry.url;
-      if (nextMax > 0) cur.lastPageMaxPrice = nextMax;
-      if (entry.updatedAt) cur.updatedAt = entry.updatedAt;
-    }
-    result[searchKey] = cur;
+    };
   }
 
-  const legacy = legacyMetaKey && storageAll[legacyMetaKey] && typeof storageAll[legacyMetaKey] === 'object'
-    ? storageAll[legacyMetaKey]
+  function wrapItemAnchor(a) {
+    const href = trimStr(a?.href);
+    const text = String(a?.text || '');
+    const cardText = String(a?.cardText || text);
+    const parentMock = cardText !== text
+      ? {
+          tagName: 'DIV',
+          innerText: cardText,
+          textContent: cardText,
+          getAttribute: () => '',
+          querySelector: (sel) => {
+            if (!href) return null;
+            if (sel.includes('/item/') && !/\/(?:item|realestate\/item)\//.test(href)) return null;
+            return { getAttribute: (k) => (k === 'href' ? href : '') };
+          },
+          closest: () => null,
+          parentElement: null
+        }
+      : null;
+
+    return {
+      tagName: 'A',
+      innerText: text,
+      textContent: text,
+      getAttribute: (attr) => (attr === 'href' ? href : ''),
+      querySelector: () => null,
+      closest: () => null,
+      parentElement: parentMock
+    };
+  }
+
+  const descObj = snap.descriptionTexts && !Array.isArray(snap.descriptionTexts) && typeof snap.descriptionTexts === 'object'
+    ? snap.descriptionTexts
     : null;
-  if (legacy) {
-    const legacyKeys = Object.keys(legacy);
-    for (let i = 0; i < legacyKeys.length; i++) {
-      mergeEntry(legacyKeys[i], legacy[legacyKeys[i]]);
-    }
-  }
+  const descArr = Array.isArray(snap.descriptionTexts) ? snap.descriptionTexts : [];
+  const longestArrDesc = descArr.reduce((best, cur) => (trimStr(cur).length > best.length ? trimStr(cur) : best), '');
 
-  const keys = Object.keys(storageAll);
-  for (let i = 0; i < keys.length; i++) {
-    const k = keys[i];
-    if (!k.startsWith(PAGE_META_KEY_PREFIX)) continue;
-    const val = storageAll[k];
-    if (!val || typeof val !== 'object') continue;
-    const sk = val.searchKey || k.slice(PAGE_META_KEY_PREFIX.length).replace(/#p\d+$/, '');
-    mergeEntry(sk, val);
-  }
+  const bodyStr = String(snap.bodyText || '');
 
-  return result;
-}
-
-export function getListingStorageKey(item) {
-  if (!item || typeof item !== 'object') return '';
-  const raw = item.sourceId || item.url || (item.address + '|' + item.price);
-  return raw ? (ITEM_KEY_PREFIX + raw) : '';
-}
-
-function mergeSingleItem(prev, next) {
-  if (!prev) return { ...next };
-  if (!next) return { ...prev };
   return {
-    ...prev,
-    ...next,
-    price: next.price || prev.price,
-    sqm: next.sqm || prev.sqm,
-    rooms: next.rooms || prev.rooms,
-    floor: next.floor !== null && next.floor !== undefined ? next.floor : prev.floor,
-    street: next.street || prev.street,
-    houseNumber: next.houseNumber || prev.houseNumber,
-    city: next.city || prev.city,
-    neighbourhood: next.neighbourhood || prev.neighbourhood,
-    address: next.address || prev.address,
-    description: trimStr(next.description).length >= trimStr(prev.description).length
-      ? trimStr(next.description)
-      : trimStr(prev.description),
-    capturedAt: next.capturedAt || prev.capturedAt
+    body: {
+      innerText: bodyStr,
+      textContent: bodyStr
+    },
+    getElementById(id) {
+      if (id === '__NEXT_DATA__' && snap.nextDataText) {
+        return { textContent: String(snap.nextDataText) };
+      }
+      return null;
+    },
+    querySelector(sel) {
+      if (sel === 'h1' && snap.h1Text) {
+        return { innerText: String(snap.h1Text), textContent: String(snap.h1Text) };
+      }
+      if (sel === 'meta[name="description"]') {
+        const metaTxt = trimStr(snap.descriptionMetaContent || (descObj && descObj.metaDesc) || '');
+        return metaTxt ? { tagName: 'META', getAttribute: (k) => (k === 'content' ? metaTxt : '') } : null;
+      }
+      if (sel.includes('description') || sel.includes('about')) {
+        let candidate = '';
+        if (descObj) {
+          if (sel.includes('description') && sel.includes('data-testid')) candidate = trimStr(descObj.testIdDesc);
+          else if (sel.includes('about')) candidate = trimStr(descObj.testIdAbout);
+          else candidate = trimStr(descObj.classDesc);
+        } else {
+          candidate = longestArrDesc;
+        }
+        return candidate ? { tagName: 'DIV', innerText: candidate, textContent: candidate } : null;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      if (sel.includes('feed-item') || sel.includes('item-layout')) {
+        return feedCards.map(wrapCard);
+      }
+      if (sel.includes('/item/')) {
+        return itemAnchors.map(wrapItemAnchor);
+      }
+      if (sel.includes('page=') || sel.includes('pagination')) {
+        return paginationItems.map((p) => ({
+          getAttribute: (k) => (k === 'href' ? trimStr(p?.href) : ''),
+          innerText: String(p?.text || ''),
+          textContent: String(p?.text || '')
+        }));
+      }
+      return [];
+    }
   };
 }
 
-export function buildAtomicStoragePatch(existingMap, incomingListings) {
-  const patch = {};
-  let addedCount = 0;
-  let updatedCount = 0;
-  const incoming = Array.isArray(incomingListings) ? incomingListings : [];
-  for (let i = 0; i < incoming.length; i++) {
-    const item = incoming[i];
-    const key = getListingStorageKey(item);
-    if (!key) continue;
-    const cur = (existingMap && existingMap[key]) || patch[key] || null;
-    if (!cur) {
-      patch[key] = { ...item };
-      addedCount++;
-    } else {
-      patch[key] = mergeSingleItem(cur, item);
-      updatedCount++;
-    }
-  }
-  return { patch, addedCount, updatedCount };
-}
+/**
+ * Extracts Pass 1 resale listings and pagination hints from captured Yad2 JSON network payloads.
+ * @param {any[]} payloads
+ * @param {string} pageUrl
+ * @param {string} [nowIso]
+ */
+export function extractListingsFromJsonPayloads(payloads, pageUrl, nowIso) {
+  const ts = trimStr(nowIso) || new Date().toISOString();
+  const origin = getOrigin(pageUrl);
+  const list = Array.isArray(payloads) ? payloads : (payloads ? [payloads] : []);
+  const collected = [];
+  let skippedCommercialCount = 0;
+  let totalResults = 0;
+  let totalPages = 0;
+  let currentPage = 0;
 
-export function collectListingsFromStorageMap(storageAll, legacyArrayKey) {
-  const map = new Map();
-  if (storageAll && typeof storageAll === 'object') {
-    const legacy = legacyArrayKey && Array.isArray(storageAll[legacyArrayKey]) ? storageAll[legacyArrayKey] : [];
-    for (let i = 0; i < legacy.length; i++) {
-      const k = getListingStorageKey(legacy[i]);
-      if (k) map.set(k, legacy[i]);
+  for (let i = 0; i < list.length; i++) {
+    const payload = list[i];
+    if (!payload || typeof payload !== 'object') continue;
+    const rawCandidates = collectCandidateItemsFromNextData(payload);
+    for (let j = 0; j < rawCandidates.length; j++) {
+      if (isCommercialNextItem(rawCandidates[j])) {
+        skippedCommercialCount++;
+        continue;
+      }
+      const norm = normalizeNextItem(rawCandidates[j], ts, origin);
+      if (norm) collected.push(norm);
     }
-    const keys = Object.keys(storageAll);
-    for (let i = 0; i < keys.length; i++) {
-      const k = keys[i];
-      if (!k.startsWith(ITEM_KEY_PREFIX)) continue;
-      const val = storageAll[k];
-      if (!val || typeof val !== 'object') continue;
-      map.set(k, mergeSingleItem(map.get(k), val));
-    }
-  }
-  const listings = Array.from(map.values());
-  const totalWithDescription = listings.filter((l) => trimStr(l.description).length >= 10).length;
-  return { listings, totalWithDescription };
-}
-
-export function mergeIntoExtensionBatch(existingListings, incomingListings) {
-  const map = new Map();
-  const prev = Array.isArray(existingListings) ? existingListings : [];
-  for (let i = 0; i < prev.length; i++) {
-    const item = prev[i];
-    if (!item) continue;
-    const k = item.sourceId || item.url || (item.address + '|' + item.price);
-    if (k) map.set(k, { ...item });
+    const pag = extractPaginationFromNextData(payload);
+    if (pag.totalResults > totalResults) totalResults = pag.totalResults;
+    if (pag.totalPages > totalPages) totalPages = pag.totalPages;
+    if (pag.currentPage > 0 && currentPage === 0) currentPage = pag.currentPage;
   }
 
-  let addedCount = 0;
-  let updatedCount = 0;
-  const incoming = Array.isArray(incomingListings) ? incomingListings : [];
-  for (let i = 0; i < incoming.length; i++) {
-    const item = incoming[i];
-    if (!item) continue;
-    const k = item.sourceId || item.url || (item.address + '|' + item.price);
-    if (!k) continue;
-
-    const cur = map.get(k);
-    if (!cur) {
-      map.set(k, { ...item });
-      addedCount++;
-    } else {
-      map.set(k, {
-        ...cur,
-        ...item,
-        price: item.price || cur.price,
-        sqm: item.sqm || cur.sqm,
-        rooms: item.rooms || cur.rooms,
-        floor: item.floor !== null && item.floor !== undefined ? item.floor : cur.floor,
-        street: item.street || cur.street,
-        houseNumber: item.houseNumber || cur.houseNumber,
-        city: item.city || cur.city,
-        neighbourhood: item.neighbourhood || cur.neighbourhood,
-        address: item.address || cur.address,
-        description: trimStr(item.description) || trimStr(cur.description),
-        capturedAt: item.capturedAt || cur.capturedAt
-      });
-      updatedCount++;
-    }
+  const listings = dedupeByKey(collected);
+  if (totalPages === 0 && totalResults > 0) {
+    totalPages = Math.max(1, Math.ceil(totalResults / 40));
   }
-
-  const listings = Array.from(map.values());
-  const totalWithDescription = listings.filter((l) => trimStr(l.description).length >= 10).length;
 
   return {
+    ok: listings.length > 0,
+    source: listings.length > 0 ? 'network_json' : 'none',
+    count: listings.length,
+    skippedCommercialCount,
     listings,
-    addedCount,
-    updatedCount,
-    totalWithDescription
+    pagination: {
+      totalResults,
+      totalPages,
+      currentPage
+    }
+  };
+}
+
+/**
+ * Extracts Pass 2 ad detail from captured Yad2 JSON network payloads.
+ * @param {any[]} payloads
+ * @param {string} pageUrl
+ * @param {string} [nowIso]
+ */
+export function extractAdDetailFromJsonPayloads(payloads, pageUrl, nowIso) {
+  const ts = trimStr(nowIso) || new Date().toISOString();
+  const origin = getOrigin(pageUrl);
+  const urlItemId = extractItemIdFromUrl(pageUrl);
+  const list = Array.isArray(payloads) ? payloads : (payloads ? [payloads] : []);
+  const candidates = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const payload = list[i];
+    if (!payload || typeof payload !== 'object') continue;
+    const raw = collectCandidateItemsFromNextData(payload);
+    for (let j = 0; j < raw.length; j++) {
+      if (isCommercialNextItem(raw[j])) continue;
+      const norm = normalizeNextItem(raw[j], ts, origin);
+      if (norm) candidates.push(norm);
+    }
+  }
+
+  if (candidates.length === 0) {
+    return { ok: false, source: 'none', listing: null };
+  }
+
+  const matching = urlItemId ? candidates.filter((c) => c.sourceId === urlItemId) : [];
+  const pool = matching.length > 0 ? matching : candidates;
+  const best = pool.slice().sort((a, b) => b.description.length - a.description.length)[0];
+  if (best && !best.url && pageUrl) best.url = pageUrl;
+  if (best && !best.sourceId && urlItemId) best.sourceId = urlItemId;
+
+  return {
+    ok: Boolean(best),
+    source: best ? 'network_json' : 'none',
+    listing: best || null
+  };
+}
+
+/**
+ * Combines `__NEXT_DATA__`, captured JSON network responses, and DOM fallback for a search page,
+ * guarding against stale SSR `__NEXT_DATA__` across client-side pagination.
+ * @param {object} [params]
+ */
+export function extractSearchPageData(params = {}) {
+  const p = params || {};
+  const pageUrl = trimStr(p.pageUrl);
+  const ts = trimStr(p.nowIso) || new Date().toISOString();
+  const doc = p.doc || (p.snapshot ? createDocFromSnapshot(p.snapshot) : null);
+  const prevSig = trimStr(p.prevPageSignature);
+
+  const docRes = doc
+    ? extractSearchListingsFromDoc(doc, pageUrl, ts, { preferDom: Boolean(p.preferDom) })
+    : { ok: false, source: 'none', count: 0, nextCount: 0, domCount: 0, skippedCommercialCount: 0, listings: [] };
+  const netRes = extractListingsFromJsonPayloads(p.networkPayloads || [], pageUrl, ts);
+
+  const docPag = doc
+    ? extractSearchPaginationMeta(doc, pageUrl)
+    : { searchKey: normalizeSearchKey(pageUrl), currentPage: 1, totalResults: 0, totalPages: 0 };
+
+  const netPag = netRes.pagination || { totalResults: 0, totalPages: 0, currentPage: 0 };
+  const paginationMeta = {
+    searchKey: docPag.searchKey || normalizeSearchKey(pageUrl),
+    currentPage: docPag.currentPage || netPag.currentPage || 1,
+    totalResults: Math.max(docPag.totalResults || 0, netPag.totalResults || 0),
+    totalPages: Math.max(docPag.totalPages || 0, netPag.totalPages || 0, docPag.currentPage || 1)
+  };
+  if (paginationMeta.totalPages === 0 && paginationMeta.totalResults > 0) {
+    paginationMeta.totalPages = Math.max(1, Math.ceil(paginationMeta.totalResults / 40));
+  }
+
+  let finalListings = [];
+  let finalSource = 'none';
+  let skippedCommercialCount = docRes.skippedCommercialCount || 0;
+
+  const docSig = buildListingsSignature(docRes.listings);
+  const netSig = buildListingsSignature(netRes.listings);
+  const nextDataIsStaleAcrossNav = Boolean(prevSig && docRes.source === 'next_data' && docSig === prevSig);
+
+  if (nextDataIsStaleAcrossNav) {
+    if (netRes.ok && netSig !== prevSig) {
+      finalListings = netRes.listings;
+      finalSource = 'network_json';
+      skippedCommercialCount = netRes.skippedCommercialCount;
+    } else if (doc) {
+      const domOnlyRes = extractSearchListingsFromDoc(doc, pageUrl, ts, { preferDom: true });
+      const domSig = buildListingsSignature(domOnlyRes.listings);
+      if (domOnlyRes.ok && domSig !== prevSig) {
+        finalListings = domOnlyRes.listings;
+        finalSource = domOnlyRes.source || 'dom_spa';
+        skippedCommercialCount = domOnlyRes.skippedCommercialCount;
+      } else {
+        finalListings = docRes.listings;
+        finalSource = docRes.source;
+      }
+    }
+  } else if (docRes.source === 'next_data') {
+    if (netRes.ok) {
+      finalListings = dedupeByKey([...docRes.listings, ...netRes.listings]);
+      finalSource = netSig !== docSig ? 'next_data+network_json' : 'next_data';
+      skippedCommercialCount = Math.max(docRes.skippedCommercialCount || 0, netRes.skippedCommercialCount || 0);
+    } else {
+      finalListings = docRes.listings;
+      finalSource = 'next_data';
+    }
+  } else if (netRes.ok) {
+    finalListings = docRes.ok ? dedupeByKey([...docRes.listings, ...netRes.listings]) : netRes.listings;
+    finalSource = 'network_json';
+    skippedCommercialCount = Math.max(docRes.skippedCommercialCount || 0, netRes.skippedCommercialCount || 0);
+  } else if (docRes.ok) {
+    finalListings = docRes.listings;
+    finalSource = docRes.source;
+  }
+
+  return {
+    ok: finalListings.length > 0,
+    source: finalSource,
+    count: finalListings.length,
+    nextCount: docRes.nextCount || 0,
+    domCount: docRes.domCount || 0,
+    networkCount: netRes.count || 0,
+    skippedCommercialCount,
+    listings: finalListings,
+    paginationMeta,
+    signature: buildListingsSignature(finalListings)
+  };
+}
+
+/**
+ * Combines `__NEXT_DATA__`, network JSON responses, and DOM fallback for a single Pass 2 ad page.
+ * Never extracts phone numbers or seller contact records.
+ * @param {object} [params]
+ */
+export function extractAdDetailData(params = {}) {
+  const p = params || {};
+  const pageUrl = trimStr(p.pageUrl);
+  const ts = trimStr(p.nowIso) || new Date().toISOString();
+  const doc = p.doc || (p.snapshot ? createDocFromSnapshot(p.snapshot) : null);
+
+  const docRes = doc ? extractAdDetailFromDoc(doc, pageUrl, ts) : { ok: false, source: 'none', listing: null };
+  const netRes = extractAdDetailFromJsonPayloads(p.networkPayloads || [], pageUrl, ts);
+
+  if (docRes.ok && netRes.ok && docRes.listing && netRes.listing) {
+    const a = docRes.listing;
+    const b = netRes.listing;
+    const bDescLonger = trimStr(b.description).length >= trimStr(a.description).length;
+    const merged = {
+      sourceId: b.sourceId || a.sourceId || extractItemIdFromUrl(pageUrl),
+      url: b.url || a.url || pageUrl,
+      address: b.address || a.address,
+      street: b.street || a.street,
+      houseNumber: b.houseNumber || a.houseNumber,
+      city: b.city || a.city,
+      neighbourhood: b.neighbourhood || a.neighbourhood,
+      price: b.price || a.price,
+      sqm: b.sqm || a.sqm,
+      rooms: b.rooms || a.rooms,
+      floor: b.floor !== null && b.floor !== undefined ? b.floor : a.floor,
+      description: bDescLonger ? trimStr(b.description) : trimStr(a.description),
+      capturedAt: b.capturedAt || a.capturedAt || ts
+    };
+    return {
+      ok: true,
+      source: bDescLonger && trimStr(b.description) ? 'network_json' : docRes.source,
+      listing: merged
+    };
+  }
+  if (netRes.ok && netRes.listing) {
+    return netRes;
+  }
+  return docRes;
+}
+
+const CHALLENGE_URL_RE = /(?:captcha|challenge|shieldsquare|perfdrive|radware|\/cdn-cgi\/l\/chk|\/cdn-cgi\/challenge)/i;
+const CHALLENGE_TITLE_RE = /(?:shieldsquare|radware|captcha|just a moment|attention required|access denied|verify you are|bot protection|human verification|אבטחת אתר|אימות גלישה|האם הינך אנושי|חסימת אבטחה)/i;
+const CHALLENGE_BODY_RE = /(?:shieldsquare|radware|captcha|recaptcha|hcaptcha|turnstile|cf-challenge|verify you are human|unusual traffic|automated requests|bot detection|אימות אנושי|האם אתה רובוט|זוהתה פעילות חריגה)/i;
+const LOGIN_URL_RE = /\/(?:login|signin|sign-in|auth\/login|account\/login)\b/i;
+const LOGIN_BODY_RE = /(?:התחברות לחשבון|התחבר כדי להמשיך|יש להתחבר|כניסה למערכת|log in to continue|sign in to continue)/i;
+
+/**
+ * Classifies whether a loaded Yad2 page requires human intervention before scraping continues.
+ * @param {object} [input]
+ */
+export function classifyYad2PageAnomaly(input = {}) {
+  const inp = input || {};
+  const httpStatus = Number(inp.httpStatus) || 0;
+  const url = trimStr(inp.url);
+  const title = trimStr(inp.title);
+  const bodyText = trimStr(inp.bodyText);
+  const hasChallengeWidget = Boolean(inp.hasChallengeWidget);
+  const hasLoginForm = Boolean(inp.hasLoginForm);
+  const mode = inp.mode === 'detail' ? 'detail' : 'search';
+  const extractedOk = Boolean(inp.extractedOk);
+  const listingsCount = Number(inp.listingsCount) || 0;
+  const detailListing = inp.detailListing || null;
+
+  if (httpStatus === 403 || httpStatus === 429) {
+    return {
+      blocked: true,
+      code: 'http_blocked',
+      httpStatus,
+      reasonHe: httpStatus === 429
+        ? 'חסימת קצב בקשות (HTTP 429 Too Many Requests) מיד2.'
+        : 'גישה נדחתה (HTTP 403 Forbidden) מיד2.'
+    };
+  }
+
+  if (
+    hasChallengeWidget ||
+    CHALLENGE_URL_RE.test(url) ||
+    CHALLENGE_TITLE_RE.test(title) ||
+    (!extractedOk && CHALLENGE_BODY_RE.test(bodyText))
+  ) {
+    return {
+      blocked: true,
+      code: 'captcha_or_challenge',
+      httpStatus,
+      reasonHe: 'זוהה אתגר אבטחה או CAPTCHA בעמוד יד2.'
+    };
+  }
+
+  if (LOGIN_URL_RE.test(url) || (!extractedOk && (hasLoginForm || LOGIN_BODY_RE.test(bodyText)))) {
+    return {
+      blocked: true,
+      code: 'login_wall',
+      httpStatus,
+      reasonHe: 'זוהתה חומת התחברות (Login Wall) בעמוד יד2.'
+    };
+  }
+
+  if (httpStatus >= 400) {
+    return {
+      blocked: true,
+      code: 'http_blocked',
+      httpStatus,
+      reasonHe: `שגיאת HTTP ${httpStatus} בטעינת עמוד יד2.`
+    };
+  }
+
+  if (mode === 'search' && (!extractedOk || listingsCount === 0)) {
+    return {
+      blocked: true,
+      code: 'empty_or_unexpected_structure',
+      httpStatus,
+      reasonHe: 'עמוד החיפוש ריק או חסר מבנה מודעות צפוי.'
+    };
+  }
+
+  if (
+    mode === 'detail' &&
+    (!extractedOk || !detailListing || (!trimStr(detailListing.description) && !(Number(detailListing.price) > 0) && !trimStr(detailListing.address)))
+  ) {
+    return {
+      blocked: true,
+      code: 'empty_or_unexpected_structure',
+      httpStatus,
+      reasonHe: 'עמוד המודעה ריק או חסר פרטי מודעה צפויים.'
+    };
+  }
+
+  return {
+    blocked: false,
+    code: null,
+    httpStatus: httpStatus || 200,
+    reasonHe: ''
   };
 }
 
@@ -1116,6 +1383,22 @@ export function computeSearchBreakEvenCeiling(neighborhoodNewPpsqm, options = {}
   };
 }
 
+export function hasReachedPriceThreshold(listings, thresholdPrice) {
+  const prices = (Array.isArray(listings) ? listings : [])
+    .map((l) => Number(l && l.price) || 0)
+    .filter((p) => p > 0);
+  const limit = Number(thresholdPrice) || 0;
+  if (prices.length === 0 || limit <= 0) {
+    return { reached: false, referencePrice: 0, maxPrice: 0 };
+  }
+  const referencePrice = prices.length <= 3 ? prices[prices.length - 1] : Math.max(...prices.slice(-3));
+  return {
+    reached: referencePrice >= limit,
+    referencePrice,
+    maxPrice: Math.max(...prices)
+  };
+}
+
 export function pickNextPagesToOpen(totalPages, capturedPages, maxBatch = 5) {
   const cap = Math.max(1, Math.min(5, Number(maxBatch) || 5));
   const captured = new Set(Array.isArray(capturedPages) ? capturedPages.map(Number) : []);
@@ -1143,26 +1426,28 @@ export function pickNextPagesToOpen(totalPages, capturedPages, maxBatch = 5) {
 }
 
 const Yad2PassiveParser = {
-  ITEM_KEY_PREFIX,
-  PAGE_META_KEY_PREFIX,
   extractItemIdFromUrl,
   isCommercialCardText,
   isCommercialNextItem,
+  buildListingsSignature,
+  createDocFromSnapshot,
   extractSearchListingsFromDoc,
   extractAdDetailFromDoc,
-  getListingStorageKey,
-  getPageMetaStorageKey,
-  buildAtomicStoragePatch,
-  collectListingsFromStorageMap,
-  collectSearchMetaFromStorageMap,
-  mergeIntoExtensionBatch,
+  extractListingsFromJsonPayloads,
+  extractAdDetailFromJsonPayloads,
+  extractSearchPageData,
+  extractAdDetailData,
+  classifyYad2PageAnomaly,
   parseSearchUrlParams,
   normalizeSearchKey,
   extractSearchPaginationMeta,
   computeSearchBreakEvenCeiling,
+  hasReachedPriceThreshold,
   pickNextPagesToOpen,
   buildFilteredSearchUrl,
   generateSearchSliceLinks
 };
+
+export const Yad2Parser = Yad2PassiveParser;
 
 export default Yad2PassiveParser;

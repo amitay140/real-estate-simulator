@@ -9,7 +9,7 @@
  *  - Normal vs Debug Mode (?debug=1 URL flag or runtime toggle)
  *  - Global window.onerror & unhandledrejection capture
  *  - Per-run Pipeline Scorecard (verified, apiErrors, retries, cacheHitRate, gisCallMs, etc.)
- *  - Extension log ingestion & Sync Health telemetry
+ *  - Playwright Yad2 collector health telemetry
  *  - Secret redaction + 1-click Debug Bundle builder
  */
 
@@ -118,18 +118,15 @@ export function createLogger(options = {}) {
   let persistTimer = null;
   let handlersInstalled = false;
   const listeners = new Set();
-  const ingestedExtIds = new Set();
 
-  let syncHealth = {
-    connected: false,
-    protocolVersion: 2,
-    extVersion: null,
-    recording: false,
-    lastSyncAt: null,
-    lastAckMsgId: null,
-    totalSynced: 0,
-    lastReason: null,
-    lastError: null
+  let collectorHealth = {
+    status: 'idle',
+    activeJobId: null,
+    lastRunAt: null,
+    searchPagesToday: 0,
+    adPagesToday: 0,
+    totalStored: 0,
+    pauseReason: null
   };
 
   const urlFlag = detectUrlDebugFlag(locationObj);
@@ -147,9 +144,6 @@ export function createLogger(options = {}) {
           for (let i = 0; i < logs.length; i++) {
             if (logs[i] && typeof logs[i].seq === 'number' && logs[i].seq > seq) {
               seq = logs[i].seq;
-            }
-            if (logs[i] && logs[i].extId) {
-              ingestedExtIds.add(logs[i].extId);
             }
           }
         }
@@ -227,7 +221,6 @@ export function createLogger(options = {}) {
         : (meta && typeof meta.durationMs === 'number' ? Math.round(meta.durationMs) : null),
       meta: meta !== undefined ? redactSecrets(meta) : null
     };
-    if (ex.extId) entry.extId = ex.extId;
 
     logs.push(entry);
     if (logs.length > maxEvents) {
@@ -388,40 +381,15 @@ export function createLogger(options = {}) {
     return list.length > 0 ? list[list.length - 1] : null;
   }
 
-  function ingestExtensionLogs(extLogs) {
-    if (!Array.isArray(extLogs) || extLogs.length === 0) return 0;
-    let added = 0;
-    for (let i = 0; i < extLogs.length; i++) {
-      const item = extLogs[i];
-      if (!item || typeof item !== 'object') continue;
-      const dedupKey = item.id || ((item.ts || '') + '|' + (item.module || 'ext') + '|' + (item.event || '') + '|' + (item.seq || ''));
-      if (ingestedExtIds.has(dedupKey)) continue;
-      ingestedExtIds.add(dedupKey);
-      if (ingestedExtIds.size > 1000) {
-        const first = ingestedExtIds.values().next().value;
-        ingestedExtIds.delete(first);
-      }
-      log(
-        item.level || 'info',
-        item.module || 'ext',
-        item.event || 'ext_event',
-        item.meta || null,
-        { ts: item.ts, durationMs: item.durationMs, extId: dedupKey }
-      );
-      added++;
-    }
-    return added;
+  function updateCollectorHealth(patch) {
+    if (!patch || typeof patch !== 'object') return { ...collectorHealth };
+    collectorHealth = Object.assign({}, collectorHealth, redactSecrets(patch));
+    notify('collector', collectorHealth);
+    return { ...collectorHealth };
   }
 
-  function updateSyncHealth(patch) {
-    if (!patch || typeof patch !== 'object') return { ...syncHealth };
-    syncHealth = Object.assign({}, syncHealth, redactSecrets(patch));
-    notify('sync', syncHealth);
-    return syncHealth;
-  }
-
-  function getSyncHealth() {
-    return { ...syncHealth };
+  function getCollectorHealth() {
+    return { ...collectorHealth };
   }
 
   function getLogs(filter = {}) {
@@ -460,7 +428,6 @@ export function createLogger(options = {}) {
 
   function clearLogs() {
     logs = [];
-    ingestedExtIds.clear();
     flushPersist();
     notify('clear', null);
   }
@@ -506,7 +473,7 @@ export function createLogger(options = {}) {
         language: nav.language || ''
       },
       stats: getStats(),
-      syncHealth: getSyncHealth(),
+      collectorHealth: getCollectorHealth(),
       runs: getRuns(),
       stateSnapshot: extra.stateSnapshot || null,
       cacheStats: extra.cacheStats || null,
@@ -537,9 +504,8 @@ export function createLogger(options = {}) {
     endRun,
     getRuns,
     getLatestRun,
-    ingestExtensionLogs,
-    updateSyncHealth,
-    getSyncHealth,
+    updateCollectorHealth,
+    getCollectorHealth,
     getLogs,
     getStats,
     clearLogs,
@@ -566,9 +532,8 @@ export const incRunMetric = defaultLogger.incRunMetric;
 export const endRun = defaultLogger.endRun;
 export const getRuns = defaultLogger.getRuns;
 export const getLatestRun = defaultLogger.getLatestRun;
-export const ingestExtensionLogs = defaultLogger.ingestExtensionLogs;
-export const updateSyncHealth = defaultLogger.updateSyncHealth;
-export const getSyncHealth = defaultLogger.getSyncHealth;
+export const updateCollectorHealth = defaultLogger.updateCollectorHealth;
+export const getCollectorHealth = defaultLogger.getCollectorHealth;
 export const getLogs = defaultLogger.getLogs;
 export const getStats = defaultLogger.getStats;
 export const clearLogs = defaultLogger.clearLogs;

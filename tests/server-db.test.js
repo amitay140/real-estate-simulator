@@ -363,7 +363,7 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
     }
   });
 
-  it('Client hydration barrier prevents premature PUT overwrite, replays queued extension sync, and flushes keepalive', async () => {
+  it('Client hydration barrier prevents premature PUT overwrite, preserves collector state, and flushes keepalive', async () => {
     const dir = makeTempDir();
     const distDir = path.join(dir, 'dist');
     fs.mkdirSync(distDir, { recursive: true });
@@ -390,13 +390,6 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
         dom.window.HTMLCanvasElement.prototype.getContext = () => null;
       }
 
-      const sentAck = [];
-      const origPostMessage = dom.window.postMessage.bind(dom.window);
-      dom.window.postMessage = (msg, targetOrigin) => {
-        if (msg && msg.type === 'RE_SIM_SYNC_ACK') sentAck.push(msg);
-        return origPostMessage(msg, targetOrigin || '*');
-      };
-
       const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
       const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
       const apiClient = createApiClient({ baseUrl: base, fetchImpl: globalThis.fetch, window: dom.window, logger });
@@ -410,17 +403,6 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
         enableServerLogs: false
       });
 
-      // Dispatch early extension sync BEFORE await app.readyPromise resolves!
-      app.dealRankerUI.handleExtensionSyncMessage(/** @type {any} */ ({
-        data: {
-          type: 'RE_SIM_EXTENSION_SYNC',
-          protocolVersion: 2,
-          msgId: 'early_boot_1',
-          listings: [{ sourceId: 'extNew1', street: 'הרואה', houseNumber: '22', city: 'רמת גן', price: 2480000, rooms: 3, sqm: 74 }]
-        }
-      }));
-      expect(sentAck).toHaveLength(0);
-
       await app.readyPromise;
       await new Promise((r) => setTimeout(r, 40));
 
@@ -428,9 +410,12 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       expect(store.getState().propertyPrice).toBe(3150000);
       expect(dom.window.document.getElementById('num-property-price').value).toBe('3150000');
 
-      // Queued extension sync was replayed, ACKed, and persisted alongside existing1!
-      expect(sentAck).toHaveLength(1);
-      expect(sentAck[0].ackMsgId).toBe('early_boot_1');
+      // Importing a new listing via client persists alongside existing1 in SQLite
+      app.dealRankerUI.importRawListings(
+        [{ sourceId: 'colNew1', street: 'הרואה', houseNumber: '22', city: 'רמת גן', price: 2480000, rooms: 3, sqm: 74 }],
+        'collector'
+      );
+      await new Promise((r) => setTimeout(r, 40));
       expect(db.getListings()).toHaveLength(2);
 
       // Modify slider via UI & loadPreset, then flush immediately and confirm SQLite persists
@@ -576,12 +561,16 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       });
 
       const progressEvents = [];
+      const itemEvents = [];
       const verifySseRes = await apiClient.verifyListings({
-        onProgress: (p) => progressEvents.push(p)
+        onProgress: (p) => progressEvents.push(p),
+        onItem: (it) => itemEvents.push(it)
       });
       expect(verifySseRes.ok).toBe(true);
       expect(verifySseRes.listings).toHaveLength(2);
-      expect(progressEvents).toHaveLength(2);
+      expect(progressEvents.length).toBeGreaterThanOrEqual(2);
+      expect(progressEvents.some((p) => p.completed === 2 && p.total === 2)).toBe(true);
+      expect(itemEvents).toHaveLength(2);
       expect(gisCitiesBboxRequested).toHaveLength(2);
       expect(db.getStats().gisCache).toBe(2);
 

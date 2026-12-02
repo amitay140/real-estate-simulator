@@ -92,12 +92,20 @@ export function createDebugUI(deps = {}) {
     const syncEl = getEl('dbg-sync-health');
 
     if (syncEl) {
-      const sh = appLogger.getSyncHealth();
-      if (sh && sh.connected) {
-        const count = sh.totalSynced ?? sh.totalStored ?? 0;
-        syncEl.innerHTML = `<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-300 text-[10.5px] tnum">Ext${sh.extVersion ? ' v' + escHtml(sh.extVersion) : ''} (P${escHtml(sh.protocolVersion)}) · ${count} מודעות</span>`;
+      const ch = appLogger.getCollectorHealth ? appLogger.getCollectorHealth() : null;
+      if (ch && ch.status && ch.status !== 'idle') {
+        const badgeCls = ch.status === 'paused_human'
+          ? 'bg-amber-500/15 border-amber-500/35 text-amber-300'
+          : (ch.status === 'running'
+              ? 'bg-indigo-500/15 border-indigo-500/35 text-indigo-300'
+              : 'bg-emerald-500/15 border-emerald-500/35 text-emerald-300');
+        const total = ch.totalStored ?? 0;
+        syncEl.innerHTML = `<span class="px-2 py-0.5 rounded border ${badgeCls} text-[10.5px] tnum">סורק יד2 (${escHtml(ch.status)}) · חיפוש ${ch.searchPagesToday ?? 0} · מודעות ${ch.adPagesToday ?? 0} · מאוחסנות ${total}</span>`;
       } else {
-        syncEl.innerHTML = '<span class="text-[10.5px] text-slate-500">תוסף לא מסונכרן עדיין</span>';
+        const total = ch?.totalStored ?? 0;
+        syncEl.innerHTML = total > 0
+          ? `<span class="text-[10.5px] text-slate-400 tnum">סורק יד2 מוכן · ${total} מודעות ב-SQLite</span>`
+          : '<span class="text-[10.5px] text-slate-500">סורק יד2 מוכן (ממתין להרצה ידנית)</span>';
       }
     }
 

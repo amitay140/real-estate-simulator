@@ -61,7 +61,7 @@ describe('AppLogger — Observability, Scorecard, Redaction & Extension Logs', (
     expect(Array.isArray(bundle.logs)).toBe(true);
   });
 
-  it('Pipeline Scorecard tracks metrics, cacheHitRate, and extension log dedup', () => {
+  it('Pipeline Scorecard tracks metrics, cacheHitRate, and collectorHealth telemetry', () => {
     const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
     const runId = logger.startRun('deal-ranker', { city: 'רמת גן' });
     logger.updateRun(runId, { total: 10, verified: 8, unverified: 2, gisInside: 3, gisCallMs: 140, benchmarksLoaded: 2 });
@@ -76,11 +76,16 @@ describe('AppLogger — Observability, Scorecard, Redaction & Extension Logs', (
     expect(done.gisCallMs).toBe(140);
     expect(done.retries).toBe(1);
 
-    const sampleExt = [
-      { id: 'ext_1', ts: '2026-11-28T10:00:00Z', level: 'info', module: 'ext-content', event: 'page_captured', meta: { count: 40 } },
-      { id: 'ext_2', ts: '2026-11-28T10:00:05Z', level: 'warn', module: 'ext-bridge', event: 'retry_sync', meta: {} }
-    ];
-    expect(logger.ingestExtensionLogs(sampleExt)).toBe(2);
-    expect(logger.ingestExtensionLogs(sampleExt)).toBe(0);
+    const ch = logger.updateCollectorHealth({
+      status: 'running',
+      activeJobId: 'yad2_test_1',
+      searchPagesToday: 4,
+      adPagesToday: 9,
+      totalStored: 42
+    });
+    expect(ch.status).toBe('running');
+    expect(logger.getCollectorHealth().searchPagesToday).toBe(4);
+    expect(logger.getCollectorHealth().totalStored).toBe(42);
+    expect(logger.buildDebugBundle().collectorHealth.activeJobId).toBe('yad2_test_1');
   });
 });

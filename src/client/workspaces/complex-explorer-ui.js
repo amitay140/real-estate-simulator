@@ -7,6 +7,8 @@
  * and reveals exact cadastral parcels (`gush/helka` + street addresses) inside each polygon.
  */
 
+import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
+
 function escHtml(str) {
   return String(str ?? '')
     .replace(/&/g, '&amp;')
@@ -79,18 +81,17 @@ export function createComplexExplorerUI(deps = {}) {
     }
   }
 
-  function setStatus(type, htmlMsg) {
-    const banner = getEl('cx-status-banner');
-    if (!banner) return;
-    banner.classList.remove('hidden');
-    const styles = {
-      info: 'bg-indigo-500/10 border-indigo-500/30 text-indigo-200',
-      loading: 'bg-[#13151c] border-indigo-500/40 text-indigo-200',
-      warn: 'bg-amber-500/10 border-amber-500/35 text-amber-200',
-      error: 'bg-rose-500/10 border-rose-500/35 text-rose-200'
-    };
-    banner.className = `rounded-xl px-4 py-3 text-xs border flex flex-wrap items-center justify-between gap-2 ${styles[type] || styles.info}`;
-    banner.innerHTML = htmlMsg;
+  const statusCtrl = createLiveStatusBanner({
+    getBannerEl: () => getEl('cx-status-banner'),
+    rolePrefix: 'complexes'
+  });
+
+  function setStatus(type, htmlMsg, loadingOpts = {}) {
+    if (type === 'loading') {
+      statusCtrl.setLoading(htmlMsg, loadingOpts);
+      return;
+    }
+    statusCtrl.setFinal(type, htmlMsg);
   }
 
   function populateCitySelector() {
@@ -149,7 +150,11 @@ export function createComplexExplorerUI(deps = {}) {
     renderComplexes();
   }
 
-  function setStageFilter(stageKey) {
+  /**
+   * @param {string} stageKey
+   * @param {{ skipHistory?: boolean }} [opts]
+   */
+  function setStageFilter(stageKey, opts = {}) {
     uiState.stageFilter = stageKey || 'all';
     const stages = ['all', 'approved_pre_permit', 'phased_execution', 'in_planning', 'completed_or_fully_permitted'];
     stages.forEach((s) => {
@@ -160,6 +165,9 @@ export function createComplexExplorerUI(deps = {}) {
         : 'px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition';
     });
     renderComplexes();
+    if (!opts?.skipHistory && typeof deps.onSubStateChanged === 'function') {
+      deps.onSubStateChanged();
+    }
   }
 
   function renderComplexes() {
@@ -325,14 +333,17 @@ export function createComplexExplorerUI(deps = {}) {
     }
     uiState.city = entry.key;
     updateCityYad2Link();
+    if (typeof deps.onSubStateChanged === 'function') {
+      deps.onSubStateChanged();
+    }
 
     const btn = getEl('cx-btn-load');
     uiState.isLoading = true;
-    if (btn) {
-      btn.disabled = true;
-      btn.textContent = 'טוען GIS...';
-    }
-    setStatus('loading', `שולף פוליגוני GIS וטבלת היתרים עבור <strong>${escHtml(entry.label)}</strong>...`);
+    setButtonBusy(btn, true, 'טוען GIS...', 'טען מתחמי פינוי-בינוי');
+    setStatus('loading', `שולף פוליגוני GIS וטבלת היתרים עבור <strong>${escHtml(entry.label)}</strong>...`, {
+      stageBadge: 'GIS ארצי',
+      resetClock: true
+    });
 
     try {
       const [gisRes, tabRes] = await Promise.all([
@@ -389,10 +400,7 @@ export function createComplexExplorerUI(deps = {}) {
       return null;
     } finally {
       uiState.isLoading = false;
-      if (btn) {
-        btn.disabled = false;
-        btn.textContent = 'טען מתחמי פינוי-בינוי';
-      }
+      setButtonBusy(btn, false, 'טוען GIS...', 'טען מתחמי פינוי-בינוי');
     }
   }
 
@@ -475,6 +483,33 @@ export function createComplexExplorerUI(deps = {}) {
     }
   }
 
+  function getRouteSnapshot() {
+    return {
+      complexCity: uiState.city || getEl('cx-city')?.value || 'רמת גן',
+      complexStage: uiState.stageFilter || 'all',
+      complexShowCompleted: Boolean(uiState.showCompleted)
+    };
+  }
+
+  function applyRouteState(route = {}) {
+    if (route.complexCity && marketEngine?.resolveCityCatalogEntry) {
+      const entry = marketEngine.resolveCityCatalogEntry(route.complexCity);
+      if (entry) {
+        uiState.city = entry.key;
+        const citySel = getEl('cx-city');
+        if (citySel) citySel.value = entry.key;
+        updateCityYad2Link();
+      }
+    }
+    uiState.showCompleted = Boolean(route.complexShowCompleted);
+    const showCompChk = getEl('cx-show-completed');
+    if (showCompChk) showCompChk.checked = uiState.showCompleted;
+    uiState.counts.total = uiState.showCompleted
+      ? uiState.counts.totalAll
+      : Math.max(0, uiState.counts.totalAll - uiState.counts.completedCount);
+    setStageFilter(route.complexStage || 'all', { skipHistory: true });
+  }
+
   function init() {
     populateCitySelector();
     renderComplexes();
@@ -483,6 +518,9 @@ export function createComplexExplorerUI(deps = {}) {
     if (citySel) {
       citySel.addEventListener('change', () => {
         updateCityYad2Link();
+        if (typeof deps.onSubStateChanged === 'function') {
+          deps.onSubStateChanged();
+        }
       });
     }
 
@@ -494,13 +532,13 @@ export function createComplexExplorerUI(deps = {}) {
           ? uiState.counts.totalAll
           : Math.max(0, uiState.counts.totalAll - uiState.counts.completedCount);
         renderComplexes();
+        if (typeof deps.onSubStateChanged === 'function') {
+          deps.onSubStateChanged();
+        }
       });
     }
 
     if (appStore && typeof appStore.on === 'function') {
-      appStore.on('extension:synced', () => {
-        refreshWs3CrossMatches();
-      });
       appStore.on('ranker:updated', () => {
         refreshWs3CrossMatches();
       });
@@ -515,12 +553,15 @@ export function createComplexExplorerUI(deps = {}) {
   return {
     init,
     setOverApi,
+    getRouteSnapshot,
+    applyRouteState,
     loadComplexes,
     setStageFilter,
     revealComplexParcels,
     inspectComplexParcel,
     refreshWs3CrossMatches,
     renderComplexes,
+    destroy: () => statusCtrl.destroy(),
     getState: () => uiState
   };
 }

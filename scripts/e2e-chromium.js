@@ -432,11 +432,118 @@ export async function runChromiumE2E() {
     maxRetries: 0
   });
 
+  // Deterministic mocked Yad2 collector so Chromium E2E never touches live yad2.co.il
+  const e2eCollectorJobs = new Map();
+  let e2eSavedSearches = [];
+  let e2eColConfig = {
+    minDelayMs: 8000,
+    maxDelayMs: 20000,
+    maxSearchPagesPerRun: 30,
+    maxAdPagesPerRun: 60,
+    maxSearchPagesPerDay: 30,
+    maxAdPagesPerDay: 60,
+    includePass2: true
+  };
+  const mockYad2Collector = {
+    getStatus: () => ({
+      ok: true,
+      mode: 'playwright-headed-chrome',
+      profileDir: path.join(tempDir, 'yad2-profile'),
+      config: e2eColConfig,
+      dailyQuota: { dayKey: '2026-12-01', searchPagesVisited: 0, adPagesVisited: 0, runsCount: 0 },
+      savedSearches: e2eSavedSearches,
+      activeJob: null
+    }),
+    saveConfig: (patch = {}) => {
+      if (patch.config) e2eColConfig = { ...e2eColConfig, ...patch.config };
+      if (Array.isArray(patch.savedSearches)) e2eSavedSearches = patch.savedSearches;
+      return { config: e2eColConfig, savedSearches: e2eSavedSearches };
+    },
+    startCollect: () => {
+      const jobId = 'e2e_col_1';
+      const listeners = new Set();
+      const job = {
+        id: jobId,
+        status: 'running',
+        history: [],
+        listeners
+      };
+      e2eCollectorJobs.set(jobId, job);
+      setTimeout(() => {
+        const upserted = db.upsertListings([{
+          sourceId: 'cdp1',
+          url: 'https://www.yad2.co.il/realestate/item/cdp1',
+          street: 'המבדיל',
+          houseNumber: '22',
+          city: 'רמת גן',
+          price: 1850000,
+          rooms: 3,
+          sqm: 68,
+          description: 'דירה שמורה ושקטה ללא דייר מוגן.'
+        }]);
+        const payload = {
+          jobId,
+          status: 'completed',
+          scorecard: {
+            runId: jobId,
+            type: 'yad2-collector',
+            status: 'completed',
+            searchPagesVisited: 1,
+            adPagesVisited: 1,
+            descriptionsCaptured: 1,
+            cacheHits: 0
+          },
+          dailyQuota: { dayKey: '2026-12-01', searchPagesVisited: 1, adPagesVisited: 1, runsCount: 1 },
+          listings: upserted.listings,
+          searchMeta: {}
+        };
+        job.status = 'completed';
+        job.history.push({ eventName: 'completed', payload });
+        const msg = `event: completed\ndata: ${JSON.stringify(payload)}\n\n`;
+        for (const fn of listeners) fn(msg);
+      }, 25);
+      return {
+        ok: true,
+        jobId,
+        status: 'running',
+        searchUrlsCount: 1,
+        streamUrl: `/api/yad2/jobs/${jobId}/stream`
+      };
+    },
+    getJob: (jobId) => e2eCollectorJobs.get(jobId) || null,
+    confirmHuman: () => ({ ok: true }),
+    cancelJob: () => ({ ok: true }),
+    subscribeJobStream: (jobId, res) => {
+      const job = e2eCollectorJobs.get(jobId);
+      if (!job) return false;
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache, no-transform',
+        Connection: 'keep-alive'
+      });
+      for (const h of job.history) {
+        res.write(`event: ${h.eventName}\ndata: ${JSON.stringify(h.payload)}\n\n`);
+      }
+      if (job.status === 'completed') {
+        res.end();
+        return true;
+      }
+      const fn = (chunk) => {
+        if (!res.writableEnded) res.write(chunk);
+        if (job.status === 'completed' && !res.writableEnded) res.end();
+      };
+      job.listeners.add(fn);
+      return true;
+    },
+    close: async () => {}
+  };
+
   const srv = createAppServer({
     rootDir,
     db,
     logger,
     agyPool,
+    yad2Collector: mockYad2Collector,
     overApi: serverOverApi,
     upstreamFetch: mockUpstreamFetch,
     port: 0,
@@ -465,48 +572,22 @@ export async function runChromiumE2E() {
       return /%$/.test(kpi) && canvas && canvas.width > 0 && canvas.height > 0 ? { kpi, width: canvas.width, height: canvas.height } : false;
     })()`, 12000);
 
-    // 2. Workspace 3 + Extension Sync + RE_SIM_SYNC_ACK + 2s Auto-Verify
+    // 2. Workspace 3 + In-App Yad2 Collector SSE + 2s Auto-Verify GIS result
     await cdp.evalValue(`(() => {
       document.getElementById('ws-tab-ranker').click();
-      window.__e2eSyncAcks = [];
-      window.addEventListener('message', (evt) => {
-        if (evt && evt.data && evt.data.type === 'RE_SIM_SYNC_ACK') {
-          window.__e2eSyncAcks.push(evt.data);
-        }
-      });
-      window.postMessage({
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        extVersion: '1.4.0',
-        msgId: 'cdp_sync_1',
-        recording: true,
-        listings: [{
-          sourceId: 'cdp1',
-          street: 'המבדיל',
-          houseNumber: '22',
-          city: 'רמת גן',
-          price: 1850000,
-          rooms: 3,
-          sqm: 68,
-          description: 'דירה שמורה ושקטה ללא דייר מוגן.'
-        }]
-      }, window.location.origin);
+      document.getElementById('dr-btn-collect-yad2').click();
       return true;
     })()`);
 
-    await cdp.waitFor('RE_SIM_SYNC_ACK & 2s Auto-Verify GIS result', `(async () => {
-      const ackOk = Array.isArray(window.__e2eSyncAcks) && window.__e2eSyncAcks.some((m) => m.ackMsgId === 'cdp_sync_1');
+    await cdp.waitFor('Yad2 Collector SSE & 2s Auto-Verify GIS result', `(async () => {
       const gisKpi = document.getElementById('dr-kpi-gis')?.textContent?.trim();
       const bodyText = document.getElementById('dr-table-body')?.textContent || '';
-      if (ackOk && gisKpi === '1' && bodyText.includes('6204/410')) return true;
+      if (gisKpi === '1' && bodyText.includes('6204/410')) return true;
       window.__e2eLastStage2 = {
-        ackOk,
-        ackCount: (window.__e2eSyncAcks || []).length,
         totalKpi: document.getElementById('dr-kpi-total')?.textContent?.trim(),
         gisKpi,
         statusText: document.getElementById('dr-status-banner')?.textContent?.trim(),
-        bodyText: bodyText.slice(0, 300),
-        exceptionsCount: 0
+        bodyText: bodyText.slice(0, 300)
       };
       return false;
     })()`, 10000).catch(async (err) => {
@@ -576,6 +657,28 @@ export async function runChromiumE2E() {
       const gushVal = document.getElementById('me-insp-gush')?.value;
       return Boolean(wsMarket && !wsMarket.classList.contains('hidden') && gushVal === '6204');
     })()`, 10000);
+
+    await cdp.waitFor('Inspector URL route updated atomically', `(() => {
+      return window.location.pathname === '/market/inspector'
+        && window.location.search.includes('gush=6204')
+        && window.location.search.includes('helka=410');
+    })()`, 5000);
+
+    await cdp.evalValue(`(() => { window.history.back(); return true; })()`);
+    await cdp.waitFor('Browser Back returns to Workspace 4 Complexes', `(() => {
+      const wsCx = document.getElementById('workspace-complexes');
+      return window.location.pathname === '/complexes'
+        && Boolean(wsCx && !wsCx.classList.contains('hidden'));
+    })()`, 5000);
+
+    await cdp.evalValue(`(() => { window.history.forward(); return true; })()`);
+    await cdp.waitFor('Browser Forward returns to Workspace 2 Inspector with Gush 6204', `(() => {
+      const wsMarket = document.getElementById('workspace-market');
+      const gushVal = document.getElementById('me-insp-gush')?.value;
+      return window.location.pathname === '/market/inspector'
+        && window.location.search.includes('gush=6204')
+        && Boolean(wsMarket && !wsMarket.classList.contains('hidden') && gushVal === '6204');
+    })()`, 5000);
 
     // 5. Debug Drawer + /api/logs Server Telemetry
     await cdp.evalValue(`(() => {

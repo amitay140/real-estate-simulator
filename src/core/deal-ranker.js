@@ -10,6 +10,15 @@ import defaultLogger from './app-logger.js';
 import { calcIsraeliPurchaseTax } from './sim-engine.js';
 import { computeDescriptionHash, evaluateCredibility, stripNegatedRiskPhrases } from './llm-ad-parser.js';
 import { resolveCityCatalogEntry } from './market-engine.js';
+import {
+  buildListingExplanation,
+  buildParcelTaintIndex,
+  cleanStreetName,
+  computeListingSpatialValuation,
+  indexPointParcels,
+  renderStandaloneExplainHtml,
+  resolveSpatialBenchmarkForRadius
+} from './spatial-valuation.js';
 
 export const DEFAULT_WAIT_HORIZONS = {
   approved: 6,
@@ -502,7 +511,24 @@ export async function prefetchNeighborhoodBenchmarks(listings, deps = {}) {
   }
 
   const yearFrom = (new Date().getFullYear() - 2) + '-01-01';
+  const totalPairs = uniquePairs.size;
+  let processedPairs = 0;
   for (const [key, info] of uniquePairs.entries()) {
+    if (typeof deps.onStageProgress === 'function') {
+      try {
+        deps.onStageProgress({
+          stage: 'benchmarks',
+          stageIndex: 1,
+          stagesTotal: 5,
+          subCompleted: processedPairs,
+          subTotal: totalPairs,
+          pct: 3 + Math.round((processedPairs / Math.max(1, totalPairs)) * 9),
+          messageHe: `שלב 1/5 · שולף מדדי שכונה מ-over.org.il (${processedPairs + 1}/${totalPairs}: ${info.candidates[0]})...`
+        });
+      } catch (cbErr) {
+        emitLog(deps, 'debug', 'benchmark_progress_cb_err', { error: cbErr?.message || String(cbErr) }, { runId: deps.runId || null });
+      }
+    }
     for (let c = 0; c < info.candidates.length; c++) {
       const cand = info.candidates[c];
       try {
@@ -536,6 +562,7 @@ export async function prefetchNeighborhoodBenchmarks(listings, deps = {}) {
         }, { runId: deps.runId || null });
       }
     }
+    processedPairs++;
   }
   return benchmarks;
 }
@@ -606,6 +633,7 @@ function buildVerifiedGovFromDossier(listing, dossier, rawDeals, marketEngine, n
     govMapUrl: summary.identity.govMapUrl,
     lat: Number.isFinite(lat) ? lat : null,
     lon: Number.isFinite(lon) ? lon : null,
+    statAreaCode: summary.socioEconomic.statAreaCode || null,
     buildingYearMin: minYear,
     buildingYearMax: maxYear,
     dwellings: summary.gazetteer.dwellings,
@@ -692,6 +720,12 @@ async function enrichSingleListing(listing, deps) {
       if (cached && cached.dossier && cached.cachedAt && (nowMs - cached.cachedAt) <= ttlMs) {
         if (deps._stats) deps._stats.cacheHits++;
         const rawDeals = Array.isArray(cached.rawDeals) ? cached.rawDeals : [];
+        const pkCached = cached.dossier?.identity?.gush && cached.dossier?.identity?.helka
+          ? `${cached.dossier.identity.gush}/${cached.dossier.identity.helka}`
+          : '';
+        if (pkCached && deps._cachedParcelDeals && !deps._cachedParcelDeals.has(pkCached)) {
+          deps._cachedParcelDeals.set(pkCached, rawDeals);
+        }
         return buildVerifiedGovFromDossier(listing, cached.dossier, rawDeals, marketEngine, nbBench, refOldPpsqm, refNewPpsqm, true);
       }
     } catch (err) {
@@ -707,6 +741,12 @@ async function enrichSingleListing(listing, deps) {
       if (deps._stats) deps._stats.cacheHits++;
       if (deps._parcelCacheDirty) deps._parcelCacheDirty.dirty = true;
       const rawDeals = Array.isArray(cached.rawDeals) ? cached.rawDeals : [];
+      const pkCached = cached.dossier?.identity?.gush && cached.dossier?.identity?.helka
+        ? `${cached.dossier.identity.gush}/${cached.dossier.identity.helka}`
+        : '';
+      if (pkCached && deps._cachedParcelDeals && !deps._cachedParcelDeals.has(pkCached)) {
+        deps._cachedParcelDeals.set(pkCached, rawDeals);
+      }
       return buildVerifiedGovFromDossier(listing, cached.dossier, rawDeals, marketEngine, nbBench, refOldPpsqm, refNewPpsqm, true);
     }
   }
@@ -814,7 +854,20 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
   const parcelCacheDirty = { dirty: false };
   const runStats = { cacheHits: 0, cacheMisses: 0, retries: 0, apiErrors: 0 };
 
-  const neighborhoodBenchmarks = d.neighborhoodBenchmarks || await prefetchNeighborhoodBenchmarks(list, { ...d, runId });
+  const emitProgress = (payload) => {
+    if (typeof d.onProgress !== 'function') return;
+    try {
+      d.onProgress({ completed: 0, total: list.length, ...payload });
+    } catch (cbErr) {
+      emitLog(d, 'warn', 'enrich_progress_callback_error', { error: cbErr && cbErr.message ? cbErr.message : String(cbErr) }, { runId });
+    }
+  };
+
+  const neighborhoodBenchmarks = d.neighborhoodBenchmarks || await prefetchNeighborhoodBenchmarks(list, {
+    ...d,
+    runId,
+    onStageProgress: emitProgress
+  });
   const benchmarksLoaded = Object.keys(neighborhoodBenchmarks || {}).length;
 
   const sharedDeps = {
@@ -823,6 +876,7 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
     neighborhoodBenchmarks,
     _addrCache: new Map(),
     _parcelDealsCache: new Map(),
+    _cachedParcelDeals: new Map(),
     _parcelCacheMap: parcelCacheMap,
     _parcelCacheDirty: parcelCacheDirty,
     _stats: runStats
@@ -833,18 +887,33 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
   let nextIdx = 0;
   let doneCount = 0;
 
+  if (list.length > 0) {
+    emitProgress({
+      stage: 'parcels',
+      stageIndex: 2,
+      stagesTotal: 5,
+      completed: 0,
+      total: list.length,
+      pct: 14,
+      messageHe: `שלב 2/5 · מאמת כתובות וגוש/חלקה ברשות המסים (0/${list.length})...`
+    });
+  }
+
   async function worker() {
     while (nextIdx < list.length) {
       const idx = nextIdx++;
       results[idx] = await enrichSingleListing(list[idx], sharedDeps);
       doneCount++;
-      if (typeof d.onProgress === 'function') {
-        try {
-          d.onProgress({ completed: doneCount, total: list.length, listing: results[idx] });
-        } catch (cbErr) {
-          emitLog(d, 'warn', 'enrich_progress_callback_error', { error: cbErr && cbErr.message ? cbErr.message : String(cbErr) }, { runId });
-        }
-      }
+      emitProgress({
+        stage: 'parcels',
+        stageIndex: 2,
+        stagesTotal: 5,
+        completed: doneCount,
+        total: list.length,
+        pct: 14 + Math.round((doneCount / Math.max(1, list.length)) * 42),
+        listing: results[idx],
+        messageHe: `שלב 2/5 · מאמת כתובות וגוש/חלקה ברשות המסים (${doneCount}/${list.length})...`
+      });
     }
   }
 
@@ -861,6 +930,7 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
   let gisCallMs = null;
   let gisFeatures = 0;
   let gisInside = 0;
+  let spatialEnriched = 0;
   if (overApi && marketEngine) {
     const verifiedItems = results.filter(
       (r) => r && r.gov && r.gov.status === 'verified' && Number.isFinite(r.gov.lon) && Number.isFinite(r.gov.lat)
@@ -905,6 +975,15 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
       }
 
       if (!servedFromGisAdapter) {
+        emitProgress({
+          stage: 'gis',
+          stageIndex: 3,
+          stagesTotal: 5,
+          completed: list.length,
+          total: list.length,
+          pct: 60,
+          messageHe: `שלב 3/5 · מצליב פוליגוני פינוי-בינוי והתחדשות עירונית (GIS) עבור ${coords.length} נכסים...`
+        });
         try {
           if (typeof overApi.getUrbanRenewalPolygonsInBbox === 'function') {
             const gisReqOpts = { runId };
@@ -974,6 +1053,224 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
         item.gov.gisComplex = gisComplex;
         item.gov.nearbyComplexes = gisMatches.nearby || [];
       }
+
+      if (typeof overApi.getParcelsAroundPoint === 'function' && verifiedItems.length > 0) {
+        try {
+          const gisFc = gisRes && gisRes.ok && gisRes.data ? gisRes.data : null;
+          const spatialReqOpts = { runId, ...(d.bypassHttpCache ? { bypassCache: true } : {}) };
+          const clusterMap = new Map();
+          for (let i = 0; i < verifiedItems.length; i++) {
+            const it = verifiedItems[i];
+            const gKey = Math.round(it.gov.lat * 800) + ':' + Math.round(it.gov.lon * 800);
+            if (!clusterMap.has(gKey)) {
+              clusterMap.set(gKey, { lat: it.gov.lat, lon: it.gov.lon });
+            }
+          }
+          const clusters = Array.from(clusterMap.values());
+          const tabPromise = typeof overApi.getUrbanRenewalTabularRows === 'function'
+            ? overApi.getUrbanRenewalTabularRows({ city: primaryCity, runId, ...(d.bypassHttpCache ? { bypassCache: true } : {}) }).catch((tabErr) => {
+              emitLog(d, 'warn', 'spatial_tabular_fetch_failed', { error: tabErr?.message || String(tabErr) }, { runId });
+              return { ok: false, data: [] };
+            })
+            : Promise.resolve({ ok: false, data: [] });
+
+          const allPointParcels = [];
+          emitProgress({
+            stage: 'spatial_ring',
+            stageIndex: 4,
+            stagesTotal: 5,
+            completed: list.length,
+            total: list.length,
+            subCompleted: 0,
+            subTotal: clusters.length,
+            pct: 66,
+            messageHe: `שלב 4/5 · ממפה חלקות שכנות ברדיוס מטרי (${clusters.length} אזורים)...`
+          });
+          for (let c = 0; c < clusters.length; c += 3) {
+            const batch = clusters.slice(c, c + 3);
+            const resList = await Promise.all(batch.map((pt) =>
+              overApi.getParcelsAroundPoint({ lat: pt.lat, lon: pt.lon, radiusMeters: 650, limit: 250, deals: true, statArea: true }, spatialReqOpts)
+                .catch((ptErr) => {
+                  emitLog(d, 'warn', 'spatial_point_fetch_failed', { error: ptErr?.message || String(ptErr) }, { runId });
+                  return { ok: false, data: [] };
+                })
+            ));
+            for (let rIdx = 0; rIdx < resList.length; rIdx++) {
+              const rr = resList[rIdx];
+              if (rr && rr.ok && Array.isArray(rr.data)) {
+                allPointParcels.push(...rr.data);
+              }
+            }
+            const clustersDone = Math.min(clusters.length, c + batch.length);
+            emitProgress({
+              stage: 'spatial_ring',
+              stageIndex: 4,
+              stagesTotal: 5,
+              completed: list.length,
+              total: list.length,
+              subCompleted: clustersDone,
+              subTotal: clusters.length,
+              pct: 66 + Math.round((clustersDone / Math.max(1, clusters.length)) * 12),
+              messageHe: `שלב 4/5 · ממפה חלקות שכנות ברדיוס מטרי (${clustersDone}/${clusters.length} אזורים)...`
+            });
+          }
+
+          const tabRes = await tabPromise;
+          const tabularRows = tabRes && tabRes.ok && Array.isArray(tabRes.data) ? tabRes.data : [];
+          const parcelsByKey = indexPointParcels(allPointParcels);
+
+          const targetGushes = new Set();
+          for (let i = 0; i < verifiedItems.length; i++) {
+            const vi = verifiedItems[i];
+            const g = vi.gov;
+            if (!g || !g.parcelKey) continue;
+            if (g.gush) targetGushes.add(String(g.gush));
+            const existingP = parcelsByKey.get(g.parcelKey);
+            const cleanedSt = cleanStreetName(vi.street || '');
+            parcelsByKey.set(g.parcelKey, {
+              parcelKey: g.parcelKey,
+              gush: g.gush,
+              helka: g.helka,
+              lon: g.lon,
+              lat: g.lat,
+              buildingYearMin: g.buildingYearMin ?? existingP?.buildingYearMin ?? null,
+              buildingYearMax: g.buildingYearMax ?? existingP?.buildingYearMax ?? null,
+              dwellings: g.dwellings ?? existingP?.dwellings ?? null,
+              statAreaCode: g.statAreaCode || existingP?.statAreaCode || null,
+              streets: Array.from(new Set([...(existingP?.streets || []), ...(cleanedSt ? [cleanedSt] : [])]))
+            });
+          }
+
+          const gushScores = new Map();
+          for (const parcel of parcelsByKey.values()) {
+            if (!parcel.gush) continue;
+            const weight = (parcel.dwellings && parcel.dwellings > 0) ? 3 : 1;
+            gushScores.set(parcel.gush, (gushScores.get(parcel.gush) || 0) + weight);
+          }
+          const rankedGushes = Array.from(gushScores.keys()).sort((a, b) => {
+            const aTarget = targetGushes.has(a) ? 1 : 0;
+            const bTarget = targetGushes.has(b) ? 1 : 0;
+            if (aTarget !== bTarget) return bTarget - aTarget;
+            return (gushScores.get(b) || 0) - (gushScores.get(a) || 0);
+          }).slice(0, 12);
+
+          const rawDealsMerged = [];
+          const dealDedup = new Set();
+          const addRawDeal = (rawDeal, fallbackGush, fallbackHelka) => {
+            if (!rawDeal || typeof rawDeal !== 'object') return;
+            const dg = trimStr(rawDeal.gush || fallbackGush);
+            const dh = trimStr(rawDeal.helka || rawDeal.chelka || fallbackHelka);
+            const sp = trimStr(rawDeal.sub_parcel || rawDeal.sub_chelka);
+            const dt = trimStr(rawDeal.date || rawDeal.deal_date);
+            const amt = rawDeal.amount ?? rawDeal.deal_amount ?? 0;
+            const area = rawDeal.area_sqm ?? rawDeal.asset_area ?? 0;
+            const sig = `${dg}/${dh}|${sp}|${dt}|${amt}|${area}`;
+            if (dealDedup.has(sig)) return;
+            dealDedup.add(sig);
+            rawDealsMerged.push({ ...rawDeal, ...(dg ? { gush: dg } : {}), ...(dh ? { helka: dh } : {}) });
+          };
+
+          if (typeof overApi.searchDeals === 'function' && rankedGushes.length > 0) {
+            emitProgress({
+              stage: 'spatial_deals',
+              stageIndex: 5,
+              stagesTotal: 5,
+              completed: list.length,
+              total: list.length,
+              subCompleted: 0,
+              subTotal: rankedGushes.length,
+              pct: 78,
+              messageHe: `שלב 5/5 · מנקה רעשי פ"ב ומחשב מקדם מיקרו-מיקום (${rankedGushes.length} גושים)...`
+            });
+            for (let gIdx = 0; gIdx < rankedGushes.length; gIdx += 3) {
+              const gBatch = rankedGushes.slice(gIdx, gIdx + 3);
+              const dResList = await Promise.all(gBatch.map((gCode) => {
+                const gParam = /^\d+$/.test(gCode) ? Number(gCode) : gCode;
+                return overApi.searchDeals({ gush: gParam, sort: 'date_desc' }, { maxRows: 400, pageSize: 200, runId, bypassCache: Boolean(d.bypassHttpCache) })
+                  .catch((gdErr) => {
+                    emitLog(d, 'warn', 'spatial_gush_deals_failed', { gush: gCode, error: gdErr?.message || String(gdErr) }, { runId });
+                    return { ok: false, data: [] };
+                  });
+              }));
+              for (let j = 0; j < dResList.length; j++) {
+                const dr = dResList[j];
+                if (dr && dr.ok && Array.isArray(dr.data)) {
+                  for (let k = 0; k < dr.data.length; k++) {
+                    addRawDeal(dr.data[k], gBatch[j], '');
+                  }
+                }
+              }
+              const gushesDone = Math.min(rankedGushes.length, gIdx + gBatch.length);
+              emitProgress({
+                stage: 'spatial_deals',
+                stageIndex: 5,
+                stagesTotal: 5,
+                completed: list.length,
+                total: list.length,
+                subCompleted: gushesDone,
+                subTotal: rankedGushes.length,
+                pct: 78 + Math.round((gushesDone / Math.max(1, rankedGushes.length)) * 20),
+                messageHe: `שלב 5/5 · מנקה רעשי פ"ב ומחשב מקדם מיקרו-מיקום (גוש ${gushesDone}/${rankedGushes.length})...`
+              });
+            }
+          }
+
+          for (const [pk, dpPromise] of sharedDeps._parcelDealsCache.entries()) {
+            try {
+              const dr = await dpPromise;
+              if (dr && dr.ok && Array.isArray(dr.data)) {
+                const [pg, ph] = pk.split('/');
+                for (let k = 0; k < dr.data.length; k++) {
+                  addRawDeal(dr.data[k], pg, ph);
+                }
+              }
+            } catch (dpErr) {
+              emitLog(d, 'debug', 'spatial_cached_parcel_deals_err', { pk, error: dpErr?.message || String(dpErr) }, { runId });
+            }
+          }
+          for (const [pk, cachedDealsList] of sharedDeps._cachedParcelDeals.entries()) {
+            const [pg, ph] = pk.split('/');
+            for (let k = 0; k < cachedDealsList.length; k++) {
+              addRawDeal(cachedDealsList[k], pg, ph);
+            }
+          }
+
+          const cleanedSpatial = marketEngine.cleanDeals(rawDealsMerged, {
+            includeResidentialLegacy: true,
+            applyIqrFilter: false
+          });
+          const taintIndex = buildParcelTaintIndex({
+            parcelsByKey,
+            gisFeatureCollection: gisFc,
+            tabularRows,
+            rawDeals: rawDealsMerged,
+            refTimestampMs: d.nowMs
+          });
+
+          for (let i = 0; i < verifiedItems.length; i++) {
+            const vi = verifiedItems[i];
+            const spatialSummary = computeListingSpatialValuation({
+              targetLon: vi.gov.lon,
+              targetLat: vi.gov.lat,
+              targetParcelKey: vi.gov.parcelKey,
+              targetStreet: vi.street,
+              targetRooms: vi.rooms,
+              targetStatArea: vi.gov.statAreaCode,
+              gush: vi.gov.gush,
+              helka: vi.gov.helka,
+              parcelsByKey,
+              cleanedDeals: cleanedSpatial.deals,
+              taintIndex,
+              gushesQueried: rankedGushes,
+              refTimestampMs: d.nowMs
+            });
+            vi.gov.spatial = spatialSummary;
+            if (spatialSummary.status === 'ok') spatialEnriched++;
+          }
+        } catch (spErr) {
+          emitLog(d, 'warn', 'spatial_enrichment_failed', { error: spErr && spErr.message ? spErr.message : String(spErr) }, { runId });
+        }
+      }
     }
   }
 
@@ -993,6 +1290,7 @@ export async function enrichListingsWithGovData(listings, deps = {}) {
     gisCallMs,
     gisFeatures,
     gisInside,
+    spatialEnriched,
     benchmarksLoaded,
     elapsedMs: Date.now() - tStart
   };
@@ -1081,6 +1379,8 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     offPlanDiscountPct: 0,
     waitHorizons: DEFAULT_WAIT_HORIZONS,
     conservativeAppreciation: 0,
+    valuationMode: 'spatial',
+    compRadiusMeters: 300,
     equityPct: 25,
     mortgageRate: 3.75,
     stockReturn: 10.0,
@@ -1094,6 +1394,8 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     ...(config || {})
   };
 
+  const requestedValuationMode = cfg.valuationMode === 'naive' ? 'naive' : 'spatial';
+  const compRadiusMeters = Math.max(100, Math.min(800, Number(cfg.compRadiusMeters) || 300));
   const horizons = { ...DEFAULT_WAIT_HORIZONS, ...(cfg.waitHorizons || {}) };
   const discountMult = 1 - (Number(cfg.offPlanDiscountPct) || 0) / 100;
   const fallbackNewPpsqm = (Number(cfg.neighborhoodNewPpsqm) || 0) * discountMult;
@@ -1116,7 +1418,7 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
   }
 
   const scored = list.map((item, idx) => {
-    const gov = item.gov || { ageClass: 'unknown', gisStatus: 'unknown', askingVsCompsPct: null };
+    const gov = item.gov ? { ...item.gov } : { ageClass: 'unknown', gisStatus: 'unknown', askingVsCompsPct: null };
     const reasons = [];
     const dataQualityWarnings = [];
     let disqualified = false;
@@ -1132,13 +1434,31 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
         : 'בניין חדש (2015+) — לא מועמד לפ"ב';
     }
 
-    const rawNewPpsqm = (gov.neighborhoodNewPpsqm && gov.neighborhoodNewPpsqm > 0)
+    const spatialResolved = (requestedValuationMode === 'spatial' && gov.spatial?.status === 'ok')
+      ? resolveSpatialBenchmarkForRadius(gov.spatial, compRadiusMeters)
+      : null;
+    const activeValuationMode = spatialResolved?.ok ? 'spatial' : 'naive';
+
+    const naiveNewPpsqm = (gov.neighborhoodNewPpsqm && gov.neighborhoodNewPpsqm > 0)
       ? gov.neighborhoodNewPpsqm
       : (Number(cfg.neighborhoodNewPpsqm) || 0);
+    const rawNewPpsqm = activeValuationMode === 'spatial'
+      ? ((spatialResolved.newLocPpsqm && spatialResolved.newLocPpsqm > 0)
+        ? spatialResolved.newLocPpsqm
+        : naiveNewPpsqm * (spatialResolved.lambdaNew || 1))
+      : naiveNewPpsqm;
     const effectiveNewPpsqm = rawNewPpsqm * discountMult;
-    const refOldPpsqm = (gov.neighborhoodOldPpsqm && gov.neighborhoodOldPpsqm > 0)
+
+    const naiveOldPpsqm = (gov.neighborhoodOldPpsqm && gov.neighborhoodOldPpsqm > 0)
       ? gov.neighborhoodOldPpsqm
       : ((gov.parcelMedianPpsqm && gov.parcelMedianPpsqm > 0) ? gov.parcelMedianPpsqm : (fallbackNewPpsqm > 0 ? fallbackNewPpsqm * 0.78 : 28000));
+    const refOldPpsqm = (activeValuationMode === 'spatial' && spatialResolved.pureOldLocPpsqm && spatialResolved.pureOldLocPpsqm > 0)
+      ? spatialResolved.pureOldLocPpsqm
+      : naiveOldPpsqm;
+
+    if (refOldPpsqm > 0 && item.askingPpsqm > 0) {
+      gov.askingVsCompsPct = ((item.askingPpsqm - refOldPpsqm) / refOldPpsqm) * 100;
+    }
 
     let isSuspiciousPrice = false;
     if (!disqualified && item.askingPpsqm > 0 && refOldPpsqm > 0 && item.askingPpsqm < refOldPpsqm * 0.55) {
@@ -1195,12 +1515,25 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
       reasons.push(gov.ageClass === 'verified_old' ? 'בניין ישן מאומת מחוץ ל-GIS (' + horizons.outsideOld + ' ש׳)' : 'כתובת לא מאומתת — אופק שמרני (' + horizons.outsideOld + ' ש׳)');
     }
 
+    const pureOldFloorValue = effectiveSqm > 0 && refOldPpsqm > 0
+      ? Math.round(effectiveSqm * refOldPpsqm)
+      : null;
     const expectedNewValue = !noPb && effectiveNewPpsqm > 0 && effectiveSqm > 0
       ? (effectiveSqm + usedExtraSqm) * effectiveNewPpsqm
       : null;
     const impliedPbUpliftPct = expectedNewValue && item.price > 0
       ? ((expectedNewValue - item.price) / item.price) * 100
       : 0;
+    const impliedHopeSharePct = (!noPb && pureOldFloorValue && expectedNewValue && expectedNewValue > pureOldFloorValue * 1.03 && item.price > 0)
+      ? ((item.price - pureOldFloorValue) / (expectedNewValue - pureOldFloorValue)) * 100
+      : null;
+
+    const isHighHopeShare = Boolean(activeValuationMode === 'spatial' && impliedHopeSharePct !== null && impliedHopeSharePct > 55);
+    if (isHighHopeShare) {
+      dataQualityWarnings.push(
+        'גילום פ"ב גבוה (' + Math.round(impliedHopeSharePct) + '% מפוטנציאל ההשבחה כבר במחיר המבוקש)'
+      );
+    }
 
     const credibility = evaluateCredibility({ ...item, gov });
     const credibilityStatus = credibility.status;
@@ -1231,6 +1564,18 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     }
 
     let simMetrics = {
+      valuationMode: activeValuationMode,
+      requestedValuationMode,
+      compRadiusMeters,
+      radiusUsedMeters: spatialResolved ? spatialResolved.radiusUsedMeters : null,
+      expandedRing: spatialResolved ? Boolean(spatialResolved.expandedRing) : false,
+      pureOldFloorValue,
+      usedOldPpsqm: Math.round(refOldPpsqm || 0),
+      impliedHopeSharePct,
+      microLocationPct: spatialResolved ? spatialResolved.microLocationPct : null,
+      lambdaLoc: spatialResolved ? spatialResolved.lambdaLoc : null,
+      pbTaintedExcludedCount: spatialResolved ? spatialResolved.pbTaintedCount : 0,
+      askingVsCompsPct: gov.askingVsCompsPct ?? null,
       inferredPbYear,
       evalYear: null,
       noPb,
@@ -1286,8 +1631,17 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
         pbYear: evalYear,
         noPb
       });
+
+      let noPbAppreciation = cfg.conservativeAppreciation;
+      if (activeValuationMode === 'spatial' && cfg.conservativeAppreciation === 0 && pureOldFloorValue && item.price > pureOldFloorValue) {
+        noPbAppreciation = Math.max(-15, (Math.pow(pureOldFloorValue / item.price, 1 / evalYear) - 1) * 100);
+      }
       const noPbSim = cfg.runSimulation({
         ...baseOverrides,
+        advanced: {
+          ...baseOverrides.advanced,
+          appreciation: noPbAppreciation
+        },
         noPb: true
       });
 
@@ -1295,14 +1649,10 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
       const rowNoPb = noPbSim.yearsData[evalYear - 1];
 
       simMetrics = {
+        ...simMetrics,
         inferredPbYear: noPb ? null : evalYear,
         evalYear,
         noPb,
-        usedExtraSqm,
-        effectiveSqm,
-        usedNewPpsqm: Math.round(effectiveNewPpsqm),
-        expectedNewValue,
-        impliedPbUpliftPct,
         pbIrrPct: rowPb.cagrTotalCapital,
         stockIrrPct: rowPb.cagrStock,
         irrSpreadPct: rowPb.cagrTotalCapital - rowPb.cagrStock,
@@ -1338,6 +1688,9 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     }
     if (hasSevereRedFlag && (dealGrade === 'A' || dealGrade === 'B')) {
       dealGrade = 'C';
+    }
+    if (isHighHopeShare && dealGrade === 'A') {
+      dealGrade = 'B';
     }
 
     return {
@@ -1511,7 +1864,10 @@ const DealRanker = {
   detectSevereRedFlags,
   isSilentGisAlphaListing,
   scoreAndRankListings,
-  buildExecutiveVerdict
+  buildExecutiveVerdict,
+  buildListingExplanation,
+  renderStandaloneExplainHtml
 };
 
+export { buildListingExplanation, renderStandaloneExplainHtml };
 export default DealRanker;

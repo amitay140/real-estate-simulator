@@ -6,10 +6,9 @@ import path from 'node:path';
 
 import { createAppDb } from '../src/server/db.js';
 import { createAppServer } from '../src/server/index.js';
-import { createAgyPool, DEFAULT_AGY_MODEL, resolveAgyBinary } from '../src/server/agy-pool.js';
+import { createAgyPool, DEFAULT_AGY_MODEL, normalizeAgyModel, resolveAgyBinary } from '../src/server/agy-pool.js';
 import { createServerLogger } from '../src/server/logger.js';
 import { computeDescriptionHash } from '../src/core/llm-ad-parser.js';
-import { runAnalyzeAdsCli } from '../scripts/analyze-ads-cli.js';
 
 const tempDirs = [];
 
@@ -104,14 +103,16 @@ function createMockSpawn({ delayMs = 20, handler = null } = {}) {
   };
 }
 
-describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI', () => {
-  it('resolveAgyBinary & getStatus expose default gemini-3.8-flash-low and cap concurrency', () => {
+describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming & Caching', () => {
+  it('resolveAgyBinary, normalizeAgyModel & getStatus expose default gemini-4-hydrogen-low and cap concurrency', () => {
     const dir = makeTempDir();
     const fakeBin = path.join(dir, 'agy');
     fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 
     expect(resolveAgyBinary({ agyBin: fakeBin })).toBe(fakeBin);
     expect(resolveAgyBinary({ agyBin: path.join(dir, 'missing-agy') })).toBeNull();
+    expect(normalizeAgyModel('gemini-3.8-flash-low')).toBe('gemini-4-hydrogen-low');
+    expect(normalizeAgyModel('gemini-3.8-flash-medium')).toBe('gemini-4-hydrogen-medium');
 
     const pool = createAgyPool({ agyBin: fakeBin, cpuCount: 8, rootDir: dir });
     const status = pool.getStatus();
@@ -119,9 +120,9 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
     expect(status.available).toBe(true);
     expect(status.binPath).toBe(fakeBin);
     expect(status.defaultModel).toBe(DEFAULT_AGY_MODEL);
-    expect(status.defaultModel).toBe('gemini-3.8-flash-low');
+    expect(status.defaultModel).toBe('gemini-4-hydrogen-low');
     expect(status.defaultConcurrency).toBe(4);
-    expect(status.models).toContain('gemini-3.8-flash-low');
+    expect(status.models).toContain('gemini-4-hydrogen-low');
     pool.close();
   });
 
@@ -174,7 +175,7 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
       const calls = mockSpawn.getCalls();
       expect(calls).toHaveLength(6);
       for (const c of calls) {
-        expect(c.model).toBe('gemini-3.8-flash-low');
+        expect(c.model).toBe('gemini-4-hydrogen-low');
         expect(c.opts.cwd).toBe(path.join(dir, 'data/agy-sandbox'));
         expect(fs.existsSync(c.opts.cwd)).toBe(true);
         expect(c.opts.detached).toBe(true);
@@ -344,7 +345,7 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
       expect(stRes.status).toBe(200);
       const stBody = await stRes.json();
       expect(stBody.available).toBe(true);
-      expect(stBody.defaultModel).toBe('gemini-3.8-flash-low');
+      expect(stBody.defaultModel).toBe('gemini-4-hydrogen-low');
 
       // 1. Dry-run SSE streaming
       const dryRes = await fetch(`${base}/api/analyze-agy`, {
@@ -394,29 +395,88 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming, Caching & CLI
     }
   });
 
-  it('scripts/analyze-ads-cli.js --dry-run enriches shortlist JSON and skips cached descriptions', async () => {
+  it('Falls back to default CLI model once on invalid model selection and exposes scorecard.lastError when failing', async () => {
     const dir = makeTempDir();
-    const inputPath = path.join(dir, 'shortlist-for-llm.json');
-    const outPath = path.join(dir, 'shortlist-for-llm-enriched.json');
-    fs.writeFileSync(inputPath, JSON.stringify({
-      listings: [
-        {
-          canonicalId: 'yad2:cli1',
-          address: 'החשמונאים 10, רמת גן',
-          price: 2150000,
-          sqm: 70,
-          rooms: 3,
-          description: 'דירה לשיפוץ עם תב"ע מאושרת ותוספת 12 מ"ר.'
-        }
-      ]
-    }), 'utf8');
+    const fakeBin = path.join(dir, 'agy');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const db = createAppDb({ dbPath: path.join(dir, 'fallback.db') });
 
-    const exitCode = await runAnalyzeAdsCli([inputPath, '--dry-run'], { rootDir: dir, staggerMs: 0 });
-    expect(exitCode).toBe(0);
-    expect(fs.existsSync(outPath)).toBe(true);
-    const enriched = JSON.parse(fs.readFileSync(outPath, 'utf8'));
-    expect(enriched.listings[0].llm.pb_stage_claimed).toBe('approved');
-    expect(enriched.listings[0].llm.condition).toBe('needs_renovation');
+    db.upsertListings([{
+      sourceId: 'fb1',
+      street: 'ביאליק',
+      houseNumber: '10',
+      city: 'רמת גן',
+      price: 2100000,
+      rooms: 3,
+      sqm: 68,
+      description: 'בניין עם תב"ע מאושרת'
+    }]);
+
+    // 1. First call rejects --model -> automatically retries omitting --model (--effort low) and succeeds
+    const mockFallbackSpawn = createMockSpawn({
+      delayMs: 5,
+      handler: ({ args, canonicalId }) => {
+        if (args.includes('--model')) {
+          return { code: 1, stderr: 'error: invalid model selection: model foo-bad is not recognized as a known model' };
+        }
+        return {
+          code: 0,
+          stdout: JSON.stringify({
+            canonicalId,
+            pb_stage_claimed: 'approved',
+            claimed_extra_sqm: 12,
+            claimed_developer: null,
+            condition: 'livable',
+            red_flags: [],
+            summary_he: 'תוצאה אחרי נפילה לברירת מחדל.'
+          })
+        };
+      }
+    });
+
+    const pool1 = createAgyPool({
+      db,
+      rootDir: dir,
+      agyBin: fakeBin,
+      staggerMs: 0,
+      spawnImpl: mockFallbackSpawn.spawnImpl
+    });
+    const j1 = pool1.startJob({ model: 'foo-bad', limit: 1 });
+    while (pool1.getJob(j1.jobId)?.status === 'running') {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const snap1 = pool1.getJob(j1.jobId);
+    expect(snap1?.succeeded).toBe(1);
+    expect(snap1?.failed).toBe(0);
+    const calls1 = mockFallbackSpawn.getCalls();
+    expect(calls1).toHaveLength(2);
+    expect(calls1[0].model).toBe('foo-bad');
+    expect(calls1[1].model).toBeNull();
+    expect(calls1[1].args).toContain('--effort');
+    pool1.close();
+
+    // 2. When fallback also fails, scorecard reports status=error, failed=1, lastError
+    const mockErrSpawn = createMockSpawn({
+      delayMs: 5,
+      handler: () => ({ code: 1, stderr: 'authentication token expired' })
+    });
+    const pool2 = createAgyPool({
+      db,
+      rootDir: dir,
+      agyBin: fakeBin,
+      staggerMs: 0,
+      spawnImpl: mockErrSpawn.spawnImpl
+    });
+    const j2 = pool2.startJob({ force: true, limit: 1 });
+    while (pool2.getJob(j2.jobId)?.status === 'running') {
+      await new Promise((r) => setTimeout(r, 15));
+    }
+    const snap2 = pool2.getJob(j2.jobId);
+    expect(snap2?.scorecard?.status).toBe('error');
+    expect(snap2?.scorecard?.failed).toBe(1);
+    expect(snap2?.scorecard?.lastError).toContain('authentication token expired');
+    pool2.close();
+    db.close();
   });
 
   it('SSE stream emits event: cancelled even when child exits asynchronously after cancelJob', async () => {

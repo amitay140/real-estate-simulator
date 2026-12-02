@@ -1,13 +1,11 @@
 /**
  * src/core/llm-ad-parser.js
  * Unified LLM Ad Description Parser, Description Hasher, Schema Normalizer,
- * Credibility Cross-Checker, CLI Output Extractor, and Gemini API Fallback.
+ * Credibility Cross-Checker, and CLI Output Extractor.
  *
- * Pure ES Module (shared between Node server agy-pool, CLI script, browser & Vitest).
+ * Pure ES Module (shared between Node server agy-pool, browser & Vitest).
  */
 import defaultLogger from './app-logger.js';
-
-export const SESSION_KEY_STORAGE = 're_sim_gemini_api_key_session';
 
 export const VALID_PB_STAGES = [
   'none',
@@ -168,33 +166,6 @@ export function buildSingleAdPrompt(listing) {
   ].join('\n');
 }
 
-export function buildExtractionPrompt(listings, options = {}) {
-  const compact = (Array.isArray(listings) ? listings : []).map((l) => ({
-    canonicalId: l.canonicalId || l.sourceId || '',
-    address: l.displayAddress || l.address || '',
-    price: l.price || 0,
-    sqm: l.sqm || 0,
-    rooms: l.rooms || 0,
-    description: trimStr(l.description).slice(0, 1500)
-  }));
-
-  const lines = [
-    'You are an objective Israeli real-estate underwriting analyst.',
-    'Extract ONLY facts explicitly stated in each listing description. Do NOT guess or invent.'
-  ];
-  if (options.noTools) {
-    lines.push('Do NOT call any tools or read any files. Respond directly with JSON only.');
-  }
-  lines.push(
-    'ALWAYS check for and tag special occupancy/ownership risks in `red_flags` in Hebrew: "דייר מוגן", "זכות מגורים ללא שכירות", "דמי מפתח", "בעלות חלקית", "כונס נכסים", "מושכרת לטווח ארוך", "חריגת בנייה", "קומת קרקע", "ללא מעלית".',
-    'Map `pb_stage_claimed` strictly to: "none", "early_talk", "signatures", "developer_selected", "deposited", "approved", "permit_soon".',
-    'Return strictly valid JSON with shape: { "results": [ { "canonicalId": string, "pb_stage_claimed": "none"|"early_talk"|"signatures"|"developer_selected"|"deposited"|"approved"|"permit_soon", "claimed_extra_sqm": number|null, "claimed_developer": string|null, "condition": "renovated"|"livable"|"needs_renovation"|"unknown", "red_flags": string[], "summary_he": string } ] }.',
-    'Listings:',
-    JSON.stringify(compact, null, 2)
-  );
-  return lines.join('\n');
-}
-
 export function parseJsonResponseText(text) {
   const raw = trimStr(text);
   if (!raw) return null;
@@ -327,115 +298,7 @@ export function dryRunExtract(listings) {
   });
 }
 
-export async function analyzeListingsWithGeminiApi(listings, options = {}) {
-  const opts = options || {};
-  const apiKey = trimStr(opts.apiKey);
-  const model = trimStr(opts.model) || 'gemini-2.5-flash';
-  const fetchImpl = opts.fetchImpl || (typeof fetch === 'function' ? fetch.bind(globalThis) : null);
-
-  if (!apiKey) {
-    return { ok: false, error: 'נדרש מפתח Gemini API (או השתמש בסקריפט agy המקומי ללא מפתח).', enrichedByCanonicalId: {} };
-  }
-  if (!fetchImpl) {
-    return { ok: false, error: 'fetch אינו זמין בסביבה זו.', enrichedByCanonicalId: {} };
-  }
-
-  const eligible = (Array.isArray(listings) ? listings : []).filter((l) => trimStr(l && l.description).length >= 5);
-  if (eligible.length === 0) {
-    return { ok: false, error: 'אין מודעות עם טקסט תיאור (Pass 2) לניתוח.', enrichedByCanonicalId: {} };
-  }
-
-  const url = 'https://generativelanguage.googleapis.com/v1beta/models/' + encodeURIComponent(model) + ':generateContent?key=' + encodeURIComponent(apiKey);
-  const prompt = buildExtractionPrompt(eligible);
-
-  let resp;
-  try {
-    resp = await fetchImpl(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ role: 'user', parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.1,
-          responseMimeType: 'application/json'
-        }
-      })
-    });
-  } catch (err) {
-    return { ok: false, error: 'שגיאת רשת מול Gemini API: ' + (err && err.message ? err.message : String(err)), enrichedByCanonicalId: {} };
-  }
-
-  if (!resp || !resp.ok) {
-    return { ok: false, error: 'Gemini API החזיר שגיאה HTTP ' + (resp ? resp.status : 'unknown'), enrichedByCanonicalId: {} };
-  }
-
-  let json;
-  try {
-    json = await resp.json();
-  } catch (err) {
-    logLlm('warn', 'gemini_json_parse_failed', { error: err && err.message ? err.message : String(err) });
-    return { ok: false, error: 'תגובת Gemini API אינה JSON תקין.', enrichedByCanonicalId: {} };
-  }
-
-  const partText =
-    json &&
-    json.candidates &&
-    json.candidates[0] &&
-    json.candidates[0].content &&
-    json.candidates[0].content.parts &&
-    json.candidates[0].content.parts[0] &&
-    json.candidates[0].content.parts[0].text;
-
-  const parsed = parseJsonResponseText(partText);
-  const rows = parsed && Array.isArray(parsed.results) ? parsed.results : (Array.isArray(parsed) ? parsed : []);
-  if (rows.length === 0) {
-    return { ok: false, error: 'המודל לא החזיר רשומות מנותחות בפורמט הצפוי.', enrichedByCanonicalId: {} };
-  }
-
-  const map = {};
-  for (let i = 0; i < rows.length; i++) {
-    const r = rows[i];
-    const cid = trimStr(r && r.canonicalId);
-    if (!cid) continue;
-    map[cid] = normalizeLlmResult(r);
-  }
-
-  return {
-    ok: true,
-    analyzedCount: eligible.length,
-    matchedCount: Object.keys(map).length,
-    enrichedByCanonicalId: map
-  };
-}
-
-export function getSessionApiKey(storageOverride) {
-  try {
-    const s = storageOverride !== undefined
-      ? storageOverride
-      : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
-    return s && typeof s.getItem === 'function' ? (s.getItem(SESSION_KEY_STORAGE) || '') : '';
-  } catch (e) {
-    logLlm('warn', 'session_key_read_failed', { error: e && e.message ? e.message : String(e) });
-    return '';
-  }
-}
-
-export function setSessionApiKey(key, storageOverride) {
-  try {
-    const s = storageOverride !== undefined
-      ? storageOverride
-      : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
-    if (!s || typeof s.setItem !== 'function') return;
-    const clean = trimStr(key);
-    if (clean) s.setItem(SESSION_KEY_STORAGE, clean);
-    else if (typeof s.removeItem === 'function') s.removeItem(SESSION_KEY_STORAGE);
-  } catch (e) {
-    logLlm('warn', 'session_key_write_failed', { error: e && e.message ? e.message : String(e) });
-  }
-}
-
 const LlmAdParser = {
-  SESSION_KEY_STORAGE,
   VALID_PB_STAGES,
   VALID_CONDITIONS,
   STAGE_LABELS_HE,
@@ -445,14 +308,10 @@ const LlmAdParser = {
   normalizeLlmResult,
   evaluateCredibility,
   buildSingleAdPrompt,
-  buildExtractionPrompt,
   parseJsonResponseText,
   extractResultsFromCliOutput,
   extractSingleResultFromCliOutput,
-  dryRunExtract,
-  analyzeListingsWithGeminiApi,
-  getSessionApiKey,
-  setSessionApiKey
+  dryRunExtract
 };
 
 export default LlmAdParser;

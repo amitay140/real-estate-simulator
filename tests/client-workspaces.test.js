@@ -117,23 +117,12 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(calls.join(',')).toBe('syncEquity,syncInputs,recalc');
   });
 
-  it('Workspace 3: RE_SIM_PROTOCOL_V2 replies with RE_SIM_SYNC_ACK, ingests extLogs, handles CLEAR_ACK, and opens Pass-2 ads', () => {
-    const sentMessages = [];
-    const openedUrls = [];
+  it('Workspace 3: Saved searches, collector settings, manual collection with human gate, and collectorHealth telemetry', async () => {
+    const savedPatches = [];
+    const confirmCalls = [];
     const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
     const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
     const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
-    const syncedEvents = [];
-    store.on('extension:synced', (e) => syncedEvents.push(e));
-
-    const winMock = {
-      addEventListener: () => {},
-      postMessage: (msg) => sentMessages.push(msg),
-      open: (u) => {
-        openedUrls.push(u);
-        return {};
-      }
-    };
 
     const drUi = createDealRankerUI({
       dealRanker: DealRanker,
@@ -144,49 +133,99 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
       appStore: store,
       appLogger: logger,
       document: dom.window.document,
-      window: winMock
+      window: dom.window,
+      onSaveYad2Config: async (patch) => {
+        savedPatches.push(patch);
+        return {
+          config: patch.config || { minDelayMs: 8000, maxDelayMs: 20000, maxSearchPagesPerRun: 30, maxAdPagesPerRun: 60, maxSearchPagesPerDay: 30, maxAdPagesPerDay: 60, includePass2: true },
+          savedSearches: patch.savedSearches || drUi.getState().savedSearches
+        };
+      },
+      onStartYad2Collect: async (opts) => {
+        opts.onStarted?.({ jobId: 'col_test_1', searchUrlsCount: opts.searchUrls.length });
+        opts.onPaused?.({
+          jobId: 'col_test_1',
+          status: 'paused_human',
+          pauseInfo: {
+            code: 'captcha_or_challenge',
+            reasonHe: 'זוהה אתגר אבטחה או CAPTCHA בעמוד יד2.',
+            url: opts.searchUrls[0],
+            phase: 'pass1'
+          }
+        });
+        expect(dom.window.document.getElementById('dr-human-gate-card').classList.contains('hidden')).toBe(false);
+        expect(dom.window.document.getElementById('dr-human-gate-reason').textContent).toContain('CAPTCHA');
+        await drUi.confirmHumanGate();
+        opts.onResumed?.({ jobId: 'col_test_1', action: 'revalidate' });
+        expect(dom.window.document.getElementById('dr-human-gate-card').classList.contains('hidden')).toBe(true);
+
+        const finalListings = [
+          {
+            canonicalId: 'yad2:c1',
+            sourceId: 'c1',
+            url: 'https://www.yad2.co.il/realestate/item/c1',
+            street: 'ביאליק',
+            houseNumber: '10',
+            city: 'רמת גן',
+            price: 2150000,
+            rooms: 3,
+            sqm: 70,
+            description: 'דירה מוארת עם פוטנציאל פינוי בינוי.'
+          }
+        ];
+        opts.onPageCaptured?.({
+          jobId: 'col_test_1',
+          phase: 'pass1',
+          page: 1,
+          count: 1,
+          addedCount: 1,
+          pass2Queued: 1,
+          pass2SkippedStored: 0,
+          dailyQuota: { dayKey: '2026-12-01', searchPagesVisited: 1, adPagesVisited: 1, runsCount: 1 },
+          listings: finalListings
+        });
+        return {
+          ok: true,
+          jobId: 'col_test_1',
+          scorecard: { runId: 'col_test_1', type: 'yad2-collector', status: 'completed', searchPagesVisited: 1, adPagesVisited: 1, descriptionsCaptured: 1, cacheHits: 0 },
+          dailyQuota: { dayKey: '2026-12-01', searchPagesVisited: 1, adPagesVisited: 1, runsCount: 1 },
+          listings: finalListings
+        };
+      },
+      onConfirmYad2Human: async (jobId, action) => {
+        confirmCalls.push({ jobId, action });
+        return { ok: true, jobId, action };
+      }
     });
 
-    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: {
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        extVersion: '1.3.3',
-        msgId: 'sync_test_42',
-        ts: '2026-11-28T12:00:00Z',
-        reason: 'init',
-        recording: true,
-        listings: [],
-        extLogs: [
-          { id: 'ext_c_1', ts: '2026-11-28T11:59:55Z', level: 'info', module: 'ext-content', event: 'search_page_captured', meta: { count: 40 } }
-        ]
-      }
-    }));
+    await drUi.addCurrentSearchToSaved();
+    expect(drUi.getState().savedSearches).toHaveLength(1);
+    dom.window.document.getElementById('dr-custom-search-url').value = 'https://www.yad2.co.il/realestate/forsale?multiCity=6300';
+    await drUi.addCustomSearchUrl();
+    expect(drUi.getState().savedSearches).toHaveLength(2);
 
-    expect(sentMessages[0].type).toBe('RE_SIM_SYNC_ACK');
-    expect(sentMessages[0].ackMsgId).toBe('sync_test_42');
-    expect(logger.getSyncHealth().connected).toBe(true);
-    expect(logger.getLogs({ module: 'ext-content' })).toHaveLength(1);
-    expect(syncedEvents).toHaveLength(1);
+    const firstId = drUi.getState().savedSearches[0].id;
+    await drUi.toggleSavedSearch(firstId);
+    expect(drUi.getState().savedSearches[0].enabled).toBe(false);
+    await drUi.removeSavedSearch(firstId);
+    expect(drUi.getState().savedSearches).toHaveLength(1);
 
-    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: { type: 'RE_SIM_CLEAR_ACK', protocolVersion: 2, requestId: 'clr_1', removedCount: 5 }
-    }));
-    expect(logger.getLogs({ module: 'deal-ranker-ui' }).some((l) => l.event === 'extension_clear_acked')).toBe(true);
+    dom.window.document.getElementById('dr-col-min-delay').value = '9';
+    dom.window.document.getElementById('dr-col-max-delay').value = '22';
+    await drUi.saveCollectorSettings();
+    expect(savedPatches.some((p) => p.config && p.config.minDelayMs === 9000 && p.config.maxDelayMs === 22000)).toBe(true);
 
-    drUi.getState().scored = [
-      { canonicalId: '1', url: 'https://www.yad2.co.il/realestate/item/a1', description: 'תיאור קיים ארוך מספיק להצגה', disqualified: false },
-      { canonicalId: '2', url: 'https://www.yad2.co.il/realestate/item/a2', description: '', disqualified: true },
-      { canonicalId: '3', url: 'https://www.yad2.co.il/realestate/item/a3', description: '', disqualified: false },
-      { canonicalId: '4', url: 'https://www.yad2.co.il/realestate/item/a4', description: '', disqualified: false }
-    ];
-    const openRes = drUi.openTopAdsForPass2(5);
-    expect(openRes.opened).toBe(2);
-    expect(openedUrls).toHaveLength(2);
+    await drUi.startYad2Collection();
+    expect(confirmCalls).toEqual([{ jobId: 'col_test_1', action: 'revalidate' }]);
+    expect(drUi.getState().listings).toHaveLength(1);
+    expect(logger.getCollectorHealth().totalStored).toBe(1);
+    expect(logger.getCollectorHealth().searchPagesToday).toBe(1);
+    drUi.destroy();
   });
 
-  it('Workspace 3: Queues early extension sync before hydration and flushes after hydrate()', () => {
-    const sentMessages = [];
+  it('Workspace 3: hydrate() attaches to paused collector job from bootstrap and supports skip_page', async () => {
+    const attached = [];
+    const confirmCalls = [];
     const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
     const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
     const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
@@ -199,26 +238,44 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
       appStore: store,
       appLogger: logger,
       document: dom.window.document,
-      window: { addEventListener: () => {}, postMessage: (msg) => sentMessages.push(msg) },
-      startHydrated: false
+      window: dom.window,
+      startHydrated: false,
+      onAttachYad2Stream: async (jobId) => {
+        attached.push(jobId);
+        return { ok: true, jobId, listings: [] };
+      },
+      onConfirmYad2Human: async (jobId, action) => {
+        confirmCalls.push({ jobId, action });
+        return { ok: true, jobId, action };
+      }
     });
 
-    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: {
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        msgId: 'early_sync_1',
-        listings: [{ sourceId: 'y999', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2200000, rooms: 3, sqm: 70 }]
+    drUi.hydrate({
+      listings: [],
+      yad2Collector: {
+        config: { minDelayMs: 8000, maxDelayMs: 20000, maxSearchPagesPerRun: 30, maxAdPagesPerRun: 60, maxSearchPagesPerDay: 30, maxAdPagesPerDay: 60, includePass2: true },
+        dailyQuota: { dayKey: '2026-12-01', searchPagesVisited: 2, adPagesVisited: 3, runsCount: 1 },
+        savedSearches: [{ id: 's1', label: 'רמת גן', url: 'https://www.yad2.co.il/realestate/forsale?multiCity=8600', enabled: true }],
+        activeJob: {
+          jobId: 'yad2_paused_boot',
+          status: 'paused_human',
+          pauseInfo: {
+            code: 'http_blocked',
+            httpStatus: 403,
+            reasonHe: 'גישה נדחתה (HTTP 403 Forbidden) מיד2.',
+            url: 'https://www.yad2.co.il/realestate/forsale?multiCity=8600',
+            phase: 'pass1'
+          }
+        }
       }
-    }));
+    });
 
-    expect(sentMessages).toHaveLength(0);
-    expect(drUi.getState().listings).toHaveLength(0);
-
-    drUi.hydrate({ listings: [] });
-    expect(drUi.getState().listings).toHaveLength(1);
-    expect(sentMessages[0].type).toBe('RE_SIM_SYNC_ACK');
-    expect(sentMessages[0].ackMsgId).toBe('early_sync_1');
+    expect(attached).toEqual(['yad2_paused_boot']);
+    expect(dom.window.document.getElementById('dr-human-gate-card').classList.contains('hidden')).toBe(false);
+    expect(dom.window.document.getElementById('dr-human-gate-reason').textContent).toContain('403');
+    await drUi.skipHumanGate();
+    expect(confirmCalls).toEqual([{ jobId: 'yad2_paused_boot', action: 'skip_page' }]);
+    drUi.destroy();
   });
 
   it('Debug Drawer toggles open via Ctrl+Shift+D and supports verbose toggle & bundle export', () => {
@@ -492,83 +549,63 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(activeUrl).toContain('multiNeighborhood=1477');
     expect(activeUrl).toContain('propertyCondition=2%2C3%2C5');
 
-    // 2. Dictionary searchMeta + capturedSearches sync populates progress chips & openNextPagesBatch
+    // 2. Dictionary searchMeta + listing import populates progress chips
     const searchKey = Yad2PassiveParser.normalizeSearchKey(activeUrl);
-    app.dealRankerUI.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: {
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        extVersion: '1.3.3',
-        msgId: 'sync_meta_1',
-        recording: true,
-        capturedSearches: [{ url: activeUrl + '&page=1' }],
-        searchMeta: {
-          [searchKey]: {
-            searchKey,
-            url: activeUrl,
-            totalResults: 120,
-            totalPages: 4,
-            capturedPages: [1],
-            highestCapturedPrice: 2100000,
-            updatedAt: '2026-11-28T12:00:00Z'
-          }
-        },
-        listings: [
-          {
-            sourceId: 'ad_mid',
-            url: 'https://www.yad2.co.il/realestate/item/ad_mid',
-            street: 'הרצל',
-            houseNumber: '5',
-            city: 'רמת גן',
-            price: 2100000,
-            rooms: 3,
-            sqm: 70,
-            description: 'דירה משופצת ומרווחת עם 85% חתימות לפינוי בינוי ותוספת 18 מ"ר מובטחת',
-            gov: { status: 'verified', ageClass: 'mid_age', gisStatus: 'outside', buildingYearMin: 2005 }
-          }
-        ]
+    app.dealRankerUI.importRawListings(
+      [
+        {
+          sourceId: 'ad_mid',
+          url: 'https://www.yad2.co.il/realestate/item/ad_mid',
+          street: 'הרצל',
+          houseNumber: '5',
+          city: 'רמת גן',
+          price: 2100000,
+          rooms: 3,
+          sqm: 70,
+          description: 'דירה משופצת ומרווחת עם 85% חתימות לפינוי בינוי ותוספת 18 מ"ר מובטחת',
+          gov: { status: 'verified', ageClass: 'mid_age', gisStatus: 'outside', buildingYearMin: 2005 }
+        }
+      ],
+      'collector',
+      {
+        [searchKey]: {
+          searchKey,
+          url: activeUrl,
+          totalResults: 120,
+          totalPages: 4,
+          capturedPages: [1],
+          highestCapturedPrice: 2100000,
+          updatedAt: '2026-11-28T12:00:00Z'
+        }
       }
-    }));
+    );
 
-    expect(document.getElementById('dr-search-progress').innerHTML).toContain('1 / 4');
-    expect(document.getElementById('dr-search-progress').innerHTML).toContain('עמ׳ 2');
-    app.dealRankerUI.openNextPagesBatch();
-    expect(openedTabs.length).toBeGreaterThan(0);
-    expect(openedTabs[0]).toContain('https://www.yad2.co.il/');
-    expect(openedTabs[0]).toContain('page=2');
+    const progHtml = document.getElementById('dr-search-progress').innerHTML;
+    expect(progHtml).toContain('עמ׳ 1');
+    expect(progHtml).toContain('נסרקו 1 עמודים');
+    expect(progHtml).toContain('120 תוצאות');
+    expect(progHtml).not.toContain('עמ׳ 2');
 
     // 3. Benchmark fetch updates #dr-new-ppsqm
     await app.dealRankerUI.fetchNeighborhoodBenchmark();
     expect(Number(document.getElementById('dr-new-ppsqm').value)).toBe(40000);
 
-    // 4. Browser Gemini analysis parses { ok, enrichedByCanonicalId } & renders LLM badges
-    document.getElementById('dr-gemini-key').value = 'fake-gemini-key';
-    const origFetch = globalThis.fetch;
-    globalThis.fetch = async () => new Response(JSON.stringify({
-      candidates: [{
-        content: {
-          parts: [{
-            text: JSON.stringify({
-              results: [{
-                canonicalId: 'yad2:ad_mid',
-                pb_stage_claimed: 'approved',
-                claimed_extra_sqm: 18,
-                claimed_developer: 'אזורים',
-                condition: 'renovated',
-                red_flags: ['ללא מעלית'],
-                summary_he: 'דירה מטופחת בבניין עם חתימות.'
-              }]
-            })
-          }]
+    // 4. LLM claims against outside GIS render credibility contradiction badges
+    app.dealRankerUI.hydrate({
+      listings: [
+        {
+          ...app.dealRankerUI.getState().listings[0],
+          llm: {
+            pb_stage_claimed: 'approved',
+            claimed_extra_sqm: 18,
+            claimed_developer: 'אזורים',
+            condition: 'renovated',
+            red_flags: ['ללא מעלית'],
+            summary_he: 'דירה מטופחת בבניין עם חתימות.'
+          }
         }
-      }]
-    }), { status: 200 });
-
-    try {
-      await app.dealRankerUI.runBrowserGeminiAnalysis();
-    } finally {
-      globalThis.fetch = origFetch;
-    }
+      ]
+    });
 
     const storedItem = app.dealRankerUI.getState().listings[0];
     expect(storedItem.llm?.claimed_developer).toBe('אזורים');
@@ -606,6 +643,7 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     const agyRuns = [];
     const agyCancels = [];
+    let failNextAgy = false;
 
     const drUi = createDealRankerUI({
       dealRanker: DealRanker,
@@ -643,12 +681,28 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
       onAgyStatus: async () => ({
         ok: true,
         available: true,
-        defaultModel: 'gemini-3.8-flash-low',
-        models: ['gemini-3.8-flash-low', 'gemini-3.8-flash-medium'],
+        defaultModel: 'gemini-4-hydrogen-low',
+        models: ['gemini-4-hydrogen-low', 'gemini-4-hydrogen-medium'],
         defaultConcurrency: 4
       }),
       onRunAgy: async (opts) => {
         agyRuns.push(opts);
+        if (failNextAgy) {
+          failNextAgy = false;
+          return {
+            ok: true,
+            jobId: 'agy_job_err',
+            totalQueued: 1,
+            cachedSkipped: 0,
+            scorecard: {
+              verified: 0,
+              failed: 1,
+              apiErrors: 1,
+              cachedSkipped: 0,
+              lastError: 'model not recognized'
+            }
+          };
+        }
         opts.onStarted?.({ jobId: 'agy_job_1', totalQueued: 1, cachedSkipped: 0 });
         opts.onItem?.({
           jobId: 'agy_job_1',
@@ -676,32 +730,27 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     await new Promise((r) => setTimeout(r, 15));
     expect(document.getElementById('dr-auto-verify').checked).toBe(true);
     expect(document.getElementById('dr-auto-llm').checked).toBe(false);
-    expect(document.getElementById('dr-agy-model').value).toBe('gemini-3.8-flash-low');
+    expect(document.getElementById('dr-agy-model').value).toBe('gemini-4-hydrogen-low');
     expect(document.getElementById('dr-agy-status-pill').textContent).toContain('agy זמין');
-    expect(document.getElementById('dr-agy-cmd').textContent).toContain('npm run analyze-ads --');
 
-    // 1. Extension sync triggers debounced Auto-Verify
-    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: {
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        msgId: 'auto_1',
-        listings: [{ sourceId: 'a1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2100000, rooms: 3, sqm: 68, description: 'דירה עם חתימות לפינוי בינוי.' }]
-      }
-    }));
+    // Legacy model name in saved rankerMeta migrates cleanly to gemini-4-hydrogen-low
+    drUi.hydrate({ rankerMeta: { agyModel: 'gemini-3.8-flash-low' } });
+    expect(document.getElementById('dr-agy-model').value).toBe('gemini-4-hydrogen-low');
+
+    // 1. Collector import triggers debounced Auto-Verify
+    drUi.importRawListings(
+      [{ sourceId: 'a1', street: 'ביאליק', houseNumber: '10', city: 'רמת גן', price: 2100000, rooms: 3, sqm: 68, description: 'דירה עם חתימות לפינוי בינוי.' }],
+      'collector'
+    );
     await new Promise((r) => setTimeout(r, 60));
     expect(verifyCalls).toHaveLength(1);
     expect(verifyCalls[0].forceAll).toBe(false);
 
-    // 2. While first verify is running, another sync arrives -> sets pendingAutoVerify and executes follow-up in finally!
-    drUi.handleExtensionSyncMessage(/** @type {any} */ ({
-      data: {
-        type: 'RE_SIM_EXTENSION_SYNC',
-        protocolVersion: 2,
-        msgId: 'auto_2',
-        listings: [{ sourceId: 'a2', street: 'הרואה', houseNumber: '12', city: 'רמת גן', price: 2200000, rooms: 3, sqm: 70 }]
-      }
-    }));
+    // 2. While first verify is running, another import arrives -> sets pendingAutoVerify and executes follow-up in finally!
+    drUi.importRawListings(
+      [{ sourceId: 'a2', street: 'הרואה', houseNumber: '12', city: 'רמת גן', price: 2200000, rooms: 3, sqm: 70 }],
+      'collector'
+    );
     await new Promise((r) => setTimeout(r, 60));
     expect(drUi.getState().pendingAutoVerify).toBe(true);
     releaseFirstVerify();
@@ -714,17 +763,23 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(verifyCalls).toHaveLength(3);
     expect(verifyCalls[2].forceAll).toBe(true);
 
-    // 4. agy Top 10 run streams item into listings
+    // 4. agy Top 10 run streams item into listings & failure banner reports real errors instead of "0 דולגו מהמטמון"
     await drUi.runAgyAnalysis();
     expect(agyRuns).toHaveLength(1);
-    expect(agyRuns[0].model).toBe('gemini-3.8-flash-low');
+    expect(agyRuns[0].model).toBe('gemini-4-hydrogen-low');
     expect(drUi.getState().listings.find((l) => l.sourceId === 'a1')?.llm?.pb_stage_claimed).toBe('signatures');
 
-    // 5. clearAllListings coordinates server delete + RE_SIM_CLEAR_EXTENSION_BATCH
+    failNextAgy = true;
+    await drUi.runAgyAnalysis({ force: true });
+    const statusText = document.getElementById('dr-status-banner').textContent;
+    expect(statusText).toContain('נכשל');
+    expect(statusText).toContain('model not recognized');
+    expect(statusText).not.toContain('דולגו מהמטמון');
+
+    // 5. clearAllListings coordinates server delete cleanly
     drUi.clearAllListings();
     expect(clearedServer).toBe(1);
     expect(drUi.getState().listings).toHaveLength(0);
-    expect(postedMsgs.some((m) => m.type === 'RE_SIM_CLEAR_EXTENSION_BATCH')).toBe(true);
     expect(document.getElementById('dr-verdict-card').classList.contains('hidden')).toBe(true);
 
     drUi.destroy();
@@ -792,5 +847,352 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(store.getState().activeWorkspace).toBe('simulator');
 
     app.destroy();
+  });
+
+  it('HTML5 Router: Tracks multi-step Back/Forward history across tabs, replaceState filters, and atomic cross-workspace parcel jumps', async () => {
+    const { window, document, store, app } = createDomTestRig();
+    const waitTick = () => new Promise((r) => setTimeout(r, 25));
+
+    // Initial root '/' canonicalizes via replaceState to '/simulator'
+    expect(window.location.pathname).toBe('/simulator');
+    expect(document.getElementById('ws-tab-simulator')?.getAttribute('aria-current')).toBe('page');
+
+    // Step 1: Switch to Tab 3 (Ranker) -> pushState '/ranker'
+    document.getElementById('ws-tab-ranker')?.click();
+    expect(window.location.pathname).toBe('/ranker');
+    expect(document.getElementById('ws-tab-ranker')?.getAttribute('aria-current')).toBe('page');
+    const lenAfterRanker = window.history.length;
+
+    // Step 2: In-place filter -> replaceState '/ranker?filter=gis' without adding history entry
+    const gisBtn = /** @type {HTMLElement|null} */ (document.querySelector('[data-action="ranker-set-filter"][data-filter="gis"]'));
+    expect(gisBtn).not.toBeNull();
+    gisBtn?.click();
+    expect(window.location.pathname).toBe('/ranker');
+    expect(window.location.search).toContain('filter=gis');
+    expect(window.history.length).toBe(lenAfterRanker);
+
+    // Step 3: Switch to Tab 4 (Complexes) -> pushState '/complexes'
+    document.getElementById('ws-tab-complexes')?.click();
+    expect(window.location.pathname).toBe('/complexes');
+    const lenAfterComplexes = window.history.length;
+    expect(lenAfterComplexes).toBe(lenAfterRanker + 1);
+
+    // Step 4: Atomic cross-workspace parcel jump -> single pushState '/market/inspector?gush=6204&helka=410'
+    await app.complexExplorerUI.inspectComplexParcel('6204', '410');
+    expect(window.location.pathname).toBe('/market/inspector');
+    expect(window.location.search).toContain('gush=6204');
+    expect(window.location.search).toContain('helka=410');
+    expect(window.history.length).toBe(lenAfterComplexes + 1);
+    expect(/** @type {HTMLInputElement} */ (document.getElementById('me-insp-gush')).value).toBe('6204');
+    expect(/** @type {HTMLInputElement} */ (document.getElementById('me-insp-helka')).value).toBe('410');
+
+    // Back 1 -> '/complexes'
+    window.history.back();
+    await waitTick();
+    expect(window.location.pathname).toBe('/complexes');
+    expect(document.getElementById('workspace-complexes')?.classList.contains('hidden')).toBe(false);
+
+    // Back 2 -> '/ranker?filter=gis' (restores filter without calling pushState)
+    window.history.back();
+    await waitTick();
+    expect(window.location.pathname).toBe('/ranker');
+    expect(app.dealRankerUI.getState().filter).toBe('gis');
+    expect(document.getElementById('workspace-ranker')?.classList.contains('hidden')).toBe(false);
+
+    // Back 3 -> '/simulator'
+    window.history.back();
+    await waitTick();
+    expect(window.location.pathname).toBe('/simulator');
+    expect(store.getState().activeWorkspace).toBe('simulator');
+    expect(document.getElementById('workspace-simulator')?.classList.contains('hidden')).toBe(false);
+
+    // Forward stack preserved all the way back to '/market/inspector?gush=6204&helka=410'
+    window.history.forward();
+    await waitTick();
+    expect(window.location.pathname).toBe('/ranker');
+    expect(app.dealRankerUI.getState().filter).toBe('gis');
+
+    window.history.forward();
+    await waitTick();
+    expect(window.location.pathname).toBe('/complexes');
+
+    window.history.forward();
+    await waitTick();
+    expect(window.location.pathname).toBe('/market/inspector');
+    expect(document.getElementById('workspace-market')?.classList.contains('hidden')).toBe(false);
+    expect(/** @type {HTMLInputElement} */ (document.getElementById('me-insp-gush')).value).toBe('6204');
+
+    app.destroy();
+  });
+
+  it('HTML5 Router: Deep-link URL overrides SQLite saved activeWorkspace during boot hydration', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/ranker?filter=drops&drawer=llm' });
+    const { window } = dom;
+    const { document } = window;
+    if (window.HTMLCanvasElement) {
+      window.HTMLCanvasElement.prototype.getContext = () => null;
+    }
+
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+    const overApi = createOverClient({ fetchImpl: async () => ({ ok: false, status: 503, text: async () => '' }), logger });
+
+    const apiClient = {
+      bootstrap: async () => ({
+        state: { activeWorkspace: 'simulator', propertyPrice: 2450000 },
+        listings: [],
+        rankerMeta: { searchMeta: {} },
+        yad2Collector: null
+      }),
+      createServerOverApi: () => overApi,
+      saveState: async () => ({ ok: true }),
+      saveRankerMeta: async () => ({ ok: true }),
+      getAgyStatus: async () => ({ available: false })
+    };
+
+    const app = bootstrapClientApp({
+      document,
+      window,
+      appLogger: logger,
+      appStore: store,
+      simEngine: SimEngine,
+      marketEngine: MarketEngine,
+      overApi,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      dealRanker: DealRanker,
+      apiClient,
+      enableServerLogs: false
+    });
+
+    await app.readyPromise;
+
+    expect(store.getState().activeWorkspace).toBe('ranker');
+    expect(store.getState().propertyPrice).toBe(2450000);
+    expect(document.getElementById('workspace-ranker')?.classList.contains('hidden')).toBe(false);
+    expect(document.getElementById('workspace-simulator')?.classList.contains('hidden')).toBe(true);
+    expect(app.dealRankerUI.getState().filter).toBe('drops');
+    expect(document.getElementById('dr-llm-drawer')?.classList.contains('hidden')).toBe(false);
+    expect(window.location.pathname).toBe('/ranker');
+    expect(window.location.search).toContain('filter=drops');
+    expect(window.location.search).toContain('drawer=llm');
+
+    app.destroy();
+  });
+
+  it('Workspace 3 Valuation Switcher & Explainability Modal: Switches Spatial/Naive mode, changes radius, opens step-by-step audit & closes on Escape', () => {
+    const { window, document, app } = createDomTestRig();
+
+    app.dealRankerUI.hydrate({
+      listings: [
+        {
+          canonicalId: 'yad2:sp1',
+          sourceId: 'sp1',
+          url: 'https://www.yad2.co.il/realestate/item/sp1',
+          street: 'המבדיל',
+          houseNumber: '22',
+          city: 'רמת גן',
+          neighbourhood: 'מרכז העיר',
+          displayAddress: 'המבדיל 22, רמת גן',
+          price: 2300000,
+          rooms: 3,
+          sqm: 70,
+          askingPpsqm: 32857,
+          gov: {
+            status: 'verified',
+            gush: '6204',
+            helka: '410',
+            parcelKey: '6204/410',
+            lat: 32.082,
+            lon: 34.814,
+            govMapUrl: 'https://www.govmap.gov.il/?q=6204/410',
+            ageClass: 'verified_old',
+            gisStatus: 'approved',
+            neighborhoodOldPpsqm: 35000,
+            neighborhoodNewPpsqm: 44000,
+            gisComplex: { name: 'המבדיל', planName: '506-222', mavatUrl: 'https://mavat.example/506-222' },
+            spatial: {
+              status: 'ok',
+              defaultRadiusMeters: 300,
+              parcelKey: '6204/410',
+              gush: '6204',
+              helka: '410',
+              gushesQueried: ['6204'],
+              microLocation: { lambdaRaw: 0.92, lambdaLoc: 0.95, lambdaNew: 0.9675, microLocationPct: -5.0, nEff: 4.5, dealCount: 5, samples: [] },
+              ringsByRadius: {
+                '150': { baseRadiusM: 150, radiusUsedOldMeters: 275, expandedOld: true, pureOldCount: 6, pureOldNeff: 5.1, pureOldP50: 27500, pbTaintedCount: 2, pbTaintedP50: 36500, newCount: 4, newNeff: 3.5, newP50: 43000, pureOldSamples: [], pbTaintedSamples: [], newSamples: [] },
+                '300': { baseRadiusM: 300, radiusUsedOldMeters: 300, expandedOld: false, pureOldCount: 10, pureOldNeff: 8.6, pureOldP50: 29000, pbTaintedCount: 3, pbTaintedP50: 36000, newCount: 6, newNeff: 5.2, newP50: 44000, pureOldSamples: [], pbTaintedSamples: [], newSamples: [] },
+                '500': { baseRadiusM: 500, radiusUsedOldMeters: 500, expandedOld: false, pureOldCount: 18, pureOldNeff: 14.0, pureOldP50: 30000, pbTaintedCount: 4, pbTaintedP50: 35800, newCount: 10, newNeff: 8.4, newP50: 44500, pureOldSamples: [], pbTaintedSamples: [], newSamples: [] }
+              }
+            }
+          }
+        }
+      ]
+    });
+
+    const getScored = () => app.dealRankerUI.getState().scored[0];
+    expect(getScored().score.valuationMode).toBe('spatial');
+    expect(getScored().score.compRadiusMeters).toBe(300);
+    expect(getScored().score.usedOldPpsqm).toBe(Math.round(29000 * 0.95));
+
+    // Change radius -> updates score instantaneously
+    document.getElementById('dr-rad-500')?.click();
+    expect(getScored().score.compRadiusMeters).toBe(500);
+    expect(getScored().score.usedOldPpsqm).toBe(Math.round(30000 * 0.95));
+
+    // Toggle to Naive neighborhood mode
+    document.getElementById('dr-val-mode-naive')?.click();
+    expect(getScored().score.valuationMode).toBe('naive');
+    expect(getScored().score.usedOldPpsqm).toBe(35000);
+
+    // Click Explain button -> opens modal with Naive steps + clickable verification links
+    const explainBtn = /** @type {HTMLElement|null} */ (document.querySelector('[data-action="ranker-explain-listing"][data-canonical-id="yad2:sp1"]'));
+    expect(explainBtn).not.toBeNull();
+    explainBtn?.click();
+
+    const modal = document.getElementById('dr-explain-modal');
+    expect(modal?.classList.contains('hidden')).toBe(false);
+    const bodyHtml = document.getElementById('dr-explain-body')?.innerHTML || '';
+    expect(bodyHtml).toContain('מדד שכונתי נאיבי');
+    expect(bodyHtml).toContain('over.org.il/api/nadlan/parcel/6204/410/deals');
+
+    // Switch mode inside Explain modal -> displays Spatial steps + de-contamination info
+    const modalSpatialBtn = /** @type {HTMLElement|null} */ (document.querySelector('#dr-explain-mode-pills [data-action="ranker-explain-switch-mode"][data-val-mode="spatial"]'));
+    expect(modalSpatialBtn).not.toBeNull();
+    modalSpatialBtn?.click();
+    expect(document.getElementById('dr-explain-body')?.innerHTML).toContain('טבעת מרחק אדפטיבית');
+
+    // Escape closes Explain modal
+    document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(modal?.classList.contains('hidden')).toBe(true);
+
+    app.destroy();
+  });
+
+  it('Workspace 3 UX Responsiveness: Synchronous <16ms button spinner, live stage progress bar, row streaming & collector pacing countdown', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { document } = dom.window;
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+
+    /** @type {(value: any) => void} */
+    let resolveVerify = () => {};
+    /** @type {{ onItem?: (item: any) => void, onProgress?: (p: any) => void } | null} */
+    let verifyHandlers = null;
+    /** @type {(value: any) => void} */
+    let resolveCollect = () => {};
+    /** @type {{ onProgress?: (p: any) => void } | null} */
+    let collectHandlers = null;
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      overApi: createOverClient({ fetchImpl: async () => ({ ok: false, status: 503, text: async () => '' }), logger }),
+      simEngine: SimEngine,
+      appStore: store,
+      appLogger: logger,
+      document,
+      window: dom.window,
+      startHydrated: true,
+      onVerifyRequested: (opts) => new Promise((resolve) => {
+        verifyHandlers = opts;
+        resolveVerify = resolve;
+      }),
+      onStartYad2Collect: (opts) => new Promise((resolve) => {
+        collectHandlers = opts;
+        resolveCollect = resolve;
+      })
+    });
+
+    drUi.init();
+    drUi.hydrate({
+      listings: [
+        {
+          canonicalId: 'yad2:ux1',
+          sourceId: 'ux1',
+          street: 'ביאליק',
+          houseNumber: '12',
+          city: 'רמת גן',
+          neighbourhood: 'מרכז העיר',
+          displayAddress: 'ביאליק 12, רמת גן',
+          hasExactAddress: true,
+          price: 2100000,
+          rooms: 3,
+          sqm: 68
+        }
+      ]
+    });
+
+    const enrichBtn = /** @type {HTMLButtonElement} */ (document.getElementById('dr-btn-enrich'));
+    const banner = /** @type {HTMLElement} */ (document.getElementById('dr-status-banner'));
+
+    // Start verification and assert synchronous immediate feedback BEFORE awaiting promise resolution
+    const verifyPromise = drUi.enrichAndRankAll();
+    expect(enrichBtn.disabled).toBe(true);
+    expect(enrichBtn.querySelector('.ui-spinner-btn')).not.toBeNull();
+    expect(enrichBtn.textContent).toContain('מאמת ומדרג...');
+    expect(banner.classList.contains('hidden')).toBe(false);
+    expect(banner.querySelector('.ui-spinner')).not.toBeNull();
+    expect(banner.querySelector('.ui-progress-track')).not.toBeNull();
+    expect(banner.textContent).toContain('שלב 1/5');
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(verifyHandlers).not.toBeNull();
+    if (!verifyHandlers) throw new Error('verifyHandlers missing');
+
+    // Emit mid-run item & Stage 5 progress
+    verifyHandlers.onItem?.({
+      canonicalId: 'yad2:ux1',
+      gov: { status: 'verified', parcelKey: '6204/410', ageClass: 'verified_old', gisStatus: 'approved', buildingYearMin: 1965 }
+    });
+    verifyHandlers.onProgress?.({
+      stage: 'spatial_deals',
+      stageIndex: 5,
+      stagesTotal: 5,
+      completed: 1,
+      total: 1,
+      pct: 88,
+      messageHe: 'שלב 5/5 · מנקה רעשי פ"ב ומחשב מקדם מיקרו-מיקום (גוש 1/2)...'
+    });
+    expect(banner.textContent).toContain('שלב 5/5');
+    expect(banner.textContent).toContain('88%');
+    expect(/** @type {HTMLElement|null} */ (banner.querySelector('.ui-progress-bar'))?.style.width).toBe('88%');
+
+    resolveVerify({
+      ok: true,
+      listings: drUi.getState().listings,
+      scorecard: { verified: 1, total: 1, gisInside: 1, cacheHitRate: 50 }
+    });
+    await verifyPromise;
+
+    expect(enrichBtn.disabled).toBe(false);
+    expect(enrichBtn.textContent?.trim()).toBe('אמת מול רשות המסים ו-GIS ודרג');
+    expect(banner.textContent).toContain('אימות הושלם: 1/1 מאומתות');
+
+    // Collector immediate feedback + launching_browser + pacing countdown
+    const collectBtn = /** @type {HTMLButtonElement} */ (document.getElementById('dr-btn-collect-yad2'));
+    const collectPromise = drUi.startYad2Collection();
+    expect(collectBtn.disabled).toBe(true);
+    expect(collectBtn.querySelector('.ui-spinner-btn')).not.toBeNull();
+    expect(banner.classList.contains('hidden')).toBe(false);
+    expect(banner.textContent).toContain('מאתחל סורק יד2');
+
+    await new Promise((r) => setTimeout(r, 10));
+    expect(collectHandlers).not.toBeNull();
+    if (!collectHandlers) throw new Error('collectHandlers missing');
+    collectHandlers.onProgress?.({ phase: 'launching_browser', headless: true, dailyQuota: { searchPagesVisited: 0, adPagesVisited: 0 } });
+    expect(banner.textContent).toContain('מפעיל דפדפן Chrome');
+
+    collectHandlers.onProgress?.({ phase: 'pacing', nextPhase: 'pass1', waitMs: 12000, dailyQuota: { searchPagesVisited: 1, adPagesVisited: 0 } });
+    expect(banner.textContent).toContain('נותרו 12 שנ׳');
+
+    resolveCollect({ ok: true, listings: [], scorecard: { searchPagesVisited: 1, adPagesVisited: 0, descriptionsCaptured: 0, cacheHits: 0 } });
+    await collectPromise;
+    expect(collectBtn.disabled).toBe(false);
+    expect(collectBtn.textContent?.trim()).toBe('הפעל סורק יד2');
+
+    drUi.destroy();
   });
 });

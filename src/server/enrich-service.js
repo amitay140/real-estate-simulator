@@ -166,6 +166,7 @@ export function createEnrichService(deps) {
       gisCallMs: null,
       gisFeatures: 0,
       gisInside: 0,
+      spatialEnriched: 0,
       benchmarksLoaded: 0
     };
 
@@ -185,12 +186,14 @@ export function createEnrichService(deps) {
         concurrency: opts.concurrency || 3,
         neighborhoodOldMedianPpsqm: opts.neighborhoodOldMedianPpsqm,
         onProgress: (p) => {
-          completedTotal++;
+          if (p?.stage === 'parcels' && p?.listing) {
+            completedTotal++;
+          }
           if (typeof opts.onProgress === 'function') {
             opts.onProgress({
+              ...p,
               completed: completedTotal,
-              total: targetList.length,
-              listing: p.listing
+              total: targetList.length
             });
           }
         }
@@ -216,6 +219,7 @@ export function createEnrichService(deps) {
       }
       aggSc.gisFeatures += gsc.gisFeatures || 0;
       aggSc.gisInside += gsc.gisInside || 0;
+      aggSc.spatialEnriched += gsc.spatialEnriched || 0;
       aggSc.benchmarksLoaded += gsc.benchmarksLoaded || 0;
     }
 
@@ -267,6 +271,16 @@ export function createEnrichService(deps) {
       history: []
     };
     jobs.set(id, job);
+    emitJobEvent(job, 'progress', {
+      jobId: id,
+      stage: 'starting',
+      stageIndex: 1,
+      stagesTotal: 5,
+      completed: 0,
+      total: 0,
+      pct: 2,
+      messageHe: 'מתחיל אימות מול רשות המסים, GIS ורדיוס השוואה...'
+    });
     if (jobs.size > 50) {
       for (const [oldId, oldJob] of jobs.entries()) {
         if (jobs.size <= 50) break;
@@ -283,10 +297,24 @@ export function createEnrichService(deps) {
         ...(options || {}),
         runId: id,
         onProgress: (p) => {
+          if (p?.listing?.canonicalId && p?.listing?.gov) {
+            emitJobEvent(job, 'item', {
+              jobId: id,
+              canonicalId: p.listing.canonicalId,
+              gov: p.listing.gov
+            });
+          }
           emitJobEvent(job, 'progress', {
             jobId: id,
+            stage: p.stage || 'parcels',
+            stageIndex: p.stageIndex || 2,
+            stagesTotal: p.stagesTotal || 5,
             completed: p.completed,
             total: p.total,
+            subCompleted: p.subCompleted ?? null,
+            subTotal: p.subTotal ?? null,
+            pct: p.pct ?? null,
+            messageHe: p.messageHe || null,
             canonicalId: p.listing?.canonicalId || null
           });
         }

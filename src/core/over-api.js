@@ -629,6 +629,44 @@ export function createClient(options = {}) {
     return { ok: true, data: fc, fromCache: res.fromCache, retries: res.retries || 0, durationMs: res.durationMs || 0 };
   }
 
+  /**
+   * Queries Tax Authority / cadastral parcels within `radiusMeters` of `(lat, lon)`.
+   * @param {{ lat?: number, lon?: number, radiusMeters?: number, limit?: number, deals?: boolean, statArea?: boolean, geometry?: boolean }} [params]
+   * @param {object} [reqOpts]
+   */
+  async function getParcelsAroundPoint(params = {}, reqOpts = {}) {
+    const p = /** @type {any} */ (params || {});
+    const lat = Number(p.lat);
+    const lon = Number(p.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return { ok: false, offline: false, status: 400, error: 'Invalid lat/lon coordinates' };
+    }
+    const radiusMeters = Math.max(50, Math.min(2000, Math.round(Number(p.radiusMeters ?? 300) || 300)));
+    const limit = Math.max(1, Math.min(500, Math.round(Number(p.limit ?? 200) || 200)));
+    const qs = buildQueryString({
+      lat: lat.toFixed(6),
+      lon: lon.toFixed(6),
+      radius_m: radiusMeters,
+      limit,
+      deals: p.deals === false ? 'false' : 'true',
+      stat_area: p.statArea === false ? 'false' : 'true',
+      geometry: p.geometry ? 'true' : 'false'
+    });
+    const res = await fetchJson('/nadlan/point' + qs, reqOpts);
+    if (!res.ok) return res;
+    const list = res.data && Array.isArray(res.data.data)
+      ? res.data.data
+      : (Array.isArray(res.data) ? res.data : []);
+    return {
+      ok: true,
+      data: list,
+      query: res.data?.query || null,
+      fromCache: res.fromCache,
+      retries: res.retries || 0,
+      durationMs: res.durationMs || 0
+    };
+  }
+
   return {
     getSettlements,
     getAreas,
@@ -641,6 +679,7 @@ export function createClient(options = {}) {
     getUrbanRenewalPolygonsInBbox,
     getUrbanRenewalTabularRows,
     getCadastralParcelsInBbox,
+    getParcelsAroundPoint,
     fetchJson,
     clearCache,
     buildQueryString
@@ -660,6 +699,7 @@ export const getUrbanRenewalPolygons = defaultClient.getUrbanRenewalPolygons;
 export const getUrbanRenewalPolygonsInBbox = defaultClient.getUrbanRenewalPolygonsInBbox;
 export const getUrbanRenewalTabularRows = defaultClient.getUrbanRenewalTabularRows;
 export const getCadastralParcelsInBbox = defaultClient.getCadastralParcelsInBbox;
+export const getParcelsAroundPoint = defaultClient.getParcelsAroundPoint;
 export const clearCache = defaultClient.clearCache;
 
 const OverAPI = {
@@ -679,6 +719,7 @@ const OverAPI = {
   getUrbanRenewalPolygonsInBbox,
   getUrbanRenewalTabularRows,
   getCadastralParcelsInBbox,
+  getParcelsAroundPoint,
   clearCache
 };
 

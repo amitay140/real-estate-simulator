@@ -9,23 +9,21 @@
   },
   "scripts": {
     "dev": "node --disable-warning=ExperimentalWarning src/server/index.js --dev",
-    "build:ext": "node scripts/build-ext.js",
     "build:app": "node scripts/build-macos-app.js",
-    "build": "npm run build:ext && vite build",
+    "build": "vite build",
     "start": "node --disable-warning=ExperimentalWarning src/server/index.js",
     "test": "vitest run",
     "test:e2e": "node --disable-warning=ExperimentalWarning scripts/e2e-chromium.js",
     "typecheck": "tsc --noEmit",
-    "diagnose": "node scripts/diagnose.js",
-    "analyze-ads": "node --disable-warning=ExperimentalWarning scripts/analyze-ads-cli.js"
+    "diagnose": "node scripts/diagnose.js"
   },
   "dependencies": {
-    "chart.js": "^4.4.0"
+    "chart.js": "^4.4.0",
+    "playwright-core": "^1.65.2"
   },
   "devDependencies": {
     "@types/node": "^22.10.0",
     "autoprefixer": "^10.4.20",
-    "esbuild": "^0.24.2",
     "jsdom": "^26.0.0",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.17",

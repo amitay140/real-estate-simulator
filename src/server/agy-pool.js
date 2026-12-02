@@ -26,14 +26,36 @@ import {
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-export const DEFAULT_AGY_MODEL = 'gemini-3.8-flash-low';
+export const DEFAULT_AGY_MODEL = 'gemini-4-hydrogen-low';
 export const SUPPORTED_AGY_MODELS = [
-  'gemini-3.8-flash-low',
-  'gemini-3.8-flash-medium',
-  'gemini-3.8-flash-high'
+  'gemini-4-hydrogen-low',
+  'gemini-4-hydrogen-medium',
+  'gemini-4-hydrogen-high',
+  'gemini-4-carbon-low',
+  'gemini-4-neon-low',
+  'default'
 ];
 
+const LEGACY_AGY_MODEL_MAP = {
+  'gemini-3.8-flash-low': 'gemini-4-hydrogen-low',
+  'gemini-3.8-flash-medium': 'gemini-4-hydrogen-medium',
+  'gemini-3.8-flash-high': 'gemini-4-hydrogen-high'
+};
+
+/**
+ * Normalizes legacy or UI-supplied `agy` model IDs to current CLI identifiers.
+ * @param {unknown} rawModel
+ * @returns {string}
+ */
+export function normalizeAgyModel(rawModel) {
+  const trimmed = typeof rawModel === 'string' ? rawModel.trim() : '';
+  if (!trimmed) return DEFAULT_AGY_MODEL;
+  const mapped = LEGACY_AGY_MODEL_MAP[trimmed] || trimmed;
+  return SUPPORTED_AGY_MODELS.includes(mapped) ? mapped : (mapped || DEFAULT_AGY_MODEL);
+}
+
 const RATE_LIMIT_RE = /429|RESOURCE_EXHAUSTED|rate[\s_-]?limit|quota[\s_-]?exceeded/i;
+const INVALID_MODEL_RE = /invalid model selection|is not recognized as a known model/i;
 
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
@@ -220,12 +242,15 @@ export function createAgyPool(options = {}) {
   function buildScorecard(job) {
     const finishedAt = job.finishedAt || new Date().toISOString();
     const elapsedMs = Math.max(0, (job.finishedMs || Date.now()) - job.startedMs);
+    const status = job.status === 'cancelled'
+      ? 'cancelled'
+      : (job.errorCount > 0 && job.succeededCount === 0
+          ? 'error'
+          : (job.errorCount > 0 ? 'partial' : 'completed'));
     return {
       runId: job.id,
       type: 'agy-llm',
-      status: job.status === 'cancelled'
-        ? 'cancelled'
-        : (job.errorCount > 0 ? 'partial' : 'completed'),
+      status,
       model: job.model,
       dryRun: job.dryRun,
       concurrency: job.maxWorkers,
@@ -238,7 +263,9 @@ export function createAgyPool(options = {}) {
       completed: job.completedCount,
       verified: job.succeededCount,
       unverified: job.errorCount,
+      failed: job.errorCount,
       apiErrors: job.errorCount,
+      lastError: job.lastError || null,
       retries: job.rateLimitRetries,
       cacheHits: job.cachedSkipped,
       cacheMisses: job.totalQueued,
@@ -304,7 +331,7 @@ export function createAgyPool(options = {}) {
     pendingTimers.add(killTimer);
   }
 
-  function runSingleAdCli(job, item, slot) {
+  function runSingleAdCli(job, item, slot, { omitModel = false } = {}) {
     return new Promise((resolve) => {
       if (job.cancelRequested || closed) {
         resolve({ status: 'cancelled' });
@@ -319,13 +346,14 @@ export function createAgyPool(options = {}) {
       const slotLogFile = path.join(logsDir, `agy-worker-${slot}.log`);
       const prompt = buildSingleAdPrompt(item);
       const timeoutSec = job.timeoutSec;
+      const usedExplicitModel = !omitModel && !job.useDefaultModelFallback && Boolean(job.model) && job.model !== 'default';
 
       const args = [
         '--output-format', 'json',
         '--json-schema', schemaPath,
         '--disable-slash-commands',
         '--print-timeout', `${timeoutSec}s`,
-        '--model', job.model,
+        ...(usedExplicitModel ? ['--model', job.model] : ['--effort', 'low']),
         '--log-file', slotLogFile,
         '--print', prompt
       ];
@@ -401,10 +429,22 @@ export function createAgyPool(options = {}) {
         const combined = `${stderr}\n${stdout}`;
         const rateLimited = RATE_LIMIT_RE.test(combined);
         if (code !== 0) {
+          if (!omitModel && usedExplicitModel && INVALID_MODEL_RE.test(combined)) {
+            settled = true;
+            clearTimeout(watchdog);
+            job.activeChildren.delete(childEntry);
+            job.useDefaultModelFallback = true;
+            logger?.warn('agy-pool', 'invalid_model_fallback_default', {
+              jobId: job.id,
+              rejectedModel: job.model
+            });
+            void runSingleAdCli(job, item, slot, { omitModel: true }).then(resolve);
+            return;
+          }
           finish({
             status: 'error',
             rateLimited,
-            error: stderr.trim() || `agy exited with code ${code}`
+            error: stderr.trim() || stdout.trim() || `agy exited with code ${code}`
           });
           return;
         }
@@ -569,6 +609,7 @@ export function createAgyPool(options = {}) {
                   });
                 } else {
                   job.errorCount++;
+                  job.lastError = String(outcome.error || 'Unknown error').split(/\r?\n/)[0].slice(0, 220);
                   logger?.warn('agy-pool', 'item_failed', {
                     jobId: job.id,
                     canonicalId: entry.listing.canonicalId,
@@ -640,9 +681,7 @@ export function createAgyPool(options = {}) {
       throw Object.assign(new Error('agy CLI binary not found on this machine'), { statusCode: 503 });
     }
 
-    const model = SUPPORTED_AGY_MODELS.includes(rOpts.model)
-      ? rOpts.model
-      : (typeof rOpts.model === 'string' && rOpts.model.trim() ? rOpts.model.trim() : DEFAULT_AGY_MODEL);
+    const model = normalizeAgyModel(rOpts.model);
     const force = Boolean(rOpts.force);
     const limit = Math.max(1, Math.min(50, Number(rOpts.limit) || 10));
     const timeoutSec = Math.max(10, Number(rOpts.timeoutSec) || defaultTimeoutSec);
@@ -693,6 +732,8 @@ export function createAgyPool(options = {}) {
       completedCount: 0,
       succeededCount: 0,
       errorCount: 0,
+      lastError: null,
+      useDefaultModelFallback: false,
       rateLimitRetries: 0,
       backoffCount: 0,
       cancelRequested: false,

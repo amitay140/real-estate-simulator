@@ -113,7 +113,7 @@ export function createSimulatorUI(deps = {}) {
 
   /**
    * @param {string} target
-   * @param {{ silent?: boolean }} [opts]
+   * @param {{ silent?: boolean, fromRouter?: boolean, skipHistory?: boolean }} [opts]
    */
   function switchWorkspace(target, opts = {}) {
     const state = getState();
@@ -133,11 +133,27 @@ export function createSimulatorUI(deps = {}) {
       const tab = getEl(`ws-tab-${ws}`);
       const isMatch = ws === resolved;
       if (pane) pane.classList.toggle('hidden', !isMatch);
-      if (tab) tab.className = isMatch ? activeTabCls : idleTabCls;
+      if (tab) {
+        tab.className = isMatch ? activeTabCls : idleTabCls;
+        if (isMatch) tab.setAttribute('aria-current', 'page');
+        else tab.removeAttribute('aria-current');
+      }
     });
+
+    togglePresetsMenu(false);
+    if (resolved === 'simulator' && mainChartInstance && typeof mainChartInstance.resize === 'function') {
+      try {
+        mainChartInstance.resize();
+      } catch (err) {
+        log('debug', 'chart_resize_failed', { error: err?.message || String(err) });
+      }
+    }
 
     if (!opts?.silent) {
       appStore.save();
+    }
+    if (!opts?.silent && !opts?.fromRouter && !opts?.skipHistory && typeof deps.onNavigateWorkspace === 'function') {
+      deps.onNavigateWorkspace(resolved, opts);
     }
     appStore.emit('workspace:changed', resolved);
     log('debug', 'workspace_switched', { workspace: resolved });
@@ -508,14 +524,18 @@ export function createSimulatorUI(deps = {}) {
 
   /**
    * @param {'yad2'|'kablan'} mode
+   * @param {{ skipHistory?: boolean }} [opts]
    */
-  function setMode(mode) {
+  function setMode(mode, opts = {}) {
     const state = getState();
     state.mode = mode === 'kablan' ? 'kablan' : 'yad2';
     syncModeAndPlanButtons();
     updateDynamicLabels();
     recalculateAndRender();
     appStore.save();
+    if (!opts?.skipHistory && typeof deps.onSubStateChanged === 'function') {
+      deps.onSubStateChanged();
+    }
   }
 
   /**
@@ -532,29 +552,48 @@ export function createSimulatorUI(deps = {}) {
 
   /**
    * @param {'cagr'|'networth'|'profit'} metric
+   * @param {{ skipHistory?: boolean }} [opts]
    */
-  function setChartMetric(metric) {
+  function setChartMetric(metric, opts = {}) {
     const state = getState();
     state.chartMetric = metric || 'cagr';
     syncModeAndPlanButtons();
     recalculateAndRender();
     appStore.save();
+    if (!opts?.skipHistory && typeof deps.onSubStateChanged === 'function') {
+      deps.onSubStateChanged();
+    }
   }
 
   /**
    * @param {string} panelId
+   * @param {{ forceOpen?: boolean, skipHistory?: boolean }} [opts]
    */
-  function toggleDrawer(panelId) {
+  function toggleDrawer(panelId, opts = {}) {
     const panel = getEl(panelId);
     if (!panel) return;
-    const opening = panel.classList.contains('hidden');
+    const isHidden = panel.classList.contains('hidden');
+    const opening = opts.forceOpen !== undefined ? Boolean(opts.forceOpen) : isHidden;
+
+    if (opening) {
+      ['capital-sources-panel', 'advanced-settings-panel'].forEach((otherId) => {
+        if (otherId !== panelId) {
+          const other = getEl(otherId);
+          if (other) other.classList.add('hidden');
+        }
+      });
+    }
+
     panel.classList.toggle('hidden', !opening);
-    if (panelId === 'capital-sources-panel') {
-      const icn = getEl('icn-drawer-capital');
-      if (icn) icn.textContent = opening ? '−' : '+';
-    } else if (panelId === 'advanced-settings-panel') {
-      const icn = getEl('icn-drawer-advanced');
-      if (icn) icn.textContent = opening ? '−' : '+';
+    const capOpen = !getEl('capital-sources-panel')?.classList.contains('hidden');
+    const advOpen = !getEl('advanced-settings-panel')?.classList.contains('hidden');
+    const icnCap = getEl('icn-drawer-capital');
+    if (icnCap) icnCap.textContent = capOpen ? '−' : '+';
+    const icnAdv = getEl('icn-drawer-advanced');
+    if (icnAdv) icnAdv.textContent = advOpen ? '−' : '+';
+
+    if (!opts?.skipHistory && typeof deps.onSubStateChanged === 'function') {
+      deps.onSubStateChanged();
     }
   }
 
@@ -1036,16 +1075,54 @@ export function createSimulatorUI(deps = {}) {
     });
   }
 
+  function getRouteSnapshot() {
+    const state = getState();
+    const capOpen = !getEl('capital-sources-panel')?.classList.contains('hidden');
+    const advOpen = !getEl('advanced-settings-panel')?.classList.contains('hidden');
+    return {
+      simMode: state.mode === 'kablan' ? 'kablan' : 'yad2',
+      chartMetric: state.chartMetric || 'cagr',
+      simDrawer: capOpen ? 'capital' : (advOpen ? 'advanced' : null)
+    };
+  }
+
+  function applyRouteState(route = {}, historyState = null) {
+    const activeBefore = getState().activeWorkspace;
+    if (historyState?.simSnapshot && typeof historyState.simSnapshot === 'object') {
+      appStore.mergeIntoState(historyState.simSnapshot);
+      getState().activeWorkspace = activeBefore || route.workspace || 'simulator';
+    } else {
+      if (route.simMode) getState().mode = route.simMode;
+      if (route.chartMetric) getState().chartMetric = route.chartMetric;
+    }
+
+    const capPanel = getEl('capital-sources-panel');
+    const advPanel = getEl('advanced-settings-panel');
+    const capOpen = route.simDrawer === 'capital';
+    const advOpen = route.simDrawer === 'advanced';
+    if (capPanel) capPanel.classList.toggle('hidden', !capOpen);
+    if (advPanel) advPanel.classList.toggle('hidden', !advOpen);
+    const icnCap = getEl('icn-drawer-capital');
+    if (icnCap) icnCap.textContent = capOpen ? '−' : '+';
+    const icnAdv = getEl('icn-drawer-advanced');
+    if (icnAdv) icnAdv.textContent = advOpen ? '−' : '+';
+
+    syncInputsFromState();
+    recalculateAndRender();
+  }
+
   function init() {
     syncInputsFromState();
     recalculateAndRender();
-    switchWorkspace(getState().activeWorkspace || 'simulator', { silent: true });
+    switchWorkspace(getState().activeWorkspace || 'simulator', { silent: true, fromRouter: true });
     bindFloatingHud();
   }
 
   return {
     init,
     switchWorkspace,
+    getRouteSnapshot,
+    applyRouteState,
     togglePresetsMenu,
     showSimToast,
     toggleHeatmap,

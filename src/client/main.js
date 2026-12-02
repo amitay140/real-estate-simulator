@@ -12,6 +12,7 @@ import OverAPI from '../core/over-api.js';
 import Yad2PassiveParser from '../core/yad2-parser.js';
 import LlmAdParser from '../core/llm-ad-parser.js';
 import DealRanker from '../core/deal-ranker.js';
+import { parseRoute, createNavigationController } from '../core/router.js';
 import { createApiClient } from './api-client.js';
 
 import { createSimulatorUI } from './workspaces/simulator-ui.js';
@@ -119,19 +120,62 @@ export function bootstrapClientApp(options = {}) {
     ? createServerLogForwarder(logger, win)
     : () => {};
 
+  /** @type {ReturnType<typeof createNavigationController> | null} */
+  let navController = null;
+  let userNavigatedDuringBoot = false;
+
+  const cloneSimState = () => {
+    try {
+      return JSON.parse(JSON.stringify(store.getState()));
+    } catch (err) {
+      logger.log('debug', 'router', 'clone_state_failed', { error: err?.message || String(err) });
+      return null;
+    }
+  };
+
+  /** @type {any} */
+  let marketUI = null;
+  /** @type {any} */
+  let dealRankerUI = null;
+  /** @type {any} */
+  let complexExplorerUI = null;
+
   const simulatorUI = createSimulatorUI({
     appStore: store,
     simEngine: sim,
     appLogger: logger,
     document: doc,
-    window: win
+    window: win,
+    onNavigateWorkspace: (ws) => {
+      userNavigatedDuringBoot = true;
+      navController?.syncUrl(
+        {
+          workspace: ws,
+          ...simulatorUI.getRouteSnapshot(),
+          ...(marketUI?.getRouteSnapshot?.() || {}),
+          ...(dealRankerUI?.getRouteSnapshot?.() || {}),
+          ...(complexExplorerUI?.getRouteSnapshot?.() || {})
+        },
+        { historyMode: 'push', scrollToTop: true, extraState: { simSnapshot: cloneSimState() } }
+      );
+    },
+    onSubStateChanged: () => {
+      if (store.getState().activeWorkspace !== 'simulator') return;
+      navController?.syncUrl(
+        {
+          workspace: 'simulator',
+          ...simulatorUI.getRouteSnapshot()
+        },
+        { historyMode: 'replace', extraState: { simSnapshot: cloneSimState() } }
+      );
+    }
   });
 
   /** @type {any} */
   const simulatorBridge = {
     appStore: store,
     getState: () => store.getState(),
-    switchWorkspace: (target) => simulatorUI.switchWorkspace(target),
+    switchWorkspace: (target, navOpts) => simulatorUI.switchWorkspace(target, navOpts),
     injectMarketParams: (params) => {
       const state = store.getState();
       state.mode = 'yad2';
@@ -163,7 +207,7 @@ export function bootstrapClientApp(options = {}) {
     win.SimulatorBridge = simulatorBridge;
   }
 
-  const marketUI = createMarketUI({
+  marketUI = createMarketUI({
     marketEngine: market,
     overApi: effectiveOverApi,
     appStore: store,
@@ -172,12 +216,33 @@ export function bootstrapClientApp(options = {}) {
     simulatorUI,
     simulatorBridge,
     showSimToast: simulatorUI.showSimToast,
-    switchWorkspace: simulatorUI.switchWorkspace
+    switchWorkspace: simulatorUI.switchWorkspace,
+    onRoutePush: (patch = {}, navOpts = {}) => {
+      userNavigatedDuringBoot = true;
+      navController?.syncUrl(
+        {
+          workspace: patch.workspace || 'market',
+          ...(marketUI?.getRouteSnapshot?.() || {}),
+          ...patch
+        },
+        { historyMode: 'push', scrollToTop: Boolean(navOpts?.scrollToTop), extraState: { simSnapshot: cloneSimState() } }
+      );
+    },
+    onSubStateChanged: () => {
+      if (store.getState().activeWorkspace !== 'market') return;
+      navController?.syncUrl(
+        {
+          workspace: 'market',
+          ...(marketUI?.getRouteSnapshot?.() || {})
+        },
+        { historyMode: 'replace' }
+      );
+    }
   });
 
   let listingsMutationSeq = 0;
 
-  const dealRankerUI = createDealRankerUI({
+  dealRankerUI = createDealRankerUI({
     dealRanker: ranker,
     yad2Parser: yad2,
     llmAdParser: llm,
@@ -192,6 +257,16 @@ export function bootstrapClientApp(options = {}) {
     simulatorBridge,
     showSimToast: simulatorUI.showSimToast,
     switchWorkspace: simulatorUI.switchWorkspace,
+    onSubStateChanged: () => {
+      if (store.getState().activeWorkspace !== 'ranker') return;
+      navController?.syncUrl(
+        {
+          workspace: 'ranker',
+          ...(dealRankerUI?.getRouteSnapshot?.() || {})
+        },
+        { historyMode: 'replace' }
+      );
+    },
     startHydrated: !apiClient,
     onListingsImported: apiClient
       ? async ({ listings, searchMeta }) => {
@@ -231,10 +306,10 @@ export function bootstrapClientApp(options = {}) {
         }
       : undefined,
     onVerifyRequested: apiClient
-      ? async ({ retryFailed, forceAll, canonicalIds, onProgress }) => {
+      ? async ({ retryFailed, forceAll, canonicalIds, onProgress, onItem }) => {
           listingsMutationSeq++;
           const fallbackCity = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
-          return apiClient.verifyListings({ retryFailed, forceAll, canonicalIds, city: fallbackCity, onProgress });
+          return apiClient.verifyListings({ retryFailed, forceAll, canonicalIds, city: fallbackCity, onProgress, onItem });
         }
       : undefined,
     onAgyStatus: apiClient
@@ -248,10 +323,25 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onCancelAgy: apiClient
       ? (jobId) => apiClient.cancelAgyJob(jobId)
+      : undefined,
+    onSaveYad2Config: apiClient
+      ? (patch) => apiClient.saveYad2Config(patch)
+      : undefined,
+    onStartYad2Collect: apiClient
+      ? (collectOpts) => apiClient.runYad2Collection(collectOpts)
+      : undefined,
+    onAttachYad2Stream: apiClient
+      ? (jobId, handlers) => apiClient.attachYad2JobStream(jobId, handlers)
+      : undefined,
+    onConfirmYad2Human: apiClient
+      ? (jobId, action) => apiClient.confirmYad2Human(jobId, action)
+      : undefined,
+    onCancelYad2Job: apiClient
+      ? (jobId) => apiClient.cancelYad2Job(jobId)
       : undefined
   });
 
-  const complexExplorerUI = createComplexExplorerUI({
+  complexExplorerUI = createComplexExplorerUI({
     marketEngine: market,
     overApi: effectiveOverApi,
     appStore: store,
@@ -259,6 +349,16 @@ export function bootstrapClientApp(options = {}) {
     document: doc,
     marketUI,
     simulatorUI,
+    onSubStateChanged: () => {
+      if (store.getState().activeWorkspace !== 'complexes') return;
+      navController?.syncUrl(
+        {
+          workspace: 'complexes',
+          ...(complexExplorerUI?.getRouteSnapshot?.() || {})
+        },
+        { historyMode: 'replace' }
+      );
+    },
     getListings: () => {
       const st = dealRankerUI.getState();
       return st.scored.length > 0 ? st.scored : st.listings;
@@ -301,6 +401,11 @@ export function bootstrapClientApp(options = {}) {
         if (!insideMenu) {
           simulatorUI.togglePresetsMenu(false);
         }
+      }
+
+      if (target && target.id === 'dr-explain-modal') {
+        dealRankerUI.closeListingExplain();
+        return;
       }
 
       const actionEl = /** @type {HTMLElement|null} */ (target.closest('[data-action]'));
@@ -404,15 +509,6 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-extra-sqm':
           dealRankerUI.setExtraSqm(Number(actionEl.dataset.sqm) || 12);
           break;
-        case 'ranker-export-shortlist':
-          dealRankerUI.exportShortlistJson();
-          break;
-        case 'ranker-copy-agy':
-          dealRankerUI.copyAgyCliCommand();
-          break;
-        case 'ranker-run-gemini':
-          void dealRankerUI.runBrowserGeminiAnalysis();
-          break;
         case 'ranker-run-agy':
           void dealRankerUI.runAgyAnalysis();
           break;
@@ -422,8 +518,37 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-enrich-all':
           void dealRankerUI.enrichAndRankAll();
           break;
-        case 'ranker-open-top-pass2':
-          dealRankerUI.openTopAdsForPass2(Number(actionEl.dataset.limit) || 5);
+        case 'ranker-start-collect':
+          void dealRankerUI.startYad2Collection();
+          break;
+        case 'ranker-stop-collect':
+          void dealRankerUI.stopYad2Collection();
+          break;
+        case 'ranker-toggle-collector-settings':
+          dealRankerUI.toggleCollectorSettingsDrawer(
+            actionEl.dataset.open === 'false' ? false : (actionEl.dataset.open === 'true' ? true : undefined)
+          );
+          break;
+        case 'ranker-save-collector-settings':
+          void dealRankerUI.saveCollectorSettings();
+          break;
+        case 'ranker-add-saved-search':
+          void dealRankerUI.addCurrentSearchToSaved();
+          break;
+        case 'ranker-add-custom-search':
+          void dealRankerUI.addCustomSearchUrl();
+          break;
+        case 'ranker-toggle-saved-search':
+          void dealRankerUI.toggleSavedSearch(actionEl.dataset.searchId || '');
+          break;
+        case 'ranker-remove-saved-search':
+          void dealRankerUI.removeSavedSearch(actionEl.dataset.searchId || '');
+          break;
+        case 'ranker-confirm-human':
+          void dealRankerUI.confirmHumanGate();
+          break;
+        case 'ranker-skip-human':
+          void dealRankerUI.skipHumanGate();
           break;
         case 'ranker-retry-failed':
           void dealRankerUI.retryFailedEnrichment();
@@ -431,11 +556,26 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-set-filter':
           dealRankerUI.setFilter(actionEl.dataset.filter || 'all');
           break;
+        case 'ranker-set-val-mode':
+          dealRankerUI.setValuationMode(actionEl.dataset.valMode || 'spatial');
+          break;
+        case 'ranker-set-radius':
+          dealRankerUI.setCompRadius(Number(actionEl.dataset.radius) || 300);
+          break;
+        case 'ranker-explain-listing':
+          dealRankerUI.openListingExplain(actionEl.dataset.canonicalId || '');
+          break;
+        case 'ranker-explain-switch-mode':
+          dealRankerUI.openListingExplain(
+            dealRankerUI.getState().activeExplainCanonicalId || '',
+            actionEl.dataset.valMode || 'spatial'
+          );
+          break;
+        case 'ranker-close-explain':
+          dealRankerUI.closeListingExplain();
+          break;
         case 'ranker-clear-all':
           dealRankerUI.clearAllListings();
-          break;
-        case 'ranker-open-next-pages':
-          dealRankerUI.openNextPagesBatch();
           break;
         case 'ranker-load-sim':
           dealRankerUI.loadListingIntoSimulator(actionEl.dataset.canonicalId || '');
@@ -501,11 +641,83 @@ export function bootstrapClientApp(options = {}) {
     });
   }
 
+  function collectRouteState(workspaceOverride, patch = {}) {
+    const ws = store.resolveWorkspace(workspaceOverride || store.getState().activeWorkspace || 'simulator');
+    return {
+      workspace: ws,
+      ...(simulatorUI.getRouteSnapshot?.() || {}),
+      ...(marketUI.getRouteSnapshot?.() || {}),
+      ...(dealRankerUI.getRouteSnapshot?.() || {}),
+      ...(complexExplorerUI.getRouteSnapshot?.() || {}),
+      ...patch
+    };
+  }
+
+  function applyRouteToApp(route, { historyState = null } = {}) {
+    const targetWs = store.resolveWorkspace(route?.workspace || 'simulator');
+    simulatorUI.switchWorkspace(targetWs, { fromRouter: true, silent: true });
+    if (targetWs === 'simulator') {
+      simulatorUI.applyRouteState(route, historyState);
+    } else if (targetWs === 'market') {
+      marketUI.applyRouteState(route);
+    } else if (targetWs === 'ranker') {
+      dealRankerUI.applyRouteState(route);
+    } else if (targetWs === 'complexes') {
+      complexExplorerUI.applyRouteState(route);
+    }
+  }
+
+  navController = createNavigationController({
+    window: win,
+    document: doc,
+    logger,
+    getSnapshot: () => ({
+      route: collectRouteState(),
+      simSnapshot: cloneSimState()
+    }),
+    onRouteApply: (route, meta) => {
+      applyRouteToApp(route, { historyState: meta?.historyState || null });
+    }
+  });
+
+  const handleEscapeKey = (evt) => {
+    if (!evt || evt.key !== 'Escape') return;
+    const presetsMenu = doc?.getElementById('presets-menu');
+    if (presetsMenu && !presetsMenu.classList.contains('hidden')) {
+      simulatorUI.togglePresetsMenu(false);
+    }
+    const dbgPanel = doc?.getElementById('debug-drawer-panel');
+    if (dbgPanel && !dbgPanel.classList.contains('hidden')) {
+      debugUI.toggleDrawer(false);
+    }
+    const explainModal = doc?.getElementById('dr-explain-modal');
+    if (explainModal && !explainModal.classList.contains('hidden')) {
+      dealRankerUI.closeListingExplain();
+    }
+  };
+  if (doc && typeof doc.addEventListener === 'function') {
+    doc.addEventListener('keydown', handleEscapeKey);
+  }
+
   simulatorUI.init();
   marketUI.init();
   dealRankerUI.init();
   complexExplorerUI.init();
   debugUI.init();
+
+  const initialRoute = parseRoute(win?.location || '/');
+  if (initialRoute.hasExplicitWorkspace) {
+    applyRouteToApp(initialRoute, { historyState: win?.history?.state || null });
+    navController.syncUrl(
+      collectRouteState(initialRoute.workspace, initialRoute),
+      { historyMode: 'replace', extraState: { simSnapshot: cloneSimState() } }
+    );
+  } else {
+    navController.syncUrl(
+      collectRouteState(store.getState().activeWorkspace || 'simulator'),
+      { historyMode: 'replace', extraState: { simSnapshot: cloneSimState() } }
+    );
+  }
 
   let isBootstrapped = !apiClient;
   let stateSaveTimer = null;
@@ -548,16 +760,36 @@ export function bootstrapClientApp(options = {}) {
           const boot = await apiClient.bootstrap();
           if (boot?.state) {
             store.hydrate(boot.state);
-            simulatorUI.syncInputsFromState();
-            simulatorUI.recalculateAndRender();
-            simulatorUI.switchWorkspace(store.getState().activeWorkspace || 'simulator', { silent: true });
           }
           dealRankerUI.hydrate({
             listings: Array.isArray(boot?.listings) ? boot.listings : [],
             rankerMeta: boot?.rankerMeta || {},
-            searchMeta: boot?.rankerMeta?.searchMeta || {}
+            searchMeta: boot?.rankerMeta?.searchMeta || {},
+            yad2Collector: boot?.yad2Collector || null
           });
           complexExplorerUI.refreshWs3CrossMatches();
+
+          const liveRoute = parseRoute(win?.location || '/');
+          if (initialRoute.hasExplicitWorkspace || userNavigatedDuringBoot) {
+            store.getState().activeWorkspace = store.resolveWorkspace(liveRoute.workspace);
+            simulatorUI.syncInputsFromState();
+            simulatorUI.recalculateAndRender();
+            applyRouteToApp(liveRoute, { historyState: win?.history?.state || null });
+            navController.syncUrl(
+              collectRouteState(liveRoute.workspace, liveRoute),
+              { historyMode: 'replace', extraState: { simSnapshot: cloneSimState() } }
+            );
+          } else {
+            simulatorUI.syncInputsFromState();
+            simulatorUI.recalculateAndRender();
+            const savedWs = store.resolveWorkspace(store.getState().activeWorkspace || 'simulator');
+            simulatorUI.switchWorkspace(savedWs, { fromRouter: true, silent: true });
+            navController.syncUrl(
+              collectRouteState(savedWs),
+              { historyMode: 'replace', extraState: { simSnapshot: cloneSimState() } }
+            );
+          }
+
           isBootstrapped = true;
           logger.log('info', 'main', 'sqlite_hydrated', {
             hasState: Boolean(boot?.state),
@@ -583,12 +815,19 @@ export function bootstrapClientApp(options = {}) {
     complexExplorerUI,
     debugUI,
     simulatorBridge,
+    router: navController,
     readyPromise,
     flushStateSave,
     destroy: () => {
+      if (doc && typeof doc.removeEventListener === 'function') {
+        doc.removeEventListener('keydown', handleEscapeKey);
+      }
+      navController?.destroy();
       unsubStateSave();
       if (stateSaveTimer) clearTimeout(stateSaveTimer);
+      marketUI.destroy?.();
       dealRankerUI.destroy?.();
+      complexExplorerUI.destroy?.();
       stopForwarding();
     }
   };

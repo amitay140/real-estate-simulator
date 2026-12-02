@@ -1,0 +1,721 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createAppDb } from '../src/server/db.js';
+import { createServerLogger } from '../src/server/logger.js';
+import { createAppServer } from '../src/server/index.js';
+import { createYad2Collector, DEFAULT_COLLECTOR_CONFIG } from '../src/server/yad2-collector.js';
+
+const tempDirs = [];
+
+function makeTempDir(prefix = 're-sim-col-') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir && fs.existsSync(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+function createMockPlaywrightHarness(routeMap) {
+  const visits = [];
+  const bringToFrontCalls = [];
+  const launchCalls = [];
+  const mainFrameObj = { id: 'main' };
+  let currentUrl = 'about:blank';
+  let contextClosed = false;
+  const responseListeners = new Set();
+
+  const page = {
+    mainFrame: () => mainFrameObj,
+    url: () => currentUrl,
+    on(evt, fn) {
+      if (evt === 'response') responseListeners.add(fn);
+    },
+    off(evt, fn) {
+      if (evt === 'response') responseListeners.delete(fn);
+    },
+    async bringToFront() {
+      bringToFrontCalls.push(currentUrl);
+    },
+    async emitMockResponse({ status = 200, resourceType = 'document', contentType = 'text/html', jsonData = null }) {
+      const resp = {
+        status: () => status,
+        headers: () => ({ 'content-type': contentType }),
+        request: () => ({
+          resourceType: () => resourceType,
+          isNavigationRequest: () => resourceType === 'document',
+          frame: () => page.mainFrame()
+        }),
+        json: async () => jsonData
+      };
+      for (const fn of responseListeners) {
+        await fn(resp);
+      }
+    },
+    async goto(targetUrl) {
+      currentUrl = targetUrl;
+      visits.push(targetUrl);
+      const entry = typeof routeMap === 'function' ? routeMap(targetUrl, visits.length) : routeMap[targetUrl];
+      const status = entry?.status ?? 200;
+      const payloads = Array.isArray(entry?.networkJson) ? entry.networkJson : [];
+      for (const payload of payloads) {
+        await page.emitMockResponse({
+          status: 200,
+          resourceType: 'fetch',
+          contentType: 'application/json',
+          jsonData: payload
+        });
+      }
+      return { status: () => status };
+    }
+  };
+
+  return {
+    visits,
+    bringToFrontCalls,
+    launchCalls,
+    isContextClosed: () => contextClosed,
+    page,
+    launchBrowserSessionImpl: async (launchOpts = {}) => {
+      launchCalls.push({ headless: Boolean(launchOpts?.headless) });
+      return {
+        page,
+        headless: Boolean(launchOpts?.headless),
+        context: {
+          close: async () => {
+            contextClosed = true;
+          }
+        }
+      };
+    },
+    captureDomSnapshotImpl: async () => {
+      const entry = typeof routeMap === 'function' ? routeMap(currentUrl, visits.length) : routeMap[currentUrl];
+      return entry?.snapshot || {
+        nextDataText: null,
+        title: 'יד2',
+        bodyText: '',
+        feedCards: [],
+        itemAnchors: [],
+        paginationItems: [],
+        hasChallengeWidget: false,
+        hasLoginForm: false
+      };
+    }
+  };
+}
+
+function makeSearchNextSnap(items, totalPages = 1, totalResults = items.length) {
+  return {
+    nextDataText: JSON.stringify({
+      props: {
+        pageProps: {
+          feed: {
+            pagination: { totalPages, totalItems: totalResults },
+            private: items
+          }
+        }
+      }
+    }),
+    title: 'דירות למכירה רמת גן | יד2',
+    bodyText: `נמצאו ${totalResults} תוצאות`,
+    feedCards: [],
+    itemAnchors: [],
+    paginationItems: [],
+    hasChallengeWidget: false,
+    hasLoginForm: false
+  };
+}
+
+function makeDetailSnap({ token, price, street, houseNumber, description }) {
+  return {
+    nextDataText: JSON.stringify({
+      props: {
+        pageProps: {
+          item: {
+            token,
+            price,
+            address: {
+              city: { text: 'רמת גן' },
+              street: { text: street },
+              house: { number: houseNumber, floor: 2 }
+            },
+            additionalDetails: { roomsCount: 3, squareMeter: 70 },
+            metaData: { description }
+          }
+        }
+      }
+    }),
+    title: `${street} ${houseNumber} | יד2`,
+    h1Text: `${street} ${houseNumber}, רמת גן`,
+    bodyText: `${street} ${houseNumber}, רמת גן\n${description}`,
+    descriptionTexts: { testIdDesc: description },
+    hasChallengeWidget: false,
+    hasLoginForm: false
+  };
+}
+
+async function waitForJobTerminal(collector, jobId, timeoutMs = 4000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const job = collector.getJob(jobId);
+    if (job && (job.status === 'completed' || job.status === 'cancelled' || job.status === 'error')) {
+      return job;
+    }
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out waiting for collector job ${jobId}`);
+}
+
+async function waitForJobStatus(collector, jobId, targetStatus, timeoutMs = 4000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const job = collector.getJob(jobId);
+    if (job && job.status === targetStatus) return job;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error(`Timed out waiting for collector job ${jobId} -> ${targetStatus}`);
+}
+
+describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
+  it('Walks saved searches sequentially (Pass 1), opens ONLY new or price-changed ads (Pass 2), skips stored, paces 8-20s, and preserves downstream gov/llm/snapshots', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'col.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'col.jsonl') });
+
+    // Pre-seed two stored listings: one unchanged price, one whose price dropped
+    const seeded = db.upsertListings([
+      {
+        sourceId: 'stored_same',
+        url: 'https://www.yad2.co.il/realestate/item/stored_same',
+        street: 'ביאליק',
+        houseNumber: '10',
+        city: 'רמת גן',
+        price: 2000000,
+        rooms: 3,
+        sqm: 68,
+        description: 'תיאור שמור שלא אמור להיסרק מחדש',
+        capturedAt: '2026-11-25T10:00:00.000Z'
+      },
+      {
+        sourceId: 'stored_drop',
+        url: 'https://www.yad2.co.il/realestate/item/stored_drop',
+        street: 'החשמונאים',
+        houseNumber: '12',
+        city: 'רמת גן',
+        price: 2400000,
+        rooms: 3,
+        sqm: 70,
+        description: 'תיאור ישן לפני הורדת מחיר',
+        capturedAt: '2026-11-26T10:00:00.000Z'
+      }
+    ]);
+    const cidSame = seeded.listings.find((l) => l.sourceId === 'stored_same').canonicalId;
+    const cidDrop = seeded.listings.find((l) => l.sourceId === 'stored_drop').canonicalId;
+    db.mergeListingGov(cidSame, { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved', gush: '6204', helka: '1' });
+    db.mergeListingLlm(cidSame, { pb_stage_claimed: 'approved', red_flags: [] });
+    db.mergeListingGov(cidDrop, { status: 'verified', ageClass: 'verified_old', gisStatus: 'outside', gush: '6204', helka: '2' });
+
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+    const s1p2 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600&page=2';
+    const s2 = 'https://www.yad2.co.il/realestate/forsale?multiCity=6300';
+
+    const harness = createMockPlaywrightHarness({
+      [s1]: {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'stored_same', price: 2000000, address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 10 } }, additionalDetails: { roomsCount: 3, squareMeter: 68 } },
+          { token: 'yad1_promo', projectName: 'מגדלי הפארק', price: 3200000, additionalDetails: { roomsCount: 4, squareMeter: 95 } }
+        ], 2, 2)
+      },
+      [s1p2]: {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'stored_drop', price: 2200000, address: { city: { text: 'רמת גן' }, street: { text: 'החשמונאים' }, house: { number: 12 } }, additionalDetails: { roomsCount: 3, squareMeter: 70 } }
+        ], 2, 2)
+      },
+      [s2]: {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'brand_new', price: 1900000, address: { city: { text: 'רמת גן' }, street: { text: 'המבדיל' }, house: { number: 22 } }, additionalDetails: { roomsCount: 3, squareMeter: 66 } }
+        ], 1, 1)
+      },
+      'https://www.yad2.co.il/realestate/item/stored_drop': {
+        status: 200,
+        snapshot: makeDetailSnap({
+          token: 'stored_drop',
+          price: 2200000,
+          street: 'החשמונאים',
+          houseNumber: '12',
+          description: 'מחיר ירד ב-200 אלף! פינוי בינוי עם 80% חתימות.'
+        })
+      },
+      'https://www.yad2.co.il/realestate/item/brand_new': {
+        status: 200,
+        snapshot: makeDetailSnap({
+          token: 'brand_new',
+          price: 1900000,
+          street: 'המבדיל',
+          houseNumber: '22',
+          description: 'דירה שקטה ומוארת במתחם פינוי בינוי מאושר.'
+        })
+      }
+    });
+
+    const pacingWaits = [];
+    let randStep = 0;
+    const collector = createYad2Collector({
+      db,
+      logger,
+      rootDir: dir,
+      nowMsImpl: () => Date.parse('2026-12-01T10:00:00.000Z'),
+      randomImpl: () => (randStep++ % 2 === 0 ? 0.1 : 0.9),
+      sleepImpl: async (ms) => {
+        pacingWaits.push(ms);
+      },
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+
+    expect(DEFAULT_COLLECTOR_CONFIG.minDelayMs).toBe(8000);
+    expect(DEFAULT_COLLECTOR_CONFIG.maxDelayMs).toBe(20000);
+    expect(DEFAULT_COLLECTOR_CONFIG.maxSearchPagesPerRun).toBe(30);
+    expect(DEFAULT_COLLECTOR_CONFIG.maxAdPagesPerRun).toBe(60);
+
+    const started = collector.startCollect({ searchUrls: [s1, s2] });
+    const done = await waitForJobTerminal(collector, started.jobId);
+
+    expect(done.status).toBe('completed');
+    expect(done.searchPagesVisited).toBe(3); // s1 p1, s1 p2, s2 p1
+    expect(done.adPagesVisited).toBe(2); // ONLY stored_drop (price changed) & brand_new (new)
+    expect(done.pass2SkippedStored).toBe(1); // stored_same skipped!
+    expect(done.descriptionsCaptured).toBe(2);
+    expect(harness.isContextClosed()).toBe(true);
+
+    // Never visited stored_same in Pass 2!
+    expect(harness.visits).not.toContain('https://www.yad2.co.il/realestate/item/stored_same');
+    expect(harness.visits).toEqual([
+      s1,
+      s1p2,
+      s2,
+      'https://www.yad2.co.il/realestate/item/stored_drop',
+      'https://www.yad2.co.il/realestate/item/brand_new'
+    ]);
+
+    // Pacing ran between each navigation after the first (4 sleeps for 5 navigations), strictly inside 8000..20000ms
+    expect(pacingWaits).toHaveLength(4);
+    expect(pacingWaits.every((w) => w >= 8000 && w <= 20000)).toBe(true);
+
+    // Downstream SQLite snapshots, price drop, DOM, gov & llm preserved cleanly
+    const listings = db.getListings();
+    expect(listings).toHaveLength(3);
+    const sameAfter = listings.find((l) => l.sourceId === 'stored_same');
+    expect(sameAfter.gov.gush).toBe('6204');
+    expect(sameAfter.llm.pb_stage_claimed).toBe('approved');
+
+    const dropAfter = listings.find((l) => l.sourceId === 'stored_drop');
+    expect(dropAfter.price).toBe(2200000);
+    expect(dropAfter.hasPriceDrop).toBe(true);
+    expect(dropAfter.priceDeltaIls).toBe(-200000);
+    expect(dropAfter.daysOnMarket).toBeGreaterThanOrEqual(4);
+    expect(dropAfter.gov.status).toBe('verified');
+    expect(dropAfter.description).toContain('מחיר ירד ב-200 אלף');
+
+    const newAfter = listings.find((l) => l.sourceId === 'brand_new');
+    expect(newAfter.hasExactAddress).toBe(true);
+    expect(newAfter.description).toContain('מתחם פינוי בינוי');
+
+    await collector.close();
+    db.close();
+  });
+
+  it('Enforces per-run & per-day caps and resets daily quota on a new calendar day', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'caps.db') });
+    let fakeNowMs = Date.parse('2026-12-01T09:00:00.000Z');
+
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+    const harness = createMockPlaywrightHarness((url) => ({
+      status: 200,
+      snapshot: makeSearchNextSnap([
+        {
+          token: url.includes('page=2') ? 'cap_p2' : (url.includes('page=3') ? 'cap_p3' : 'cap_p1'),
+          price: 2100000,
+          address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 10 } },
+          additionalDetails: { roomsCount: 3, squareMeter: 68 }
+        }
+      ], 4, 4)
+    }));
+
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      nowMsImpl: () => fakeNowMs,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+
+    collector.saveConfig({
+      config: {
+        maxSearchPagesPerRun: 2,
+        maxSearchPagesPerDay: 2,
+        maxAdPagesPerRun: 1,
+        maxAdPagesPerDay: 1
+      }
+    });
+
+    const run1 = collector.startCollect({ searchUrls: [s1] });
+    const done1 = await waitForJobTerminal(collector, run1.jobId);
+    expect(done1.searchPagesVisited).toBe(2);
+    expect(done1.adPagesVisited).toBe(1);
+    expect(done1.cappedBy).toBe('run_search_cap');
+
+    // Second run same day hits daily quota immediately (429)
+    expect(() => collector.startCollect({ searchUrls: [s1] })).toThrow(/מכסת עמודי החיפוש היומית/);
+
+    // Next day resets daily quota cleanly
+    fakeNowMs = Date.parse('2026-12-02T09:00:00.000Z');
+    expect(collector.getDailyQuota().searchPagesVisited).toBe(0);
+    const run2 = collector.startCollect({ searchUrls: [s1] });
+    const done2 = await waitForJobTerminal(collector, run2.jobId);
+    expect(done2.status).toBe('completed');
+
+    await collector.close();
+    db.close();
+  });
+
+  it('Pauses on 403/429/CAPTCHA/empty without auto-retry, brings window to front, stays paused on failed revalidate, and resumes on manual solve', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'gate.db') });
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+
+    let phaseState = 'blocked_403';
+    const harness = createMockPlaywrightHarness(() => {
+      if (phaseState === 'blocked_403') {
+        return {
+          status: 403,
+          snapshot: {
+            nextDataText: null,
+            title: 'ShieldSquare Captcha',
+            bodyText: 'Verify you are human',
+            hasChallengeWidget: true,
+            hasLoginForm: false
+          }
+        };
+      }
+      if (phaseState === 'still_empty') {
+        return {
+          status: 200,
+          snapshot: {
+            nextDataText: null,
+            title: 'יד2',
+            bodyText: '',
+            feedCards: [],
+            itemAnchors: [],
+            hasChallengeWidget: false,
+            hasLoginForm: false
+          }
+        };
+      }
+      return {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'after_fix_1', price: 2080000, address: { city: { text: 'רמת גן' }, street: { text: 'ארלוזורוב' }, house: { number: 8 } }, additionalDetails: { roomsCount: 3, squareMeter: 67 } }
+        ], 1, 1)
+      };
+    });
+
+    const notifications = [];
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: (info) => notifications.push(info)
+    });
+    collector.saveConfig({ config: { includePass2: false, headless: false } });
+
+    const started = collector.startCollect({ searchUrls: [s1] });
+    const paused = await waitForJobStatus(collector, started.jobId, 'paused_human');
+
+    expect(paused.pauseInfo.code).toBe('http_blocked');
+    expect(paused.pauseInfo.httpStatus).toBe(403);
+    expect(harness.bringToFrontCalls).toHaveLength(1);
+    expect(notifications).toHaveLength(1);
+    expect(harness.visits).toHaveLength(1); // Zero automatic retries!
+
+    // User solved 403 -> browser received 200 document response, EXCEPT page is still empty structure
+    phaseState = 'still_empty';
+    await harness.page.emitMockResponse({ status: 200, resourceType: 'document', contentType: 'text/html' });
+    collector.confirmHuman(started.jobId, { action: 'revalidate' });
+    await new Promise((r) => setTimeout(r, 60));
+
+    // Must STILL be paused_human and STILL zero extra goto() retries!
+    const stillPaused = collector.getJob(started.jobId);
+    expect(stillPaused.status).toBe('paused_human');
+    expect(stillPaused.pauseInfo.code).toBe('empty_or_unexpected_structure');
+    expect(harness.visits).toHaveLength(1);
+    expect(harness.bringToFrontCalls.length).toBeGreaterThanOrEqual(2);
+
+    // Now page is properly loaded -> manual revalidate succeeds and saves listing
+    phaseState = 'solved_ok';
+    collector.confirmHuman(started.jobId, { action: 'revalidate' });
+    const finished = await waitForJobTerminal(collector, started.jobId);
+    expect(finished.status).toBe('completed');
+    expect(db.getListings()).toHaveLength(1);
+    expect(db.getListings()[0].sourceId).toBe('after_fix_1');
+
+    await collector.close();
+    db.close();
+  });
+
+  it('HTTP /api/yad2/* endpoints enforce domain validation, 409 single-run guard, SSE streaming, skip_page & cancel', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    const db = createAppDb({ dbPath: path.join(dir, 'http.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'http.jsonl') });
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+
+    const harness = createMockPlaywrightHarness({
+      [s1]: {
+        status: 429,
+        snapshot: { nextDataText: null, title: '429 Too Many Requests', bodyText: 'Rate limit', hasChallengeWidget: false, hasLoginForm: false }
+      }
+    });
+
+    const collector = createYad2Collector({
+      db,
+      logger,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      db,
+      logger,
+      yad2Collector: collector,
+      port: 0,
+      skipBuildCheck: true
+    });
+    const info = await srv.start();
+
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+
+      // 1. Rejects non-yad2.co.il search URL with 400
+      const badCfg = await fetch(`${base}/api/yad2/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ savedSearches: [{ label: 'Bad', url: 'https://evil.example/yad2' }] })
+      });
+      expect(badCfg.status).toBe(400);
+
+      // 2. Accepts valid yad2.co.il search URL & config
+      const okCfg = await fetch(`${base}/api/yad2/config`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          config: { minDelayMs: 8000, maxDelayMs: 20000, includePass2: true },
+          savedSearches: [{ id: 's_rg', label: 'רמת גן', url: s1, enabled: true }]
+        })
+      });
+      expect(okCfg.status).toBe(200);
+
+      // 3. Bootstrap includes yad2Collector status
+      const bootRes = await fetch(`${base}/api/bootstrap`);
+      const boot = await bootRes.json();
+      expect(boot.yad2Collector.savedSearches).toHaveLength(1);
+
+      // 4. Start collect -> 202, concurrent collect -> 409
+      const startRes = await fetch(`${base}/api/yad2/collect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      expect(startRes.status).toBe(202);
+      const { jobId, streamUrl } = await startRes.json();
+
+      const dupRes = await fetch(`${base}/api/yad2/collect`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      expect(dupRes.status).toBe(409);
+
+      // Wait for 429 pause, then skip_page via POST /confirm -> job completes cleanly and SSE closes
+      await waitForJobStatus(collector, jobId, 'paused_human');
+
+      const sseFetchPromise = fetch(`${base}${streamUrl}`).then((r) => r.text());
+      const skipRes = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/confirm`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'skip_page' })
+      });
+      expect(skipRes.status).toBe(200);
+
+      const sseBody = await sseFetchPromise;
+      expect(sseBody).toContain('event: paused');
+      expect(sseBody).toContain('event: resumed');
+      expect(sseBody).toContain('event: completed');
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
+
+  it('Defaults to headless=true with automatic visible fallback on human gate, and stops Pass 1 automatically at thresholdPrice', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'headless-thresh.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'headless-thresh.jsonl') });
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600&sort=price-asc';
+    const s1p2 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600&sort=price-asc&page=2';
+
+    expect(DEFAULT_COLLECTOR_CONFIG.headless).toBe(true);
+    expect(DEFAULT_COLLECTOR_CONFIG.stopAtThresholdPrice).toBe(true);
+
+    // 1. Headless -> 403 block triggers close + visible relaunch (headless: false), then manual solve completes
+    let gateCleared = false;
+    const gateHarness = createMockPlaywrightHarness(() => {
+      if (!gateCleared) {
+        return {
+          status: 403,
+          snapshot: {
+            nextDataText: null,
+            title: 'ShieldSquare Captcha',
+            bodyText: 'Verify you are human',
+            hasChallengeWidget: true,
+            hasLoginForm: false
+          }
+        };
+      }
+      return {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'after_vis_1', price: 2050000, address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 12 } }, additionalDetails: { roomsCount: 3, squareMeter: 68 } }
+        ], 1, 1)
+      };
+    });
+
+    const gateCollector = createYad2Collector({
+      db,
+      logger,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: gateHarness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: gateHarness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+    gateCollector.saveConfig({ config: { includePass2: false } });
+    expect(gateCollector.getStatus().mode).toBe('playwright-headless-chrome');
+
+    const gateJob = gateCollector.startCollect({ searchUrls: [s1] });
+    await waitForJobStatus(gateCollector, gateJob.jobId, 'paused_human');
+
+    expect(gateHarness.launchCalls).toEqual([{ headless: true }, { headless: false }]);
+    expect(gateHarness.isContextClosed()).toBe(true);
+
+    gateCleared = true;
+    await gateHarness.page.emitMockResponse({ status: 200, resourceType: 'document', contentType: 'text/html' });
+    gateCollector.confirmHuman(gateJob.jobId, { action: 'revalidate' });
+    const gateDone = await waitForJobTerminal(gateCollector, gateJob.jobId);
+    expect(gateDone.status).toBe('completed');
+    await gateCollector.close();
+
+    // 2. Price threshold auto-stop: 4-page search stops after Page 2 when tail price reaches 2,690,000, ignoring Page 1 promoted 3.4M card
+    const db2 = createAppDb({ dbPath: path.join(dir, 'threshold.db') });
+    const threshHarness = createMockPlaywrightHarness((url) => {
+      if (url === s1) {
+        return {
+          status: 200,
+          snapshot: makeSearchNextSnap([
+            { token: 'promo_expensive', price: 3400000, address: { city: { text: 'רמת גן' }, street: { text: 'הרצל' }, house: { number: 1 } }, additionalDetails: { roomsCount: 4, squareMeter: 95 } },
+            { token: 'cheap_1', price: 1950000, address: { city: { text: 'רמת גן' }, street: { text: 'הרואה' }, house: { number: 2 } }, additionalDetails: { roomsCount: 3, squareMeter: 66 } },
+            { token: 'cheap_2', price: 2100000, address: { city: { text: 'רמת גן' }, street: { text: 'הרואה' }, house: { number: 4 } }, additionalDetails: { roomsCount: 3, squareMeter: 68 } },
+            { token: 'cheap_3', price: 2200000, address: { city: { text: 'רמת גן' }, street: { text: 'הרואה' }, house: { number: 6 } }, additionalDetails: { roomsCount: 3, squareMeter: 69 } }
+          ], 4, 16)
+        };
+      }
+      if (url === s1p2) {
+        return {
+          status: 200,
+          snapshot: makeSearchNextSnap([
+            { token: 'mid_ok', price: 2550000, address: { city: { text: 'רמת גן' }, street: { text: 'ארלוזורוב' }, house: { number: 3 } }, additionalDetails: { roomsCount: 3, squareMeter: 70 } },
+            { token: 'above_thresh', price: 2750000, address: { city: { text: 'רמת גן' }, street: { text: 'ארלוזורוב' }, house: { number: 9 } }, additionalDetails: { roomsCount: 3.5, squareMeter: 74 } }
+          ], 4, 16)
+        };
+      }
+      if (/\/item\/(cheap_1|cheap_2|cheap_3|mid_ok)/.test(url)) {
+        const token = url.split('/item/')[1];
+        return {
+          status: 200,
+          snapshot: makeDetailSnap({
+            token,
+            price: 2100000,
+            street: 'הרואה',
+            houseNumber: '4',
+            description: 'דירה מתחת למחיר הסף.'
+          })
+        };
+      }
+      return {
+        status: 200,
+        snapshot: makeSearchNextSnap([
+          { token: 'never_visited', price: 3200000, address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 99 } }, additionalDetails: { roomsCount: 4, squareMeter: 90 } }
+        ], 4, 16)
+      };
+    });
+
+    const threshCollector = createYad2Collector({
+      db: db2,
+      logger,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: threshHarness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: threshHarness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+
+    const tJob = threshCollector.startCollect({
+      searchUrls: [s1],
+      config: { stopAtThresholdPrice: true, thresholdPrice: 2690000, maxSearchPagesPerRun: 30, includePass2: true }
+    });
+    const tDone = await waitForJobTerminal(threshCollector, tJob.jobId);
+
+    expect(tDone.status).toBe('completed');
+    expect(tDone.stoppedReason).toBe('price_threshold');
+    expect(tDone.cappedBy).toBeNull();
+    expect(tDone.searchPagesVisited).toBe(2); // Stopped cleanly after page 2 without visiting pages 3 or 4!
+    expect(tDone.adPagesVisited).toBe(4); // ONLY <= 2.69M ads (cheap_1..3 + mid_ok), skipping promo_expensive & above_thresh!
+    expect(threshHarness.visits.some((u) => u.includes('page=3') || u.includes('page=4'))).toBe(false);
+    expect(threshHarness.visits).not.toContain('https://www.yad2.co.il/realestate/item/promo_expensive');
+    expect(threshHarness.visits).not.toContain('https://www.yad2.co.il/realestate/item/above_thresh');
+
+    await threshCollector.close();
+    db2.close();
+    db.close();
+  });
+});

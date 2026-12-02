@@ -822,6 +822,8 @@
           </table>
         </div>
       </div>
+
+      <div id="me-insp-spatial-card" class="hidden terminal-card rounded-xl p-4 space-y-2.5 text-xs"></div>
     </div>
   </section>
 
@@ -830,12 +832,21 @@
     <div class="flex flex-wrap items-end justify-between gap-4">
       <div>
         <div class="flex flex-wrap items-center gap-2">
-          <span class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · Yad2 Live Sync</span>
-          <span id="dr-ext-sync-badge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#181b24] border border-[#272b38] text-slate-400">ממתין לתוסף הכרום (הפעל סנכרון מיד2)</span>
+          <span class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Deal Scanner · Playwright Chrome Collector</span>
+          <span id="dr-collector-badge" class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-medium bg-[#181b24] border border-[#272b38] text-slate-400">סורק יד2 מוכן (הפעלה ידנית בלבד)</span>
         </div>
-        <h1 class="text-xl font-bold text-white mt-0.5">סורק עסקאות יד2 — חפש, אמת מול רשות המסים ו-GIS, וסנן</h1>
+        <h1 class="text-xl font-bold text-white mt-0.5">סורק עסקאות יד2 — אסוף מודעות, אמת מול רשות המסים ו-GIS, וסנן</h1>
       </div>
       <div class="flex flex-wrap items-center gap-2 text-xs">
+        <button id="dr-btn-collect-yad2" type="button" data-action="ranker-start-collect" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition whitespace-nowrap">
+          הפעל סורק יד2
+        </button>
+        <button id="dr-btn-stop-collect" type="button" data-action="ranker-stop-collect" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition whitespace-nowrap">
+          עצור סורק
+        </button>
+        <button id="dr-btn-collector-settings" type="button" data-action="ranker-toggle-collector-settings" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
+          הגדרות סורק וגבולות ▾
+        </button>
         <button type="button" data-action="ranker-toggle-underwriting" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
           הגדרות חיתום ▾
         </button>
@@ -879,14 +890,109 @@
           <label class="block text-slate-400 mb-1 text-[11px]">קומה ≤</label>
           <input id="dr-ub-max-floor" type="number" min="0" max="40" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
         </div>
-        <div class="col-span-2 md:col-span-2">
-          <a id="dr-btn-open-yad2" href="#" target="_blank" rel="noopener noreferrer" class="block w-full text-center px-3 py-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-950 font-bold transition whitespace-nowrap">
-            פתח חיפוש ביד2 ↗
+        <div class="col-span-2 md:col-span-2 flex gap-1.5">
+          <button id="dr-btn-save-search" type="button" data-action="ranker-add-saved-search" class="flex-1 px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold transition whitespace-nowrap">
+            + שמור חיפוש
+          </button>
+          <a id="dr-btn-open-yad2" href="#" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-950 font-bold transition whitespace-nowrap">
+            יד2 ↗
           </a>
         </div>
       </div>
 
+      <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-[#22252f]">
+        <span class="text-[11px] text-slate-400 whitespace-nowrap">חיפושים שמורים לסריקה:</span>
+        <div id="dr-saved-searches-list" class="flex flex-wrap items-center gap-1.5 flex-1"></div>
+        <div class="flex items-center gap-1.5 w-full md:w-auto">
+          <input id="dr-custom-search-url" type="url" dir="ltr" placeholder="https://www.yad2.co.il/realestate/forsale?..."
+            class="flex-1 md:w-72 bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500 outline-none" />
+          <button type="button" data-action="ranker-add-custom-search" class="px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium text-[11px] whitespace-nowrap transition">
+            הוסף קישור
+          </button>
+        </div>
+      </div>
+
       <div id="dr-search-progress" class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#22252f] text-[11px]"></div>
+    </div>
+
+    <div id="dr-collector-settings-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
+      <div class="flex items-center justify-between border-b border-[#22252f] pb-2">
+        <span class="font-semibold text-white">הגדרות סורק יד2 מקומי (Headless ברקע · עצירה במחיר סף · קצב אנושי)</span>
+        <button type="button" data-action="ranker-toggle-collector-settings" data-open="false" class="text-slate-400 hover:text-white">סגור</button>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">השהייה מינ׳ (שנ׳)</label>
+          <input id="dr-col-min-delay" type="number" min="1" max="120" value="8" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">השהייה מקס׳ (שנ׳)</label>
+          <input id="dr-col-max-delay" type="number" min="1" max="180" value="20" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]" title="0 = חישוב אוטומטי מתקרת הכדאיות (0% עליית ערך)">מחיר סף לעצירה (₪)</label>
+          <input id="dr-col-threshold-price" type="number" min="0" step="50000" value="0" placeholder="0 = אוטומטי" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">תקרת בטיחות: חיפוש</label>
+          <input id="dr-col-run-search-cap" type="number" min="1" max="500" value="30" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">מודעות לריצה</label>
+          <input id="dr-col-run-ad-cap" type="number" min="0" max="500" value="60" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">תקרה יומית: חיפוש</label>
+          <input id="dr-col-day-search-cap" type="number" min="1" max="1000" value="30" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">תקרה יומית: מודעות</label>
+          <input id="dr-col-day-ad-cap" type="number" min="0" max="1000" value="60" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+      </div>
+      <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22252f]">
+        <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-200">
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input id="dr-col-headless" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+            <span>הרץ ברקע ללא חלון (Headless — ייפתח חלון אוטומטית אם נדרש אימות ידני)</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input id="dr-col-stop-threshold" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+            <span>עצור סריקה אוטומטית בחציית מחיר סף</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input id="dr-col-enable-pass2" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+            <span>Pass 2: פתח רק מודעות חדשות או שמחירן השתנה</span>
+          </label>
+        </div>
+        <div class="flex items-center gap-3">
+          <span id="dr-col-quota-summary" class="text-[11px] text-slate-400 tnum">ניצול יומי: 0/30 חיפוש · 0/60 מודעות</span>
+          <button type="button" data-action="ranker-save-collector-settings" class="px-3 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition">
+            שמור הגדרות סורק
+          </button>
+        </div>
+      </div>
+    </div>
+
+    <div id="dr-human-gate-card" class="hidden rounded-xl p-4 border border-amber-500/50 bg-amber-500/10 space-y-2.5 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="space-y-0.5">
+          <div id="dr-human-gate-title" class="font-bold text-amber-200 text-sm">הסורק עצר — נדרש טיפול ידני בחלון Chrome</div>
+          <div id="dr-human-gate-reason" class="text-amber-100/90"></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="dr-btn-human-confirm" type="button" data-action="ranker-confirm-human" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
+            פותרתי ידנית — בדוק והמשך
+          </button>
+          <button id="dr-btn-human-skip" type="button" data-action="ranker-skip-human" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-amber-500/40 text-amber-200 font-semibold transition">
+            דלג על עמוד זה
+          </button>
+          <button type="button" data-action="ranker-stop-collect" class="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition">
+            עצור סריקה
+          </button>
+        </div>
+      </div>
+      <div class="text-[11px] text-amber-200/80 truncate" dir="ltr">URL: <span id="dr-human-gate-url"></span></div>
     </div>
 
     <div id="dr-underwriting-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
@@ -906,7 +1012,7 @@
         <div class="md:col-span-3">
           <div class="flex items-center justify-between mb-1">
             <label class="text-slate-400 text-[11px]">מחיר חדש למ"ר (₪)</label>
-            <button type="button" data-action="ranker-fetch-benchmark" class="text-[10px] text-indigo-400 hover:text-indigo-300 underline">שלוף מ-over.org.il</button>
+            <button id="dr-btn-fetch-benchmark" type="button" data-action="ranker-fetch-benchmark" class="text-[10px] text-indigo-400 hover:text-indigo-300 underline">שלוף מ-over.org.il</button>
           </div>
           <input id="dr-new-ppsqm" type="number" step="500" value="42000" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
         </div>
@@ -937,73 +1043,33 @@
         </div>
         <button type="button" data-action="ranker-toggle-llm" data-open="false" class="text-slate-400 hover:text-white">סגור</button>
       </div>
-      <div class="grid grid-cols-1 md:grid-cols-3 gap-3.5">
-        <div class="bg-[#0a0b0f] border border-indigo-500/30 rounded-lg p-3 space-y-2">
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold text-indigo-300">מסלול אוטומטי מקומי: agy Pool (4 Workers)</span>
-            <span id="dr-agy-status-pill" class="px-2 py-0.5 rounded bg-[#13151c] border border-[#262a36] text-[10px] text-slate-400 tnum">בודק agy...</span>
-          </div>
-          <div class="flex items-center gap-2">
+      <div class="bg-[#0a0b0f] border border-indigo-500/30 rounded-lg p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <span class="font-semibold text-indigo-300">ניתוח מקומי: agy Pool (4 Workers)</span>
+          <span id="dr-agy-status-pill" class="px-2 py-0.5 rounded bg-[#13151c] border border-[#262a36] text-[10px] text-slate-400 tnum">בודק agy...</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-2 min-w-[240px]">
             <label class="text-[11px] text-slate-400 whitespace-nowrap">מודל:</label>
             <select id="dr-agy-model" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1 text-xs text-slate-200 outline-none" dir="ltr">
-              <option value="gemini-3.8-flash-low" selected>gemini-3.8-flash-low</option>
-              <option value="gemini-3.8-flash-medium">gemini-3.8-flash-medium</option>
-              <option value="gemini-3.8-flash-high">gemini-3.8-flash-high</option>
+              <option value="gemini-4-hydrogen-low" selected>gemini-4-hydrogen-low</option>
+              <option value="gemini-4-hydrogen-medium">gemini-4-hydrogen-medium</option>
+              <option value="gemini-4-hydrogen-high">gemini-4-hydrogen-high</option>
+              <option value="gemini-4-carbon-low">gemini-4-carbon-low</option>
+              <option value="gemini-4-neon-low">gemini-4-neon-low</option>
+              <option value="default">default (ברירת מחדל CLI)</option>
             </select>
           </div>
           <label class="flex items-center gap-1.5 text-[11px] text-slate-300 cursor-pointer">
             <input id="dr-auto-llm" type="checkbox" class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
             <span>ניתוח LLM אוטומטי בקליטת תיאורים (4s, כבוי כברירת מחדל)</span>
           </label>
-          <div class="flex items-center justify-between gap-2 pt-0.5">
-            <span class="text-[10px] text-slate-500">מדלג אוטומטית על תיאורים שנותחו (hash).</span>
-            <button type="button" data-action="ranker-run-agy" class="px-3 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition whitespace-nowrap">
-              הרץ agy עכשיו
-            </button>
-          </div>
         </div>
-
-        <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-emerald-300">מסלול ב׳ (גיבוי CLI): ייצוא וייבוא JSON</span>
-            <span class="text-[10px] text-slate-500">Node CLI מקומי</span>
-          </div>
-          <ol class="list-decimal list-inside text-slate-300 space-y-1 text-[11px]">
-            <li>לחץ <button type="button" data-action="ranker-export-shortlist" class="text-indigo-300 hover:underline font-semibold">ייצא מובילות ל-LLM</button> להורדת <code class="text-slate-200">shortlist-for-llm.json</code></li>
-            <li>הרץ בטרמינל:</li>
-          </ol>
-          <div class="flex items-center gap-2">
-            <code id="dr-agy-cmd" dir="ltr" class="flex-1 bg-[#13151c] border border-[#262a36] rounded px-2 py-1.5 text-[11px] text-slate-200 overflow-x-auto whitespace-nowrap">npm run analyze-ads -- ~/Downloads/shortlist-for-llm.json</code>
-            <button type="button" data-action="ranker-copy-agy" class="px-2.5 py-1.5 rounded bg-[#1d2130] hover:bg-[#272c40] border border-[#32384f] text-slate-200 font-medium whitespace-nowrap transition">העתק פקודה</button>
-          </div>
-          <div class="flex items-center justify-between pt-1">
-            <span class="text-[11px] text-slate-400">3. טען חזרה קובץ JSON (גיבוי / תוצאות):</span>
-            <label class="px-2.5 py-1 rounded bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-semibold cursor-pointer transition text-[11px]">
-              טען JSON
-              <input id="dr-file-input" type="file" accept=".json,application/json" class="hidden" />
-            </label>
-          </div>
-        </div>
-
-        <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 space-y-2">
-          <div class="flex items-center justify-between">
-            <span class="font-semibold text-slate-200">מסלול ג׳ (אופציונלי): Gemini API ישירות בדפדפן</span>
-            <span class="text-[10px] text-slate-500">sessionStorage בלבד</span>
-          </div>
-          <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
-            <input id="dr-gemini-key" type="password" autocomplete="off" placeholder="Gemini API Key (נמחק בסגירת טאב)"
-              class="sm:col-span-2 bg-[#13151c] border border-[#262a36] rounded px-2.5 py-1.5 text-xs text-white outline-none" dir="ltr" />
-            <select id="dr-gemini-model" class="bg-[#13151c] border border-[#262a36] rounded px-2 py-1.5 text-xs text-slate-200 outline-none" dir="ltr">
-              <option value="gemini-2.5-flash" selected>gemini-2.5-flash</option>
-              <option value="gemini-2.0-flash">gemini-2.0-flash</option>
-            </select>
-          </div>
-          <div class="flex items-center justify-between gap-2 pt-0.5">
-            <span class="text-[10px] text-slate-500">מנתח עד 10 מובילות פעילות בעלות תיאור מלא.</span>
-            <button id="dr-btn-run-gemini" type="button" data-action="ranker-run-gemini" class="px-3 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition whitespace-nowrap">
-              נתח תיאורים עכשיו
-            </button>
-          </div>
+        <div class="flex items-center justify-between gap-2 pt-1 border-t border-[#1d202a]">
+          <span class="text-[10px] text-slate-500">מדלג אוטומטית על תיאורים שכבר נותחו במטמון (descriptionHash).</span>
+          <button type="button" data-action="ranker-run-agy" class="px-3 py-1.5 rounded bg-indigo-500 hover:bg-indigo-400 text-white font-semibold transition whitespace-nowrap">
+            הרץ agy עכשיו
+          </button>
         </div>
       </div>
     </div>
@@ -1017,7 +1083,7 @@
         <button id="dr-btn-enrich" type="button" data-action="ranker-enrich-all" class="px-4 py-2 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
           אמת מול רשות המסים ו-GIS ודרג
         </button>
-        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#13151c] border border-[#22252f] text-slate-300 cursor-pointer select-none" title="אימות דלתא אוטומטי כ-2 שניות לאחר סנכרון תוסף או ייבוא JSON">
+        <label class="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-[#13151c] border border-[#22252f] text-slate-300 cursor-pointer select-none" title="אימות דלתא אוטומטי כ-2 שניות לאחר איסוף מיד2">
           <input id="dr-auto-verify" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
           <span>אימות אוטומטי</span>
         </label>
@@ -1026,9 +1092,6 @@
         </button>
         <button id="dr-btn-cancel-agy" type="button" data-action="ranker-cancel-agy" class="hidden px-3 py-2 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition">
           עצור ניתוח agy
-        </button>
-        <button id="dr-btn-open-top-pass2" type="button" data-action="ranker-open-top-pass2" data-limit="5" class="hidden px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-200 font-semibold transition">
-          פתח 5 מובילות ללא תיאור ↗
         </button>
         <button id="dr-btn-retry-failed" type="button" data-action="ranker-retry-failed" class="hidden px-3 py-2 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-200 font-semibold transition">
           נסה שוב כתובות שנכשלו (0)
@@ -1040,6 +1103,15 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
+        <div class="inline-flex bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5" title="מצב חישוב שווי השוואתי">
+          <button id="dr-val-mode-spatial" type="button" data-action="ranker-set-val-mode" data-val-mode="spatial" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-indigo-500 text-white transition">מיקרו-רדיוס וניקוי פ"ב</button>
+          <button id="dr-val-mode-naive" type="button" data-action="ranker-set-val-mode" data-val-mode="naive" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">שכונתי נאיבי</button>
+        </div>
+        <div id="dr-radius-group" class="inline-flex bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5 tnum" title="רדיוס השוואת עסקאות סביבתיות">
+          <button id="dr-rad-150" type="button" data-action="ranker-set-radius" data-radius="150" class="px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">150 מ׳</button>
+          <button id="dr-rad-300" type="button" data-action="ranker-set-radius" data-radius="300" class="px-2 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white transition">300 מ׳</button>
+          <button id="dr-rad-500" type="button" data-action="ranker-set-radius" data-radius="500" class="px-2 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">500 מ׳</button>
+        </div>
         <div class="inline-flex flex-wrap bg-[#13151c] border border-[#22252f] rounded-lg p-0.5 gap-0.5">
           <button id="dr-flt-all" type="button" data-action="ranker-set-filter" data-filter="all" class="px-2.5 py-1 rounded-md text-xs font-semibold bg-[#232735] text-white transition">הכל</button>
           <button id="dr-flt-old" type="button" data-action="ranker-set-filter" data-filter="old" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">ישנות מאומתות</button>
@@ -1169,6 +1241,23 @@
       </div>
     </div>
   </section>
+
+  <div id="dr-explain-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="terminal-card rounded-2xl border border-[#2b3040] bg-[#0d0e12] w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#22252f] bg-[#13151c]">
+        <div>
+          <div id="dr-explain-title" class="text-sm font-bold text-white">הסבר חישוב שמאי ומקורות אימות</div>
+          <div id="dr-explain-subtitle" class="text-[11px] text-slate-400 mt-0.5 tnum"></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <div id="dr-explain-mode-pills" class="inline-flex bg-[#0a0b0f] border border-[#262a36] rounded-lg p-0.5 gap-0.5"></div>
+          <a id="dr-explain-open-tab" href="#" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold text-[11px] transition">פתח דוח מלא בטאב נפרד ↗</a>
+          <button id="dr-explain-close" type="button" data-action="ranker-close-explain" class="px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white text-[11px] font-medium transition">סגור (Esc)</button>
+        </div>
+      </div>
+      <div id="dr-explain-body" class="p-5 overflow-y-auto space-y-4 text-xs"></div>
+    </div>
+  </div>
 
   <script type="module" src="/src/client/main.js"></script>
 </body>

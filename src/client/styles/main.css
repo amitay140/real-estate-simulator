@@ -70,3 +70,64 @@ input[type='range']::-webkit-slider-thumb {
   background: #262a36;
   border-radius: 4px;
 }
+
+@keyframes re-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes re-indeterminate {
+  0% {
+    transform: translateX(120%);
+  }
+  100% {
+    transform: translateX(-220%);
+  }
+}
+
+.ui-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  border: 2px solid rgba(129, 140, 248, 0.25);
+  border-top-color: #818cf8;
+  animation: re-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.ui-spinner-btn {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  border: 2px solid currentColor;
+  border-top-color: transparent;
+  opacity: 0.9;
+  animation: re-spin 0.7s linear infinite;
+  flex-shrink: 0;
+}
+
+.ui-progress-track {
+  width: 100%;
+  height: 4px;
+  background: rgba(30, 35, 48, 0.95);
+  border-radius: 9999px;
+  overflow: hidden;
+}
+
+.ui-progress-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #6366f1, #34d399);
+  border-radius: 9999px;
+  transition: width 0.28s ease-out;
+}
+
+.ui-progress-indeterminate {
+  width: 38%;
+  height: 100%;
+  background: linear-gradient(90deg, transparent, #818cf8, transparent);
+  border-radius: 9999px;
+  animation: re-indeterminate 1.25s ease-in-out infinite;
+}

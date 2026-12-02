@@ -17,6 +17,7 @@
 | `lookupAddress({ city, street, number })` | `/nadlan/address` | Resolve address -> Gush/Helka + coordinates |
 | `getParcelDossier(gush, helka)` | `/nadlan/parcel/{gush}/{helka}` | Building year min, dwelling count, addresses, stat area |
 | `getParcelDeals(gush, helka, opts)` | `/nadlan/parcel/{gush}/{helka}/deals` | Transaction history on parcel |
+| `getParcelsAroundPoint({ lat, lon, radiusMeters })` | `/nadlan/point` | Nearby cadastral parcels sorted by `distance_m` with `building_year_min` & `stat_area` |
 | `getUrbanRenewalPolygons(lon, lat, opts)` | `/tables/append_gis_urban_renewal_fbc765da_a225ac29/features` | Pinui-Binui polygon check around point (`bbox`) |
 | `getUrbanRenewalPolygonsInBbox(minLon, minLat, maxLon, maxLat)` | `/tables/append_gis_urban_renewal_fbc765da_a225ac29/features` | City/bbox Pinui-Binui polygons for Workspace 4 & batch GIS |
 | `getUrbanRenewalTabularRows({ semelYeshuv?, city? })` | `/append/7224f67f-c7ea-467d-af2e-871c3334141a/rows` | Official Government Urban Renewal tabular registry (sanitizes trailing spaces/NBSP, caches registry, filters by `semelYeshuv` or `city`) |

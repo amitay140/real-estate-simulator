@@ -90,6 +90,33 @@ export function createApiClient(options = {}) {
         }
       });
 
+      es.addEventListener('page_captured', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onPageCaptured?.(payload);
+        } catch (err) {
+          logger?.warn('api-client', 'sse_page_captured_parse_error', { error: err?.message || String(err) });
+        }
+      });
+
+      es.addEventListener('paused', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onPaused?.(payload);
+        } catch (err) {
+          logger?.warn('api-client', 'sse_paused_parse_error', { error: err?.message || String(err) });
+        }
+      });
+
+      es.addEventListener('resumed', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onResumed?.(payload);
+        } catch (err) {
+          logger?.warn('api-client', 'sse_resumed_parse_error', { error: err?.message || String(err) });
+        }
+      });
+
       es.addEventListener('completed', (ev) => {
         if (settled) return;
         settled = true;
@@ -133,12 +160,22 @@ export function createApiClient(options = {}) {
   }
 
   async function verifyListings(verifyOpts = {}) {
-    const useSse = Boolean(verifyOpts.onProgress && (opts.EventSourceImpl || win?.EventSource));
+    const bodyPayload = {
+      retryFailed: Boolean(verifyOpts.retryFailed),
+      forceAll: Boolean(verifyOpts.forceAll),
+      canonicalIds: verifyOpts.canonicalIds,
+      city: verifyOpts.city,
+      config: verifyOpts.config
+    };
+    const useSse = Boolean((verifyOpts.onProgress || verifyOpts.onItem) && (opts.EventSourceImpl || win?.EventSource));
     if (!useSse) {
-      return requestJson('POST', '/api/listings/verify', { ...verifyOpts, async: false });
+      return requestJson('POST', '/api/listings/verify', { ...bodyPayload, async: false });
     }
-    const started = await requestJson('POST', '/api/listings/verify', { ...verifyOpts, async: true });
-    const streamRes = await subscribeJobStream(started.streamUrl, { onProgress: verifyOpts.onProgress });
+    const started = await requestJson('POST', '/api/listings/verify', { ...bodyPayload, async: true });
+    const streamRes = await subscribeJobStream(started.streamUrl, {
+      onProgress: verifyOpts.onProgress,
+      onItem: verifyOpts.onItem
+    });
     return {
       ok: true,
       listings: streamRes.listings,
@@ -225,6 +262,84 @@ export function createApiClient(options = {}) {
     };
   }
 
+  function getYad2Status() {
+    return requestJson('GET', '/api/yad2/status');
+  }
+
+  function saveYad2Config(payload = {}) {
+    return requestJson('PUT', '/api/yad2/config', payload);
+  }
+
+  function startYad2Collect(collectOpts = {}) {
+    return requestJson('POST', '/api/yad2/collect', collectOpts);
+  }
+
+  function getYad2Job(jobId) {
+    return requestJson('GET', `/api/yad2/jobs/${encodeURIComponent(jobId)}`);
+  }
+
+  function confirmYad2Human(jobId, action = 'revalidate') {
+    return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/confirm`, { action });
+  }
+
+  function cancelYad2Job(jobId) {
+    return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/cancel`, {});
+  }
+
+  async function attachYad2JobStream(jobId, handlers = {}) {
+    const streamUrl = `/api/yad2/jobs/${encodeURIComponent(jobId)}/stream`;
+    const ES = opts.EventSourceImpl || win?.EventSource;
+    if (typeof ES === 'function') {
+      const streamRes = await subscribeJobStream(streamUrl, {
+        onProgress: handlers.onProgress,
+        onPageCaptured: handlers.onPageCaptured,
+        onPaused: handlers.onPaused,
+        onResumed: handlers.onResumed,
+        onCancelled: handlers.onCancelled
+      });
+      return {
+        ok: !streamRes?.cancelled,
+        cancelled: Boolean(streamRes?.cancelled),
+        jobId,
+        cappedBy: streamRes?.cappedBy || null,
+        scorecard: streamRes?.scorecard || null,
+        dailyQuota: streamRes?.dailyQuota || null,
+        listings: streamRes?.listings || null,
+        searchMeta: streamRes?.searchMeta || null
+      };
+    }
+
+    let snapshot = await getYad2Job(jobId);
+    while (snapshot?.job?.status === 'running' || snapshot?.job?.status === 'paused_human') {
+      if (snapshot.job.status === 'paused_human' && snapshot.job.pauseInfo) {
+        handlers.onPaused?.({ jobId, status: 'paused_human', pauseInfo: snapshot.job.pauseInfo });
+      }
+      await new Promise((r) => setTimeout(r, 350));
+      snapshot = await getYad2Job(jobId);
+      handlers.onProgress?.(snapshot?.job || { jobId });
+    }
+    const boot = await bootstrap().catch(() => null);
+    return {
+      ok: snapshot?.job?.status !== 'cancelled' && snapshot?.job?.status !== 'error',
+      cancelled: snapshot?.job?.status === 'cancelled',
+      jobId,
+      cappedBy: snapshot?.job?.cappedBy || null,
+      scorecard: snapshot?.job?.scorecard || null,
+      dailyQuota: snapshot?.job?.dailyQuota || null,
+      listings: boot?.listings || null,
+      searchMeta: boot?.rankerMeta?.searchMeta || null
+    };
+  }
+
+  async function runYad2Collection(collectOpts = {}) {
+    const started = await startYad2Collect({
+      searchUrls: collectOpts.searchUrls,
+      config: collectOpts.config
+    });
+    collectOpts.onStarted?.(started);
+    return attachYad2JobStream(started.jobId, collectOpts);
+  }
+
   function sendLogs(entries) {
     return requestJson('POST', '/api/logs', { entries }, { keepalive: true });
   }
@@ -258,6 +373,14 @@ export function createApiClient(options = {}) {
     getAgyJob,
     cancelAgyJob,
     runAgyAnalysis,
+    getYad2Status,
+    saveYad2Config,
+    startYad2Collect,
+    getYad2Job,
+    confirmYad2Human,
+    cancelYad2Job,
+    attachYad2JobStream,
+    runYad2Collection,
     subscribeJobStream,
     sendLogs,
     getServerLogs,

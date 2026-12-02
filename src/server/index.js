@@ -15,7 +15,10 @@ import { createServerLogger } from './logger.js';
 import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
 import { createAgyPool } from './agy-pool.js';
+import { createYad2Collector } from './yad2-collector.js';
 import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
+import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
+import { buildListingExplanation, renderStandaloneExplainHtml, scoreAndRankListings } from '../core/deal-ranker.js';
 
 const MIME_TYPES = {
   '.html': 'text/html; charset=utf-8',
@@ -70,22 +73,12 @@ export function isDistStale(rootDir) {
 }
 
 /**
- * Rebuilds extension parser (if stale) and Vite `dist/` (if stale).
+ * Rebuilds Vite `dist/` (if missing or stale).
  * @param {string} rootDir
  * @param {any} [logger]
  */
 export async function ensureFreshBuild(rootDir, logger) {
   const resolvedRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
-  const yad2Src = path.join(resolvedRoot, 'src/core/yad2-parser.js');
-  const extOut = path.join(resolvedRoot, 'chrome-extension/parser.js');
-  if (fs.existsSync(yad2Src)) {
-    const extMtime = fs.existsSync(extOut) ? fs.statSync(extOut).mtimeMs : 0;
-    if (fs.statSync(yad2Src).mtimeMs > extMtime) {
-      const { buildExtensionParser } = await import('../../scripts/build-ext.js');
-      await buildExtensionParser({ rootDir: resolvedRoot });
-      logger?.info('server', 'extension_parser_rebuilt', { outFile: extOut });
-    }
-  }
 
   if (isDistStale(resolvedRoot)) {
     logger?.info('server', 'dist_rebuild_started', { reason: 'missing_or_stale' });
@@ -199,6 +192,10 @@ function serveStaticDist(distDir, pathname, res) {
 
   let fileToServe = resolved;
   if (!fs.existsSync(fileToServe) || fs.statSync(fileToServe).isDirectory()) {
+    if (path.extname(pathname)) {
+      sendJson(res, 404, { ok: false, error: 'Static asset not found' });
+      return;
+    }
     const fallback = path.join(distDir, 'index.html');
     if (!fs.existsSync(fallback)) {
       sendJson(res, 404, { ok: false, error: 'Static bundle not built' });
@@ -219,7 +216,13 @@ function serveStaticDist(distDir, pathname, res) {
 
 function getOverProxyTtlMs(subPath) {
   if (subPath.startsWith('/tables/') || subPath.startsWith('/append/')) return 24 * 60 * 60 * 1000;
-  if (subPath.startsWith('/deals/settlements') || subPath.startsWith('/deals/areas') || subPath.startsWith('/nadlan/parcel')) {
+  if (
+    subPath.startsWith('/deals/settlements') ||
+    subPath.startsWith('/deals/areas') ||
+    subPath.startsWith('/nadlan/parcel') ||
+    subPath.startsWith('/nadlan/point') ||
+    subPath.startsWith('/nadlan/address')
+  ) {
     return 6 * 60 * 60 * 1000;
   }
   return 15 * 60 * 1000;
@@ -291,6 +294,11 @@ export function createAppServer(options = {}) {
     logger,
     rootDir
   });
+  const yad2Collector = opts.yad2Collector || createYad2Collector({
+    db,
+    logger,
+    rootDir
+  });
 
   /** @type {any} */
   let viteServer = null;
@@ -309,7 +317,7 @@ export function createAppServer(options = {}) {
     try {
       urlObj = new URL(req.url || '/', `http://${rawHost}`);
       pathname = urlObj.pathname;
-      if ((method === 'GET' || method === 'HEAD') && pathname === '/' && String(req.headers.host || '').toLowerCase().startsWith('localhost')) {
+      if ((method === 'GET' || method === 'HEAD') && !pathname.startsWith('/api/') && !path.extname(pathname) && String(req.headers.host || '').toLowerCase().startsWith('localhost')) {
         const target = `http://127.0.0.1:${actualPort}${urlObj.pathname}${urlObj.search}`;
         res.writeHead(302, { Location: target });
         res.end();
@@ -350,7 +358,8 @@ export function createAppServer(options = {}) {
           rankerMeta: db.getRankerMeta(),
           listings: db.getListings(),
           pipelineRuns: db.getPipelineRuns(20),
-          cacheStats: db.getStats()
+          cacheStats: db.getStats(),
+          yad2Collector: yad2Collector.getStatus()
         });
         return;
       }
@@ -397,6 +406,54 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname.startsWith('/api/listings/') && pathname.endsWith('/explain')) {
+        const rawIdPart = pathname.slice('/api/listings/'.length, pathname.length - '/explain'.length);
+        let canonicalId = '';
+        try {
+          canonicalId = decodeURIComponent(rawIdPart);
+        } catch (decErr) {
+          logger.debug('server', 'invalid_explain_id_encoding', { pathname, error: decErr?.message || String(decErr) });
+          sendJson(res, 400, { ok: false, error: 'Invalid listing ID encoding' });
+          return;
+        }
+        const listing = db.getListings().find((l) => l && l.canonicalId === canonicalId);
+        if (!listing) {
+          sendJson(res, 404, { ok: false, error: 'Listing not found' });
+          return;
+        }
+        const simState = db.getSimulatorState() || {};
+        const adv = simState.advanced || {};
+        const meta = db.getRankerMeta() || {};
+        const qMode = urlObj.searchParams.get('mode');
+        const qRadius = Number(urlObj.searchParams.get('radius'));
+        const explainCfg = {
+          runSimulation,
+          calcIsraeliPurchaseTax,
+          neighborhoodNewPpsqm: Number(meta.neighborhoodNewPpsqm) || 42000,
+          extraInteriorSqm: Number(meta.extraSqm) || 12,
+          conservativeAppreciation: meta.conservativeZero === false ? (Number(adv.appreciation) || 2.0) : 0,
+          valuationMode: (qMode === 'naive' || qMode === 'spatial') ? qMode : (meta.valuationMode === 'naive' ? 'naive' : 'spatial'),
+          compRadiusMeters: (Number.isFinite(qRadius) && qRadius > 0) ? qRadius : (Number(meta.compRadiusMeters) || 300),
+          equityPct: Number(simState.equityPct) || 25,
+          mortgageRate: Number(simState.mortgageRate) || 3.75,
+          stockReturn: Number(simState.stockReturn) || 10.0,
+          taxProfile: adv.taxProfile || 'single',
+          sellingCostPct: adv.sellingCostPct ?? 2.0,
+          exitFee: adv.exitFee ?? 18000,
+          stockTax: adv.stockTax ?? 25,
+          cashflowDca: adv.cashflowDca !== false
+        };
+        const [scoredItem] = scoreAndRankListings([listing], explainCfg);
+        const explanation = buildListingExplanation(scoredItem || listing, explainCfg);
+        const htmlDoc = renderStandaloneExplainHtml(explanation);
+        res.writeHead(200, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store'
+        });
+        res.end(htmlDoc);
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/caches/clear') {
         if (enrichService?.overApi && typeof enrichService.overApi.clearCache === 'function') {
           enrichService.overApi.clearCache();
@@ -440,6 +497,77 @@ export function createAppServer(options = {}) {
           sendJson(res, 404, { ok: false, error: 'Unknown job ID' });
         }
         return;
+      }
+
+      if (method === 'GET' && pathname === '/api/yad2/status') {
+        sendJson(res, 200, yad2Collector.getStatus());
+        return;
+      }
+
+      if ((method === 'PUT' || method === 'POST') && pathname === '/api/yad2/config') {
+        const body = await readJsonBody(req);
+        const saved = yad2Collector.saveConfig(body || {});
+        sendJson(res, 200, { ok: true, ...saved });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/yad2/collect') {
+        const body = await readJsonBody(req);
+        const started = yad2Collector.startCollect(body || {});
+        sendJson(res, 202, started);
+        return;
+      }
+
+      if (pathname.startsWith('/api/yad2/jobs/')) {
+        const parts = pathname.split('/').filter(Boolean);
+        let jobId = '';
+        if (parts.length >= 4 && parts[3]) {
+          try {
+            jobId = decodeURIComponent(parts[3]);
+          } catch (err) {
+            logger.debug('server', 'invalid_yad2_job_id_encoding', { path: pathname, error: err?.message || String(err) });
+            sendJson(res, 400, { ok: false, error: 'Invalid yad2 job ID encoding' });
+            return;
+          }
+        }
+        if (!jobId) {
+          sendJson(res, 400, { ok: false, error: 'Missing yad2 job ID' });
+          return;
+        }
+        if (method === 'GET' && parts.length === 4) {
+          const job = yad2Collector.getJob(jobId);
+          if (!job) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+            return;
+          }
+          sendJson(res, 200, { ok: true, job });
+          return;
+        }
+        if (method === 'GET' && parts.length === 5 && parts[4] === 'stream') {
+          if (!yad2Collector.subscribeJobStream(jobId, res)) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+          }
+          return;
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'confirm') {
+          const body = await readJsonBody(req);
+          const confirmRes = yad2Collector.confirmHuman(jobId, body || {});
+          if (!confirmRes) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+            return;
+          }
+          sendJson(res, 200, confirmRes);
+          return;
+        }
+        if (method === 'POST' && parts.length === 5 && parts[4] === 'cancel') {
+          const cancelRes = yad2Collector.cancelJob(jobId);
+          if (!cancelRes) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+            return;
+          }
+          sendJson(res, 200, cancelRes);
+          return;
+        }
       }
 
       if (method === 'GET' && pathname === '/api/agy/status') {
@@ -676,6 +804,9 @@ export function createAppServer(options = {}) {
           if (healthJson && healthJson.ok === true && healthJson.dbReady !== undefined) {
             alreadyRunning = true;
             actualPort = requestedPort;
+            if (typeof yad2Collector?.close === 'function') {
+              await yad2Collector.close();
+            }
             if (typeof agyPool?.close === 'function') {
               agyPool.close();
             }
@@ -726,6 +857,9 @@ export function createAppServer(options = {}) {
   }
 
   async function close() {
+    if (typeof yad2Collector?.close === 'function') {
+      await yad2Collector.close();
+    }
     if (typeof agyPool?.close === 'function') {
       agyPool.close();
     }
@@ -754,6 +888,7 @@ export function createAppServer(options = {}) {
     db,
     enrichService,
     agyPool,
+    yad2Collector,
     logger,
     start,
     close,
