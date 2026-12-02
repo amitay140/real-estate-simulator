@@ -14,6 +14,7 @@ import LlmAdParser from '../core/llm-ad-parser.js';
 import DealRanker from '../core/deal-ranker.js';
 import { parseRoute, createNavigationController } from '../core/router.js';
 import { createApiClient } from './api-client.js';
+import { createSystemUpdater } from './system-updater.js';
 
 import { createSimulatorUI } from './workspaces/simulator-ui.js';
 import { createMarketUI } from './workspaces/market-ui.js';
@@ -241,6 +242,9 @@ export function bootstrapClientApp(options = {}) {
   });
 
   let listingsMutationSeq = 0;
+
+  /** @type {ReturnType<typeof createSystemUpdater> | null} */
+  let systemUpdater = null;
 
   dealRankerUI = createDealRankerUI({
     dealRanker: ranker,
@@ -612,6 +616,12 @@ export function bootstrapClientApp(options = {}) {
         case 'debug-refresh-server-logs':
           void debugUI.refreshServerLogs();
           break;
+        case 'system-hot-restart':
+          void systemUpdater?.triggerHotRestart();
+          break;
+        case 'system-dismiss-restart':
+          systemUpdater?.dismissCurrentUpdate();
+          break;
         default:
           logger.log('debug', 'router', 'unhandled_action', { action });
           break;
@@ -737,6 +747,19 @@ export function bootstrapClientApp(options = {}) {
     }
   }
 
+  systemUpdater = createSystemUpdater({
+    apiClient,
+    document: doc,
+    window: win,
+    logger,
+    showToast: simulatorUI.showSimToast,
+    flushStateSave: () => flushStateSave(false),
+    pollIntervalMs: options.healthPollIntervalMs ?? 15000,
+    restartPollMs: options.restartPollMs ?? 350,
+    restartTimeoutMs: options.restartTimeoutMs ?? 30000,
+    reloadPage: options.reloadPage
+  });
+
   const unsubStateSave = store.on('state:saved', () => {
     if (!apiClient || !isBootstrapped) return;
     pendingStateSave = true;
@@ -791,6 +814,7 @@ export function bootstrapClientApp(options = {}) {
           }
 
           isBootstrapped = true;
+          void systemUpdater?.checkNow();
           logger.log('info', 'main', 'sqlite_hydrated', {
             hasState: Boolean(boot?.state),
             listingsCount: Array.isArray(boot?.listings) ? boot.listings.length : 0
@@ -799,6 +823,7 @@ export function bootstrapClientApp(options = {}) {
           logger.warn('main', 'bootstrap_failed_fallback', { error: err?.message || String(err) });
           dealRankerUI.hydrate({ listings: [] });
           isBootstrapped = true;
+          void systemUpdater?.checkNow();
         }
       })()
     : Promise.resolve();
@@ -816,6 +841,7 @@ export function bootstrapClientApp(options = {}) {
     debugUI,
     simulatorBridge,
     router: navController,
+    systemUpdater,
     readyPromise,
     flushStateSave,
     destroy: () => {
@@ -823,6 +849,7 @@ export function bootstrapClientApp(options = {}) {
         doc.removeEventListener('keydown', handleEscapeKey);
       }
       navController?.destroy();
+      systemUpdater?.destroy();
       unsubStateSave();
       if (stateSaveTimer) clearTimeout(stateSaveTimer);
       marketUI.destroy?.();

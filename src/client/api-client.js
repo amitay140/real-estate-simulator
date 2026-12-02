@@ -35,9 +35,21 @@ export function createApiClient(options = {}) {
     });
     if (!resp.ok || !data || data.ok === false) {
       const msg = (data && data.error) || `HTTP ${resp.status} on ${method} ${route}`;
-      throw new Error(msg);
+      throw Object.assign(new Error(msg), {
+        status: resp.status,
+        code: data?.code || null,
+        data
+      });
     }
     return data;
+  }
+
+  function getHealth() {
+    return requestJson('GET', '/api/health');
+  }
+
+  function restartServer({ force = false } = {}) {
+    return requestJson('POST', '/api/system/restart', { force: Boolean(force) });
   }
 
   function bootstrap() {
@@ -361,6 +373,8 @@ export function createApiClient(options = {}) {
   }
 
   return {
+    getHealth,
+    restartServer,
     bootstrap,
     saveState,
     saveRankerMeta,

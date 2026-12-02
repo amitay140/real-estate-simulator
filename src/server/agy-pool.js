@@ -167,6 +167,15 @@ export function createAgyPool(options = {}) {
     return true;
   }
 
+  function getActiveJobCount() {
+    if (closed) return 0;
+    let count = 0;
+    for (const job of jobs.values()) {
+      if (job.status === 'running') count++;
+    }
+    return count;
+  }
+
   function getStatus() {
     const binPath = resolveAgyBinary({
       agyBin: opts.agyBin,
@@ -179,7 +188,8 @@ export function createAgyPool(options = {}) {
       binPath,
       defaultModel: DEFAULT_AGY_MODEL,
       models: SUPPORTED_AGY_MODELS.slice(),
-      defaultConcurrency
+      defaultConcurrency,
+      activeJobs: getActiveJobCount()
     };
   }
 
@@ -910,6 +920,7 @@ export function createAgyPool(options = {}) {
 
   return {
     getStatus,
+    getActiveJobCount,
     startJob,
     getJob,
     cancelJob,

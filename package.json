@@ -8,10 +8,11 @@
     "node": ">=24"
   },
   "scripts": {
-    "dev": "node --disable-warning=ExperimentalWarning src/server/index.js --dev",
+    "dev": "node --disable-warning=ExperimentalWarning scripts/start-supervised.js --dev",
     "build:app": "node scripts/build-macos-app.js",
     "build": "vite build",
-    "start": "node --disable-warning=ExperimentalWarning src/server/index.js",
+    "start": "node --disable-warning=ExperimentalWarning scripts/start-supervised.js",
+    "start:once": "node --disable-warning=ExperimentalWarning src/server/index.js",
     "test": "vitest run",
     "test:e2e": "node --disable-warning=ExperimentalWarning scripts/e2e-chromium.js",
     "typecheck": "tsc --noEmit",

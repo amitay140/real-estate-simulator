@@ -375,6 +375,7 @@ describe('Phase N5: Workspace 4 Complex Explorer, /api/over/append/* Proxy, EADD
     expect(launcher).toContain('/api/health');
     expect(launcher).toContain('osascript');
     expect(launcher).toContain('exec /usr/bin/osascript');
+    expect(launcher).toContain('scripts/start-supervised.js');
     expect(launcher).toContain('&!');
     expect(launcher).toContain('open -a "Google Chrome"');
 

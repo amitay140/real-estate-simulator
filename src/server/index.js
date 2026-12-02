@@ -10,12 +10,15 @@
 import http from 'node:http';
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { URL, pathToFileURL } from 'node:url';
 import { createServerLogger } from './logger.js';
 import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
 import { createAgyPool } from './agy-pool.js';
 import { createYad2Collector } from './yad2-collector.js';
+import { createGitInspector, RESTART_EXIT_CODE } from './git-version.js';
 import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
 import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
 import { buildListingExplanation, renderStandaloneExplainHtml, scoreAndRankListings } from '../core/deal-ranker.js';
@@ -73,15 +76,19 @@ export function isDistStale(rootDir) {
 }
 
 /**
- * Rebuilds Vite `dist/` (if missing or stale).
+ * Rebuilds Vite `dist/` (if missing, stale, or forced during Hot Restart).
  * @param {string} rootDir
  * @param {any} [logger]
+ * @param {{ forceRebuild?: boolean }} [buildOpts]
  */
-export async function ensureFreshBuild(rootDir, logger) {
+export async function ensureFreshBuild(rootDir, logger, buildOpts = {}) {
   const resolvedRoot = fs.existsSync(rootDir) ? fs.realpathSync(rootDir) : path.resolve(rootDir);
+  const forceRebuild = Boolean(buildOpts.forceRebuild || process.env.RE_SIM_FORCE_REBUILD === '1');
 
-  if (isDistStale(resolvedRoot)) {
-    logger?.info('server', 'dist_rebuild_started', { reason: 'missing_or_stale' });
+  if (forceRebuild || isDistStale(resolvedRoot)) {
+    logger?.info('server', 'dist_rebuild_started', {
+      reason: forceRebuild ? 'hot_restart_force_rebuild' : 'missing_or_stale'
+    });
     const { build } = await import('vite');
     await build({ root: resolvedRoot, logLevel: 'warn' });
     logger?.info('server', 'dist_rebuild_finished', { outDir: path.join(resolvedRoot, 'dist') });
@@ -304,6 +311,21 @@ export function createAppServer(options = {}) {
   let viteServer = null;
   let actualPort = requestedPort;
   const startedAt = Date.now();
+  const bootId = opts.bootId || crypto.randomUUID();
+  const gitInspector = opts.gitInspector || createGitInspector({ rootDir, logger });
+  let restartScheduled = false;
+
+  function getActiveJobsSummary() {
+    const yad2Active = Boolean(yad2Collector?.getStatus?.()?.activeJob);
+    const enrichActive = (typeof enrichService?.getActiveJobCount === 'function' ? enrichService.getActiveJobCount() : 0) > 0;
+    const agyActive = (typeof agyPool?.getActiveJobCount === 'function' ? agyPool.getActiveJobCount() : 0) > 0;
+    return {
+      yad2: yad2Active,
+      enrich: enrichActive,
+      agy: agyActive,
+      any: Boolean(yad2Active || enrichActive || agyActive)
+    };
+  }
 
   const writeMethods = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
@@ -338,15 +360,72 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
+        const gitStatus = gitInspector.getStatus();
+        const activeJobs = getActiveJobsSummary();
         sendJson(res, 200, {
           ok: true,
           mode: dev ? 'dev' : 'production',
           pid: process.pid,
+          bootId,
+          supervised: process.env.RE_SIM_SUPERVISED === '1',
+          restarting: restartScheduled,
           uptimeSec: Math.round((Date.now() - startedAt) / 1000),
           nodeVersion: process.version,
           port: actualPort,
           dbReady: true,
-          dbStats: db.getStats()
+          dbStats: db.getStats(),
+          git: gitStatus,
+          updateAvailable: Boolean(gitStatus.updateAvailable),
+          activeJobs
+        });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/system/restart') {
+        const body = await readJsonBody(req);
+        const force = Boolean(body && body.force);
+        const activeJobs = getActiveJobsSummary();
+        if (activeJobs.any && !force) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'ACTIVE_JOBS_RUNNING',
+            activeJobs,
+            error: 'קיימת משימה פעילה ברקע. אשר הפעלה מחדש כדי להפסיק אותה.'
+          });
+          return;
+        }
+        const supervised = process.env.RE_SIM_SUPERVISED === '1';
+        if (!restartScheduled) {
+          restartScheduled = true;
+          logger.info('server', 'hot_restart_requested', {
+            bootId,
+            force,
+            supervised,
+            git: gitInspector.getStatus()
+          });
+          let triggered = false;
+          const triggerRestart = () => {
+            if (triggered) return;
+            triggered = true;
+            if (typeof opts.onRestartRequested === 'function') {
+              Promise.resolve(opts.onRestartRequested({ bootId, force, supervised, activeJobs })).catch((err) => {
+                logger.error('server', 'restart_callback_failed', { error: err?.message || String(err) });
+              });
+            }
+          };
+          const fallbackTimer = setTimeout(triggerRestart, 60);
+          fallbackTimer.unref?.();
+          res.once('finish', () => {
+            clearTimeout(fallbackTimer);
+            const t = setTimeout(triggerRestart, 30);
+            t.unref?.();
+          });
+        }
+        sendJson(res, 202, {
+          ok: true,
+          restarting: true,
+          previousBootId: bootId,
+          supervised
         });
         return;
       }
@@ -889,6 +968,8 @@ export function createAppServer(options = {}) {
     enrichService,
     agyPool,
     yad2Collector,
+    gitInspector,
+    bootId,
     logger,
     start,
     close,
@@ -899,7 +980,29 @@ export function createAppServer(options = {}) {
 const isDirect = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isDirect) {
   const isDev = process.argv.includes('--dev');
-  const app = createAppServer({ dev: isDev });
+  const app = createAppServer({
+    dev: isDev,
+    onRestartRequested: async () => {
+      const supervised = process.env.RE_SIM_SUPERVISED === '1';
+      app.logger.info('server', 'server_restarting_now', { supervised });
+      await app.close();
+      if (supervised) {
+        process.exit(RESTART_EXIT_CODE);
+      }
+      const childEnv = {
+        ...process.env,
+        ...(process.env.RE_SIM_SKIP_RESTART_BUILD === '1' ? {} : { RE_SIM_FORCE_REBUILD: '1' })
+      };
+      const replacement = spawn(process.execPath, [...process.execArgv, ...process.argv.slice(1)], {
+        cwd: process.cwd(),
+        detached: true,
+        stdio: 'ignore',
+        env: childEnv
+      });
+      replacement.unref();
+      process.exit(0);
+    }
+  });
   try {
     const info = await app.start();
     if (info.alreadyRunning) {

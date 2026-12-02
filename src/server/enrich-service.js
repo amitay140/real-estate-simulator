@@ -342,6 +342,15 @@ export function createEnrichService(deps) {
     return jobs.get(jobId) || null;
   }
 
+  function getActiveJobCount() {
+    if (closed) return 0;
+    let count = 0;
+    for (const job of jobs.values()) {
+      if (job.status === 'running') count++;
+    }
+    return count;
+  }
+
   /**
    * Attaches an HTTP `ServerResponse` to an SSE job stream.
    * @param {string} jobId
@@ -413,6 +422,7 @@ export function createEnrichService(deps) {
     verifyListings,
     startVerifyJob,
     getJob,
+    getActiveJobCount,
     subscribeJobStream,
     close
   };

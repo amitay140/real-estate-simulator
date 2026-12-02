@@ -85,7 +85,7 @@ export PATH="$NODE_DIR:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:
 if ! /usr/bin/curl -sf --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
   /bin/mkdir -p "$REPO_ROOT/data/logs"
   cd "$REPO_ROOT" || exit 1
-  nohup "$NODE_BIN" --disable-warning=ExperimentalWarning "$REPO_ROOT/src/server/index.js" >> "$REPO_ROOT/data/logs/app-launcher.log" 2>&1 </dev/null &!
+  nohup "$NODE_BIN" --disable-warning=ExperimentalWarning "$REPO_ROOT/scripts/start-supervised.js" >> "$REPO_ROOT/data/logs/app-launcher.log" 2>&1 </dev/null &!
   for i in {1..30}; do
     if /usr/bin/curl -sf --max-time 1 "$HEALTH_URL" >/dev/null 2>&1; then
       break

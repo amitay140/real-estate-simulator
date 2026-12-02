@@ -38,6 +38,17 @@
       </div>
 
       <div class="flex items-center gap-2 text-xs">
+        <div id="hot-restart-pill" class="hidden items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs shadow-lg">
+          <span class="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
+          <span id="hot-restart-label" class="font-medium text-[11px] max-w-[230px] truncate tnum">זוהתה גרסה חדשה</span>
+          <button id="btn-hot-restart" type="button" data-action="system-hot-restart" class="px-2 py-0.5 rounded bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] transition flex items-center gap-1 shrink-0">
+            <span>הפעל מחדש</span>
+          </button>
+          <button id="btn-hot-restart-dismiss" type="button" data-action="system-dismiss-restart" title="הסתר התראה לקומיט זה" aria-label="הסתר" class="px-1 text-amber-300/75 hover:text-amber-100 text-xs font-bold leading-none transition">
+            ×
+          </button>
+        </div>
+
         <span id="hdr-active-summary" class="hidden sm:inline-block px-2.5 py-1 rounded-md bg-[#181b24] border border-[#272b38] text-slate-300 tnum text-[11px]">
           ₪2,400,000 · פ"ב +30%
         </span>
