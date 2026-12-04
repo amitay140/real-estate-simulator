@@ -12,6 +12,7 @@ import OverAPI from '../core/over-api.js';
 import Yad2PassiveParser from '../core/yad2-parser.js';
 import LlmAdParser from '../core/llm-ad-parser.js';
 import DealRanker from '../core/deal-ranker.js';
+import GuideContent from '../core/guide-content.js';
 import { parseRoute, createNavigationController } from '../core/router.js';
 import { createApiClient } from './api-client.js';
 import { createSystemUpdater } from './system-updater.js';
@@ -20,6 +21,7 @@ import { createSimulatorUI } from './workspaces/simulator-ui.js';
 import { createMarketUI } from './workspaces/market-ui.js';
 import { createDealRankerUI } from './workspaces/deal-ranker-ui.js';
 import { createComplexExplorerUI } from './workspaces/complex-explorer-ui.js';
+import { createGuideUI } from './workspaces/guide-ui.js';
 import { createDebugUI } from './workspaces/debug-ui.js';
 
 /**
@@ -140,6 +142,8 @@ export function bootstrapClientApp(options = {}) {
   let dealRankerUI = null;
   /** @type {any} */
   let complexExplorerUI = null;
+  /** @type {any} */
+  let guideUI = null;
 
   const simulatorUI = createSimulatorUI({
     appStore: store,
@@ -155,7 +159,8 @@ export function bootstrapClientApp(options = {}) {
           ...simulatorUI.getRouteSnapshot(),
           ...(marketUI?.getRouteSnapshot?.() || {}),
           ...(dealRankerUI?.getRouteSnapshot?.() || {}),
-          ...(complexExplorerUI?.getRouteSnapshot?.() || {})
+          ...(complexExplorerUI?.getRouteSnapshot?.() || {}),
+          ...(guideUI?.getRouteSnapshot?.() || {})
         },
         { historyMode: 'push', scrollToTop: true, extraState: { simSnapshot: cloneSimState() } }
       );
@@ -393,6 +398,43 @@ export function bootstrapClientApp(options = {}) {
       : undefined
   });
 
+  guideUI = createGuideUI({
+    guideContent: GuideContent,
+    appStore: store,
+    simEngine: sim,
+    yad2Parser: yad2,
+    appLogger: logger,
+    document: doc,
+    getRankerState: () => dealRankerUI?.getState?.() || {},
+    switchWorkspace: simulatorUI.switchWorkspace,
+    onRoutePush: (patch = {}, navOpts = {}) => {
+      userNavigatedDuringBoot = true;
+      const targetWs = store.resolveWorkspace(patch?.workspace || 'guide');
+      navController?.syncUrl(
+        {
+          workspace: targetWs,
+          ...(simulatorUI.getRouteSnapshot?.() || {}),
+          ...(marketUI?.getRouteSnapshot?.() || {}),
+          ...(dealRankerUI?.getRouteSnapshot?.() || {}),
+          ...(complexExplorerUI?.getRouteSnapshot?.() || {}),
+          ...(guideUI?.getRouteSnapshot?.() || {}),
+          ...patch
+        },
+        { historyMode: 'push', scrollToTop: Boolean(navOpts?.scrollToTop), extraState: { simSnapshot: cloneSimState() } }
+      );
+    },
+    onSubStateChanged: () => {
+      if (store.getState().activeWorkspace !== 'guide') return;
+      navController?.syncUrl(
+        {
+          workspace: 'guide',
+          ...(guideUI?.getRouteSnapshot?.() || {})
+        },
+        { historyMode: 'replace' }
+      );
+    }
+  });
+
   if (doc) {
     doc.addEventListener('click', (evt) => {
       const target = /** @type {HTMLElement|null} */ (evt.target);
@@ -622,6 +664,42 @@ export function bootstrapClientApp(options = {}) {
         case 'system-dismiss-restart':
           systemUpdater?.dismissCurrentUpdate();
           break;
+        case 'guide-open-section':
+          guideUI.openSection(actionEl.dataset.section || 'overview');
+          break;
+        case 'guide-set-section':
+          guideUI.setSection(actionEl.dataset.section || 'overview');
+          break;
+        case 'guide-select-pb-stage':
+          guideUI.selectPbStage(actionEl.dataset.pbStep || 'all');
+          break;
+        case 'guide-toggle-check':
+          guideUI.toggleChecklistItem(actionEl.dataset.checkId || '');
+          break;
+        case 'guide-reset-checks':
+          guideUI.resetChecklist();
+          break;
+        case 'guide-clear-search':
+          guideUI.setSearchQuery('');
+          break;
+        case 'guide-jump-workspace': {
+          userNavigatedDuringBoot = true;
+          const jumpWs = store.resolveWorkspace(actionEl.dataset.ws || 'simulator');
+          if (jumpWs === 'market' && actionEl.dataset.marketMode) {
+            marketUI.setSourceMode(actionEl.dataset.marketMode, { skipHistory: true });
+          } else if (jumpWs === 'ranker' && actionEl.dataset.filter) {
+            dealRankerUI.setFilter(actionEl.dataset.filter, { skipHistory: true });
+          } else if (jumpWs === 'complexes' && actionEl.dataset.stage) {
+            complexExplorerUI.setStageFilter(actionEl.dataset.stage, { skipHistory: true });
+          }
+          simulatorUI.switchWorkspace(jumpWs, { skipHistory: true });
+          navController?.syncUrl(collectRouteState(jumpWs), {
+            historyMode: 'push',
+            scrollToTop: true,
+            extraState: { simSnapshot: cloneSimState() }
+          });
+          break;
+        }
         default:
           logger.log('debug', 'router', 'unhandled_action', { action });
           break;
@@ -635,6 +713,8 @@ export function bootstrapClientApp(options = {}) {
         simulatorUI.syncFromNumber(/** @type {'propertyPrice'|'monthlyRent'} */ (target.dataset.syncNumber), target.value);
       } else if (target.dataset.simInput === 'true') {
         simulatorUI.onInputChange(evt);
+      } else if (target.id === 'guide-search-input') {
+        guideUI.setSearchQuery(target.value);
       }
     });
 
@@ -659,6 +739,7 @@ export function bootstrapClientApp(options = {}) {
       ...(marketUI.getRouteSnapshot?.() || {}),
       ...(dealRankerUI.getRouteSnapshot?.() || {}),
       ...(complexExplorerUI.getRouteSnapshot?.() || {}),
+      ...(guideUI.getRouteSnapshot?.() || {}),
       ...patch
     };
   }
@@ -674,6 +755,8 @@ export function bootstrapClientApp(options = {}) {
       dealRankerUI.applyRouteState(route);
     } else if (targetWs === 'complexes') {
       complexExplorerUI.applyRouteState(route);
+    } else if (targetWs === 'guide') {
+      guideUI.applyRouteState(route);
     }
   }
 
@@ -713,6 +796,7 @@ export function bootstrapClientApp(options = {}) {
   marketUI.init();
   dealRankerUI.init();
   complexExplorerUI.init();
+  guideUI.init();
   debugUI.init();
 
   const initialRoute = parseRoute(win?.location || '/');
@@ -838,6 +922,7 @@ export function bootstrapClientApp(options = {}) {
     marketUI,
     dealRankerUI,
     complexExplorerUI,
+    guideUI,
     debugUI,
     simulatorBridge,
     router: navController,
@@ -855,6 +940,7 @@ export function bootstrapClientApp(options = {}) {
       marketUI.destroy?.();
       dealRankerUI.destroy?.();
       complexExplorerUI.destroy?.();
+      guideUI.destroy?.();
       stopForwarding();
     }
   };

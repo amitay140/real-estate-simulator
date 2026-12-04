@@ -34,6 +34,9 @@
           <button id="ws-tab-complexes" type="button" data-action="switch-workspace" data-ws="complexes" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">
             4. חוקר מתחמים (GIS)
           </button>
+          <button id="ws-tab-guide" type="button" data-action="switch-workspace" data-ws="guide" class="px-3.5 py-1.5 rounded-md text-slate-400 hover:text-white font-medium transition">
+            5. מדריך ופינוי-בינוי
+          </button>
         </nav>
       </div>
 
@@ -442,6 +445,9 @@
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2.5">
+          <button id="btn-help-sim" type="button" data-action="guide-open-section" data-section="overview" class="text-xs px-2.5 py-1.5 rounded-lg font-medium bg-[#181b24] hover:bg-[#222633] text-indigo-300 border border-indigo-500/35 transition whitespace-nowrap">
+            איך הסימולטור מחשב?
+          </button>
           <label class="text-[11px] text-slate-400 flex items-center gap-1.5 cursor-pointer px-2.5 py-1.5 rounded-lg bg-[#0a0b0f] border border-[#22252f]">
             <input id="chk-auto-close-heatmap" type="checkbox" checked class="rounded bg-[#13151c] border-[#2e3344] text-indigo-500" />
             סגור אוטומטית בבחירה
@@ -864,6 +870,9 @@
         <button type="button" data-action="ranker-toggle-llm" class="px-3 py-1.5 rounded-lg bg-indigo-500/15 hover:bg-indigo-500/25 border border-indigo-500/40 text-indigo-200 font-semibold transition">
           ניתוח תיאורים (LLM)
         </button>
+        <button id="btn-help-ranker" type="button" data-action="guide-open-section" data-section="ws3-ranker" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-indigo-300 hover:text-white font-medium transition whitespace-nowrap">
+          איך הדירוג עובד?
+        </button>
       </div>
     </div>
 
@@ -1171,6 +1180,9 @@
           class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-emerald-300 font-semibold transition">
           חפש ביד2 ↗
         </a>
+        <button id="btn-help-complexes" type="button" data-action="guide-open-section" data-section="ws4-complexes" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-indigo-300 hover:text-white font-medium transition whitespace-nowrap">
+          איך חוקר המתחמים עובד?
+        </button>
       </div>
     </div>
 
@@ -1201,6 +1213,53 @@
     </div>
 
     <div id="cx-complexes-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3.5"></div>
+  </section>
+
+  <!-- WORKSPACE 5: VISUAL PINUI-BINUI & SYSTEM PLAYBOOK -->
+  <section id="workspace-guide" class="hidden max-w-7xl mx-auto px-4 md:px-6 mt-5 space-y-5">
+    <div class="flex flex-wrap items-end justify-between gap-4">
+      <div>
+        <div class="text-[11px] uppercase tracking-wider text-indigo-400 font-semibold">Field Playbook &amp; Visual Architecture · מפת התמצאות מקצה לקצה</div>
+        <h1 class="text-xl font-bold text-white mt-0.5">מדריך שימוש מקיף ותהליך פינוי-בינוי בישראל</h1>
+        <p class="text-xs text-slate-400 mt-0.5">תזכורת ויזואלית ומספרית מסונכרנת להגדרות שלך — כדי לחזור לעניינים תוך דקות גם אחרי הפסקה של חודשיים.</p>
+      </div>
+
+      <div class="inline-flex flex-wrap bg-[#13151c] border border-[#22252f] rounded-xl p-1 gap-1 text-xs">
+        <button id="guide-tab-overview" type="button" data-action="guide-set-section" data-section="overview" class="px-3 py-1.5 rounded-lg font-semibold bg-[#232735] text-white transition">
+          1. מפת מערכת וסימולטור
+        </button>
+        <button id="guide-tab-pb-israel" type="button" data-action="guide-set-section" data-section="pb-israel" class="px-3 py-1.5 rounded-lg font-medium text-slate-400 hover:text-white transition">
+          2. פינוי-בינוי בישראל (7 שלבים)
+        </button>
+        <button id="guide-tab-ws3-ranker" type="button" data-action="guide-set-section" data-section="ws3-ranker" class="px-3 py-1.5 rounded-lg font-medium text-slate-400 hover:text-white transition">
+          3. סורק ומדרג עסקאות (טאב 3)
+        </button>
+        <button id="guide-tab-ws4-complexes" type="button" data-action="guide-set-section" data-section="ws4-complexes" class="px-3 py-1.5 rounded-lg font-medium text-slate-400 hover:text-white transition">
+          4. חוקר מתחמים GIS (טאב 4)
+        </button>
+      </div>
+    </div>
+
+    <div id="guide-live-strip" class="terminal-card rounded-xl p-3.5 text-xs"></div>
+
+    <div id="guide-body" class="space-y-5 text-xs"></div>
+
+    <div class="terminal-card rounded-xl p-4 space-y-3 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2.5">
+        <div>
+          <span class="text-sm font-bold text-white">מילון מושגים ונוסחאות מהיר</span>
+          <span id="guide-glossary-count" class="text-[11px] text-slate-400 mr-2 tnum"></span>
+        </div>
+        <div class="flex items-center gap-2 w-full sm:w-auto">
+          <input id="guide-search-input" type="text" placeholder="חיפוש מושג במדריך (תקן 21, גילום, דייר מוגן, T_taint, IRR, מושע)..."
+            class="flex-1 sm:w-80 bg-[#0a0b0f] border border-[#262a36] rounded-lg px-3 py-1.5 text-xs text-white placeholder-slate-500 outline-none focus:border-indigo-500" />
+          <button id="guide-search-clear" type="button" data-action="guide-clear-search" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 text-[11px] font-medium transition">
+            נקה
+          </button>
+        </div>
+      </div>
+      <div id="guide-glossary-grid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"></div>
+    </div>
   </section>
 
   <!-- HIDDEN QUANT TERMINAL DEBUG DRAWER (Ctrl+Shift+D or ?debug=1) -->

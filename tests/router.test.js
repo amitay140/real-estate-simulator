@@ -39,6 +39,25 @@ describe('Router — Route Parsing, Serialization, Title & History Controller', 
     expect(cx.complexCity).toBe('גבעתיים');
     expect(cx.complexStage).toBe('approved_pre_permit');
     expect(cx.complexShowCompleted).toBe(true);
+
+    const guideDefault = parseRoute('/guide');
+    expect(guideDefault.workspace).toBe('guide');
+    expect(guideDefault.guideSection).toBe('overview');
+    expect(guideDefault.hasExplicitWorkspace).toBe(true);
+
+    const guidePb = parseRoute('/guide?section=pb-israel');
+    expect(guidePb.workspace).toBe('guide');
+    expect(guidePb.guideSection).toBe('pb-israel');
+
+    const guideWs3 = parseRoute('/guide?section=ws3-ranker');
+    expect(guideWs3.guideSection).toBe('ws3-ranker');
+
+    const guideWs4 = parseRoute('/guide?section=ws4-complexes');
+    expect(guideWs4.guideSection).toBe('ws4-complexes');
+
+    const guideInvalid = parseRoute('/guide?section=bogus');
+    expect(guideInvalid.workspace).toBe('guide');
+    expect(guideInvalid.guideSection).toBe('overview');
   });
 
   it('serializeRoute emits clean canonical paths, omits defaults, and preserves ?debug=1', () => {
@@ -55,6 +74,8 @@ describe('Router — Route Parsing, Serialization, Title & History Controller', 
       .toBe('/ranker?filter=gis&drawer=collector');
     expect(serializeRoute({ workspace: 'complexes', complexCity: 'גבעתיים', complexStage: 'phased_execution', complexShowCompleted: true }))
       .toBe('/complexes?city=%D7%92%D7%91%D7%A2%D7%AA%D7%99%D7%99%D7%9D&stage=phased_execution&completed=1');
+    expect(serializeRoute({ workspace: 'guide', guideSection: 'overview' })).toBe('/guide');
+    expect(serializeRoute({ workspace: 'guide', guideSection: 'pb-israel' })).toBe('/guide?section=pb-israel');
   });
 
   it('formatDocumentTitle outputs localized Hebrew page titles per route', () => {
@@ -62,6 +83,7 @@ describe('Router — Route Parsing, Serialization, Title & History Controller', 
     expect(formatDocumentTitle({ workspace: 'market', marketMode: 'inspector', gush: '6204', helka: '410' }))
       .toContain('6204/410');
     expect(formatDocumentTitle({ workspace: 'ranker' })).toContain('סורק עסקאות');
+    expect(formatDocumentTitle({ workspace: 'guide' })).toContain('מדריך ופינוי-בינוי');
   });
 
   it('createNavigationController deduplicates consecutive pushes, captures outgoing scrollY, and prevents push inside popstate', async () => {

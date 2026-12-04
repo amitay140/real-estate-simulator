@@ -11,11 +11,12 @@
  *    without ever calling `pushState` during restoration (preserving the Forward stack).
  */
 
-export const VALID_WORKSPACES = ['simulator', 'market', 'ranker', 'complexes'];
+export const VALID_WORKSPACES = ['simulator', 'market', 'ranker', 'complexes', 'guide'];
 export const VALID_MARKET_MODES = ['live', 'csv', 'inspector'];
 export const VALID_RANKER_FILTERS = ['all', 'old', 'gis', 'winners', 'drops'];
 export const VALID_RANKER_DRAWERS = ['collector', 'underwriting', 'llm'];
 export const VALID_SIM_DRAWERS = ['capital', 'advanced'];
+export const VALID_GUIDE_SECTIONS = ['overview', 'pb-israel', 'ws3-ranker', 'ws4-complexes'];
 export const VALID_COMPLEX_STAGES = [
   'all',
   'approved_pre_permit',
@@ -28,7 +29,8 @@ const WORKSPACE_TITLES_HE = {
   simulator: 'סימולטור השקעה',
   market: 'מחקר שוק ו-GIS',
   ranker: 'סורק עסקאות (יד2)',
-  complexes: 'חוקר מתחמים (GIS)'
+  complexes: 'חוקר מתחמים (GIS)',
+  guide: 'מדריך ופינוי-בינוי'
 };
 
 function cleanTrim(v) {
@@ -96,6 +98,9 @@ export function parseRoute(urlInput) {
   } else if (normalizedPath === '/complexes') {
     workspace = 'complexes';
     hasExplicitWorkspace = true;
+  } else if (normalizedPath === '/guide') {
+    workspace = 'guide';
+    hasExplicitWorkspace = true;
   }
 
   const rawMode = cleanTrim(sp.get('mode'));
@@ -123,6 +128,11 @@ export function parseRoute(urlInput) {
   const complexStage = VALID_COMPLEX_STAGES.includes(rawStage) ? rawStage : 'all';
   const complexShowCompleted = sp.get('completed') === '1';
 
+  const rawGuideSection = cleanTrim(sp.get('section'));
+  const guideSection = workspace === 'guide' && VALID_GUIDE_SECTIONS.includes(rawGuideSection)
+    ? rawGuideSection
+    : 'overview';
+
   const debug = sp.get('debug') === '1';
 
   return {
@@ -144,6 +154,7 @@ export function parseRoute(urlInput) {
     complexCity,
     complexStage,
     complexShowCompleted,
+    guideSection,
     debug
   };
 }
@@ -206,6 +217,11 @@ export function serializeRoute(route, preservedSearch = '') {
     }
     if (r.complexShowCompleted) {
       sp.set('completed', '1');
+    }
+  } else if (workspace === 'guide') {
+    basePath = '/guide';
+    if (r.guideSection && VALID_GUIDE_SECTIONS.includes(r.guideSection) && r.guideSection !== 'overview') {
+      sp.set('section', r.guideSection);
     }
   } else {
     basePath = '/simulator';
@@ -412,6 +428,7 @@ const AppRouter = {
   VALID_RANKER_FILTERS,
   VALID_RANKER_DRAWERS,
   VALID_SIM_DRAWERS,
+  VALID_GUIDE_SECTIONS,
   VALID_COMPLEX_STAGES,
   parseRoute,
   serializeRoute,
