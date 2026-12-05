@@ -602,15 +602,38 @@ export function createYad2Collector(options = {}) {
       }
     };
 
+    const waitForSettledLoad = async (timeoutMs) => {
+      if (!activePage || typeof activePage.waitForLoadState !== 'function') return;
+      try {
+        await activePage.waitForLoadState('domcontentloaded', { timeout: timeoutMs });
+      } catch (waitErr) {
+        logger?.debug('yad2-collector', 'wait_for_load_state_failed', { jobId: job.id, error: waitErr?.message || String(waitErr) });
+      }
+    };
+
     const navigateSingleTab = async (targetUrl) => {
       currentNavToken++;
       currentNavPayloads = [];
       latestMainFrameStatus = 200;
       docStatusSincePause = null;
-      const resp = await activePage.goto(targetUrl, {
-        waitUntil: 'domcontentloaded',
-        timeout: navigationTimeoutMs
-      });
+      /** @type {any} */
+      let resp = null;
+      try {
+        resp = await activePage.goto(targetUrl, {
+          waitUntil: 'domcontentloaded',
+          timeout: navigationTimeoutMs
+        });
+      } catch (navErr) {
+        const msg = navErr?.message || String(navErr);
+        if (!/interrupted by another navigation|net::ERR_ABORTED|frame was detached/i.test(msg)) throw navErr;
+        logger?.warn('yad2-collector', 'navigation_interrupted', {
+          jobId: job.id,
+          targetUrl,
+          currentUrl: (typeof activePage.url === 'function' ? activePage.url() : '') || '',
+          error: msg.slice(0, 300)
+        });
+        await waitForSettledLoad(navigationTimeoutMs);
+      }
       const gotoStatus = resp && typeof resp.status === 'function' ? (Number(resp.status()) || 0) : 0;
       if (gotoStatus > 0) {
         latestMainFrameStatus = gotoStatus;
@@ -769,6 +792,7 @@ export function createYad2Collector(options = {}) {
               url: pauseInfo.url,
               error: navErr?.message || String(navErr)
             });
+            await waitForSettledLoad(10000);
           }
         }
         docStatusSincePause = null;
@@ -810,7 +834,8 @@ export function createYad2Collector(options = {}) {
           return { action: 'skip_page', ...attemptResult };
         }
 
-        // Manual re-validation WITHOUT automatic reload or retry
+        // Manual re-validation WITHOUT automatic reload or retry (only waits for an in-flight redirect to settle)
+        await waitForSettledLoad(10000);
         attemptResult = await captureAndExtractWithSettle({ mode, prevPageSignature, isRevalidation: true });
         if (!attemptResult.anomaly.blocked) {
           job.status = 'running';

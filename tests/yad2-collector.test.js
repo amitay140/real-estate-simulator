@@ -395,6 +395,51 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     db.close();
   });
 
+  it('Does not crash when goto is interrupted by a challenge redirect; pauses for human instead', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'interrupt.db') });
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600';
+    const perfdrive = 'https://validate.perfdrive.com/abc/?ssa=1';
+
+    const harness = createMockPlaywrightHarness(() => ({
+      status: 200,
+      snapshot: {
+        nextDataText: null,
+        title: 'ShieldSquare Captcha',
+        bodyText: 'Verify you are human',
+        feedCards: [],
+        itemAnchors: [],
+        hasChallengeWidget: false,
+        hasLoginForm: false
+      }
+    }));
+    const origGoto = harness.page.goto.bind(harness.page);
+    harness.page.goto = async (targetUrl) => {
+      await origGoto(perfdrive);
+      throw new Error(`page.goto: Navigation to "${targetUrl}" is interrupted by another navigation to "${perfdrive}"`);
+    };
+
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+    collector.saveConfig({ config: { includePass2: false, headless: false } });
+
+    const started = collector.startCollect({ searchUrls: [s1] });
+    const paused = await waitForJobStatus(collector, started.jobId, 'paused_human');
+    expect(paused.pauseInfo.code).toBe('captcha_or_challenge');
+
+    collector.cancelJob(started.jobId);
+    await waitForJobTerminal(collector, started.jobId);
+    await collector.close();
+    db.close();
+  });
+
   it('Pauses on 403/429/CAPTCHA/empty without auto-retry, brings window to front, stays paused on failed revalidate, and resumes on manual solve', async () => {
     const dir = makeTempDir();
     const db = createAppDb({ dbPath: path.join(dir, 'gate.db') });

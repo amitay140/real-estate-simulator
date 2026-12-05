@@ -225,6 +225,24 @@ describe('Yad2Parser — Extraction, Network JSON, Anomaly Detection & Search UR
       blocked: true,
       code: 'captcha_or_challenge'
     });
+    // Passive (invisible) captcha widget on a successfully extracted page must not block
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      httpStatus: 200,
+      url: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area',
+      title: 'יד2',
+      hasChallengeWidget: true,
+      mode: 'search',
+      extractedOk: true,
+      listingsCount: 5
+    })).toMatchObject({ blocked: false });
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      httpStatus: 200,
+      url: 'https://validate.perfdrive.com/abc/?ssa=1',
+      title: 'יד2',
+      mode: 'detail',
+      extractedOk: true,
+      detailListing: { price: 100 }
+    })).toMatchObject({ blocked: true, code: 'captcha_or_challenge' });
     expect(Yad2Parser.classifyYad2PageAnomaly({
       httpStatus: 200,
       url: 'https://www.yad2.co.il/auth/login',

@@ -989,10 +989,9 @@ export function classifyYad2PageAnomaly(input = {}) {
   }
 
   if (
-    hasChallengeWidget ||
     CHALLENGE_URL_RE.test(url) ||
     CHALLENGE_TITLE_RE.test(title) ||
-    (!extractedOk && CHALLENGE_BODY_RE.test(bodyText))
+    (!extractedOk && (hasChallengeWidget || CHALLENGE_BODY_RE.test(bodyText)))
   ) {
     return {
       blocked: true,
