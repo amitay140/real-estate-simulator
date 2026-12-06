@@ -22,6 +22,8 @@ import {
   extractAdDetailData,
   extractSearchPageData,
   hasReachedPriceThreshold,
+  extractNeighbourhoodIdPairs,
+  matchesNeighbourhoodFilter,
   normalizeSearchKey,
   parseSearchUrlParams
 } from '../core/yad2-parser.js';
@@ -41,6 +43,7 @@ export const DEFAULT_COLLECTOR_CONFIG = {
 };
 
 const APP_STATE_CONFIG_KEY = 'yad2_collector_config';
+const APP_STATE_NB_CATALOG_KEY = 'yad2_neighbourhood_catalog';
 const APP_STATE_QUOTA_KEY = 'yad2_daily_quota';
 
 /**
@@ -118,6 +121,18 @@ export function sanitizeCollectorConfig(raw, base = DEFAULT_COLLECTOR_CONFIG) {
  * @param {any[]} rawSearches
  * @param {{ allowLocalhost?: boolean }} [options]
  */
+/**
+ * @param {unknown} raw
+ * @returns {string[]}
+ */
+export function sanitizeNeighbourhoodFilter(raw) {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .map((n) => String(n ?? '').trim().slice(0, 80))
+    .filter(Boolean)
+    .slice(0, 30);
+}
+
 export function sanitizeSavedSearches(rawSearches, options = {}) {
   const list = Array.isArray(rawSearches) ? rawSearches : [];
   const out = [];
@@ -138,6 +153,7 @@ export function sanitizeSavedSearches(rawSearches, options = {}) {
       label,
       url,
       enabled: typeof item === 'object' && item?.enabled !== undefined ? Boolean(item.enabled) : true,
+      neighbourhoodFilter: sanitizeNeighbourhoodFilter(typeof item === 'object' ? item?.neighbourhoodFilter : null),
       addedAt: (typeof item === 'object' && item?.addedAt) || new Date().toISOString()
     });
   }
@@ -376,6 +392,34 @@ export function createYad2Collector(options = {}) {
     if (!canAccessDb()) return [];
     const meta = db.getRankerMeta() || {};
     return sanitizeSavedSearches(meta.savedSearches || [], { allowLocalhost: allowLocalTestUrls });
+  }
+
+  /** @returns {Record<string, Record<string, number>>} */
+  function getNeighbourhoodCatalog() {
+    if (!canAccessDb()) return {};
+    const stored = db.getAppState(APP_STATE_NB_CATALOG_KEY);
+    return stored && typeof stored === 'object' ? stored : {};
+  }
+
+  /**
+   * @param {Array<{ cityCode: number, name: string, yad2Id: number }>} pairs
+   */
+  function mergeNeighbourhoodCatalog(pairs) {
+    if (!canAccessDb() || !Array.isArray(pairs) || pairs.length === 0) return;
+    const catalog = getNeighbourhoodCatalog();
+    let changed = 0;
+    for (const p of pairs) {
+      const key = String(p.cityCode);
+      if (!catalog[key] || typeof catalog[key] !== 'object') catalog[key] = {};
+      if (catalog[key][p.name] !== p.yad2Id) {
+        catalog[key][p.name] = p.yad2Id;
+        changed++;
+      }
+    }
+    if (changed > 0) {
+      db.saveAppState(APP_STATE_NB_CATALOG_KEY, catalog);
+      logger?.info('yad2-collector', 'neighbourhood_ids_learned', { count: changed });
+    }
   }
 
   function getDailyQuota() {
@@ -912,6 +956,7 @@ export function createYad2Collector(options = {}) {
       for (let sIdx = 0; sIdx < job.searchUrls.length; sIdx++) {
         if (job.cancelRequested || closed) break;
         const baseSearchUrl = job.searchUrls[sIdx];
+        const nbFilter = job.searchTargets?.[sIdx]?.neighbourhoodFilter || [];
         const parsedBase = parseSearchUrlParams(baseSearchUrl);
         const sortOverride = (effectiveThresholdPrice > 0 && !parsedBase?.params?.sort)
           ? { sort: 'price-asc' }
@@ -973,6 +1018,18 @@ export function createYad2Collector(options = {}) {
           }
 
           const { extracted } = gateRes;
+          const keptListings = nbFilter.length > 0
+            ? extracted.listings.filter((l) => matchesNeighbourhoodFilter(l.neighbourhood, nbFilter))
+            : extracted.listings;
+          try {
+            const cityCodes = String(parsedBase?.params?.multiCity ?? '').split(/,|%2C/i).filter(Boolean);
+            mergeNeighbourhoodCatalog(extractNeighbourhoodIdPairs(extracted.listings, {
+              fallbackCityCode: cityCodes.length === 1 ? Number(cityCodes[0]) : null,
+              searchUrl: baseSearchUrl
+            }));
+          } catch (learnErr) {
+            logger?.warn('yad2-collector', 'neighbourhood_learn_failed', { jobId: job.id, error: learnErr?.message || String(learnErr) });
+          }
           prevPageSignature = extracted.signature || prevPageSignature;
           const totalPagesFromMeta = Number(extracted.paginationMeta?.totalPages) || 0;
           if (totalPagesFromMeta > maxKnownPages) {
@@ -980,8 +1037,8 @@ export function createYad2Collector(options = {}) {
           }
 
           // Determine Pass 2 candidates strictly for NEW or PRICE-CHANGED ads (and below threshold price if configured)
-          for (let i = 0; i < extracted.listings.length; i++) {
-            const rawItem = extracted.listings[i];
+          for (let i = 0; i < keptListings.length; i++) {
+            const rawItem = keptListings[i];
             const norm = normalizeListing(rawItem);
             if (!norm) continue;
             const prev = existingById.get(norm.canonicalId);
@@ -1031,10 +1088,10 @@ export function createYad2Collector(options = {}) {
 
           let upsertRes = { addedCount: 0, updatedCount: 0, priceDropsCount: 0, listings: [] };
           if (canAccessDb()) {
-            upsertRes = db.upsertListings(extracted.listings, searchMetaPatch);
+            upsertRes = db.upsertListings(keptListings, searchMetaPatch);
           }
 
-          job.listingsFound += extracted.listings.length;
+          job.listingsFound += keptListings.length;
           job.addedCount += upsertRes.addedCount;
           job.updatedCount += upsertRes.updatedCount;
           job.priceDropsCount += upsertRes.priceDropsCount;
@@ -1046,7 +1103,8 @@ export function createYad2Collector(options = {}) {
             page: pageNum,
             source: extracted.source,
             url: targetPageUrl,
-            count: extracted.listings.length,
+            count: keptListings.length,
+            filteredOut: extracted.listings.length - keptListings.length,
             addedCount: upsertRes.addedCount,
             updatedCount: upsertRes.updatedCount,
             searchPagesVisited: job.searchPagesVisited,
@@ -1268,12 +1326,22 @@ export function createYad2Collector(options = {}) {
     const runConfig = rOpts.config ? sanitizeCollectorConfig(rOpts.config, baseCfg) : baseCfg;
 
     const saved = getSavedSearches();
-    let candidateUrls = [];
-    if (Array.isArray(rOpts.searchUrls) && rOpts.searchUrls.length > 0) {
-      candidateUrls = rOpts.searchUrls.map((u) => String(u || '').trim()).filter(Boolean);
+    let candidateTargets = [];
+    if (Array.isArray(rOpts.searchTargets) && rOpts.searchTargets.length > 0) {
+      candidateTargets = rOpts.searchTargets.map((t) => ({
+        url: String(t?.url || '').trim(),
+        neighbourhoodFilter: sanitizeNeighbourhoodFilter(t?.neighbourhoodFilter)
+      })).filter((t) => t.url);
+    } else if (Array.isArray(rOpts.searchUrls) && rOpts.searchUrls.length > 0) {
+      candidateTargets = rOpts.searchUrls
+        .map((u) => ({ url: String(u || '').trim(), neighbourhoodFilter: [] }))
+        .filter((t) => t.url);
     } else {
-      candidateUrls = saved.filter((s) => s.enabled !== false).map((s) => s.url);
+      candidateTargets = saved
+        .filter((s) => s.enabled !== false)
+        .map((s) => ({ url: s.url, neighbourhoodFilter: s.neighbourhoodFilter || [] }));
     }
+    const candidateUrls = candidateTargets.map((t) => t.url);
 
     const invalidUrls = candidateUrls.filter((u) => !isValidYad2Url(u, { allowLocalhost: allowLocalTestUrls }));
     if (invalidUrls.length > 0) {
@@ -1281,6 +1349,7 @@ export function createYad2Collector(options = {}) {
     }
 
     const searchUrls = Array.from(new Set(candidateUrls));
+    const searchTargets = searchUrls.map((u) => candidateTargets.find((t) => t.url === u));
     if (searchUrls.length === 0) {
       throw Object.assign(new Error('לא נבחרו כתובות חיפוש ביד2 לסריקה.'), { statusCode: 400 });
     }
@@ -1300,6 +1369,7 @@ export function createYad2Collector(options = {}) {
       phase: 'starting',
       config: runConfig,
       searchUrls,
+      searchTargets,
       navigationsCount: 0,
       searchPagesVisited: 0,
       adPagesVisited: 0,
@@ -1418,6 +1488,7 @@ export function createYad2Collector(options = {}) {
       config: currentCfg,
       dailyQuota: getDailyQuota(),
       savedSearches: getSavedSearches(),
+      neighbourhoodCatalog: getNeighbourhoodCatalog(),
       activeJob: activeJob && (activeJob.status === 'running' || activeJob.status === 'paused_human')
         ? buildJobSummary(activeJob)
         : null
@@ -1507,6 +1578,7 @@ export function createYad2Collector(options = {}) {
     getConfig,
     saveConfig,
     getSavedSearches,
+    getNeighbourhoodCatalog,
     getDailyQuota,
     getStatus,
     startCollect,

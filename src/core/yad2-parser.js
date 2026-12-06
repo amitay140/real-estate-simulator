@@ -174,6 +174,8 @@ function normalizeNextItem(item, nowIso, origin) {
     houseNumber,
     city,
     neighbourhood,
+    neighbourhoodId: toPositiveIntOrNull(addr.neighborhood?.id ?? addr.neighbourhood?.id ?? item.neighborhoodId),
+    cityCode: toPositiveIntOrNull(addr.city?.id),
     price,
     sqm,
     rooms,
@@ -181,6 +183,134 @@ function normalizeNextItem(item, nowIso, origin) {
     description,
     capturedAt: nowIso
   };
+}
+
+/**
+ * @param {unknown} v
+ * @returns {number|null}
+ */
+function toPositiveIntOrNull(v) {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : null;
+}
+
+/**
+ * Normalizes a neighbourhood name for tolerant comparison.
+ * @param {unknown} s
+ */
+export function normalizeNeighbourhoodName(s) {
+  return String(s ?? '')
+    .trim()
+    .replace(/^(?:שכונת|שכ['׳])\s+/, '')
+    .replace(/["'״׳]/g, '')
+    .replace(/[-–]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function namesMatch(a, b) {
+  if (!a || !b) return false;
+  if (a === b) return true;
+  const shorter = a.length <= b.length ? a : b;
+  const longer = a.length <= b.length ? b : a;
+  return shorter.length >= 3 && longer.includes(shorter);
+}
+
+/**
+ * @param {unknown} listingName
+ * @param {string[]} filterNames
+ */
+export function matchesNeighbourhoodFilter(listingName, filterNames) {
+  const filters = (Array.isArray(filterNames) ? filterNames : []).map(normalizeNeighbourhoodName).filter(Boolean);
+  if (filters.length === 0) return true;
+  const parts = String(listingName ?? '').split(/[,/]/).map(normalizeNeighbourhoodName).filter(Boolean);
+  if (parts.length === 0) return false;
+  return parts.some((p) => filters.some((f) => namesMatch(p, f)));
+}
+
+/**
+ * Builds a slug-less Yad2 for-sale search URL for a city (CBS code) and optional Yad2 neighbourhood IDs.
+ * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string> }} [opts]
+ */
+export function buildAreaSearchUrl(opts = {}) {
+  const code = toPositiveIntOrNull(opts?.cityCode) || 8600;
+  const ids = (Array.isArray(opts?.neighbourhoodIds) ? opts.neighbourhoodIds : [])
+    .map(toPositiveIntOrNull)
+    .filter((n) => n !== null);
+  let url = `https://www.yad2.co.il/realestate/forsale?property=1&multiCity=${code}`;
+  if (ids.length > 0) url += `&multiNeighborhood=${ids.join('%2C')}`;
+  return url + '&priceOnly=1&sort=price-asc';
+}
+
+/**
+ * Resolves selected neighbourhood names to Yad2 IDs using a learned catalog; falls back to city-wide + local filter.
+ * @param {{ cityCode?: number|string, selectedNames?: string[], catalog?: Record<string, Record<string, number>> }} [input]
+ */
+export function resolveAreaSearch(input = {}) {
+  const selected = (Array.isArray(input?.selectedNames) ? input.selectedNames : []).map((n) => String(n ?? '').trim()).filter(Boolean);
+  if (selected.length === 0) return { neighbourhoodIds: [], unresolvedNames: [], neighbourhoodFilter: [] };
+  const cityEntries = (input?.catalog && input.catalog[String(input.cityCode)]) || {};
+  const entries = Object.entries(cityEntries).map(([name, id]) => ({ key: normalizeNeighbourhoodName(name), id: toPositiveIntOrNull(id) }));
+  /** @type {number[]} */
+  const ids = [];
+  /** @type {string[]} */
+  const unresolved = [];
+  for (const name of selected) {
+    const key = normalizeNeighbourhoodName(name);
+    const hit = entries.find((e) => e.id !== null && e.key === key);
+    if (hit && hit.id !== null) {
+      if (!ids.includes(hit.id)) ids.push(hit.id);
+    } else {
+      unresolved.push(name);
+    }
+  }
+  if (unresolved.length > 0) {
+    return { neighbourhoodIds: [], unresolvedNames: unresolved, neighbourhoodFilter: selected };
+  }
+  return { neighbourhoodIds: ids, unresolvedNames: [], neighbourhoodFilter: [] };
+}
+
+/**
+ * Learns Yad2 neighbourhood IDs from captured listings.
+ * @param {any[]} listings
+ * @param {{ fallbackCityCode?: number|null, searchUrl?: string }} [opts]
+ * @returns {Array<{ cityCode: number, name: string, yad2Id: number }>}
+ */
+export function extractNeighbourhoodIdPairs(listings, opts = {}) {
+  const list = Array.isArray(listings) ? listings : [];
+  const fallback = toPositiveIntOrNull(opts?.fallbackCityCode);
+  /** @type {Map<string, { cityCode: number, name: string, yad2Id: number }>} */
+  const out = new Map();
+  const add = (cityCode, name, yad2Id) => {
+    if (!cityCode || !name || !yad2Id) return;
+    out.set(`${cityCode}|${name}`, { cityCode, name, yad2Id });
+  };
+
+  for (const l of list) {
+    const id = toPositiveIntOrNull(l?.neighbourhoodId);
+    const name = String(l?.neighbourhood ?? '').trim();
+    const code = toPositiveIntOrNull(l?.cityCode) || fallback;
+    if (id && name && code) add(code, name, id);
+  }
+
+  const info = opts?.searchUrl ? parseSearchUrlParams(opts.searchUrl) : null;
+  const nbIds = String(info?.params?.multiNeighborhood ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
+  const cities = String(info?.params?.multiCity ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
+  if (nbIds.length === 1 && cities.length === 1) {
+    const code = toPositiveIntOrNull(cities[0]);
+    const id = toPositiveIntOrNull(nbIds[0]);
+    const firsts = new Set();
+    let firstRaw = '';
+    for (const l of list) {
+      const raw = String(l?.neighbourhood ?? '').trim();
+      if (!raw) continue;
+      const first = raw.split(',')[0].trim();
+      firsts.add(normalizeNeighbourhoodName(first));
+      if (!firstRaw) firstRaw = first;
+    }
+    if (code && id && firsts.size === 1 && firstRaw) add(code, firstRaw, id);
+  }
+  return Array.from(out.values());
 }
 
 function collectCandidateItemsFromNextData(nextData) {
@@ -1425,6 +1555,11 @@ export function pickNextPagesToOpen(totalPages, capturedPages, maxBatch = 5) {
 }
 
 const Yad2PassiveParser = {
+  normalizeNeighbourhoodName,
+  matchesNeighbourhoodFilter,
+  buildAreaSearchUrl,
+  resolveAreaSearch,
+  extractNeighbourhoodIdPairs,
   extractItemIdFromUrl,
   isCommercialCardText,
   isCommercialNextItem,

@@ -347,6 +347,9 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onCancelYad2Job: apiClient
       ? (jobId) => apiClient.cancelYad2Job(jobId)
+      : undefined,
+    onGetNeighbourhoodCatalog: apiClient
+      ? () => apiClient.getYad2NeighbourhoodCatalog()
       : undefined
   });
 
@@ -589,6 +592,12 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-remove-saved-search':
           void dealRankerUI.removeSavedSearch(actionEl.dataset.searchId || '');
+          break;
+        case 'ranker-toggle-nbhd-picker':
+          dealRankerUI.toggleNeighbourhoodPicker();
+          break;
+        case 'ranker-nbhd-clear':
+          dealRankerUI.clearNeighbourhoods();
           break;
         case 'ranker-confirm-human':
           void dealRankerUI.confirmHumanGate();

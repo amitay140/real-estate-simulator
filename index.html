@@ -879,22 +879,40 @@
     <div class="terminal-card rounded-xl p-4 space-y-3 text-xs">
       <div class="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
         <div class="col-span-2 md:col-span-3">
-          <label class="block text-slate-400 mb-1 text-[11px]">אזור חיפוש ביד2</label>
-          <select id="dr-search-preset" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium outline-none">
-            <option value="rg_center_only" selected>רמת גן — מרכז העיר א בלבד (מומלץ)</option>
-            <option value="rg_center_plus">רמת גן — מרכז העיר א + סמוכה (1477,235)</option>
-            <option value="rg_all">רמת גן — כלל העיר</option>
+          <label class="block text-slate-400 mb-1 text-[11px]">אזור חיפוש ביד2 — מקור</label>
+          <select id="dr-search-source" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium outline-none">
+            <option value="picker" selected>בחירת עיר ושכונות</option>
             <option value="last_captured">לפי החיפוש האחרון שלך ביד2</option>
           </select>
         </div>
-        <div class="md:col-span-2">
+        <div class="col-span-2 md:col-span-3">
+          <label class="block text-slate-400 mb-1 text-[11px]">עיר</label>
+          <input id="dr-search-city" list="dr-search-cities-datalist" value="רמת גן" placeholder="הקלד עיר..." class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium outline-none" />
+          <datalist id="dr-search-cities-datalist"></datalist>
+        </div>
+        <div class="col-span-2 md:col-span-3 relative">
+          <label class="block text-slate-400 mb-1 text-[11px]">שכונות</label>
+          <button id="dr-nbhd-toggle" type="button" data-action="ranker-toggle-nbhd-picker" class="w-full text-start bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium truncate">כל העיר</button>
+          <div id="dr-nbhd-panel" class="hidden absolute z-30 mt-1 w-full min-w-[240px] max-h-72 overflow-auto bg-[#13151c] border border-[#262a36] rounded-lg p-2 space-y-2 shadow-xl">
+            <input id="dr-nbhd-search" type="text" placeholder="חפש שכונה..." class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-white outline-none" />
+            <div class="flex items-center justify-between text-[11px]">
+              <button type="button" data-action="ranker-nbhd-clear" class="text-indigo-300 hover:text-white">נקה בחירה</button>
+              <button type="button" data-action="ranker-toggle-nbhd-picker" class="text-slate-400 hover:text-white">סגור</button>
+            </div>
+            <div id="dr-nbhd-list" class="space-y-0.5"></div>
+          </div>
+        </div>
+        <div id="dr-area-hint" class="col-span-2 md:col-span-3 text-[11px] text-slate-400 leading-snug"></div>
+      </div>
+      <div class="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
+        <div class="md:col-span-3">
           <label class="block text-slate-400 mb-1 text-[11px]">מצב הנכס</label>
           <select id="dr-ub-condition" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-xs text-slate-200 font-medium outline-none">
             <option value="2,3,5">ישנות (שמור / משופץ / לשיפוץ)</option>
             <option value="5">דרוש שיפוץ בלבד (הנחה מקס׳)</option>
           </select>
         </div>
-        <div class="md:col-span-2">
+        <div class="md:col-span-3">
           <label class="block text-slate-400 mb-1 text-[11px]">מחיר מקס׳ (₪)</label>
           <input id="dr-ub-max-price" type="number" step="50000" value="2700000" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
         </div>

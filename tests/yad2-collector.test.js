@@ -395,6 +395,50 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     db.close();
   });
 
+  it('Filters listings by neighbourhoodFilter and learns Yad2 neighbourhood IDs', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'nb.db') });
+    const s1 = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600&multiNeighborhood=1477';
+    const mk = (token, nb, id) => ({
+      token,
+      price: 2000000,
+      address: {
+        city: { id: 8600, text: 'רמת גן' },
+        neighborhood: { id, text: nb },
+        street: { text: 'ארלוזורוב' },
+        house: { number: 8 }
+      },
+      additionalDetails: { roomsCount: 3, squareMeter: 67 }
+    });
+    const harness = createMockPlaywrightHarness(() => ({
+      status: 200,
+      snapshot: makeSearchNextSnap([mk('nb_a', 'מרכז העיר א', 1477), mk('nb_b', 'הגפן', 999)], 1, 2)
+    }));
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+    collector.saveConfig({ config: { includePass2: false, headless: false } });
+    const started = collector.startCollect({
+      searchTargets: [{ url: s1, neighbourhoodFilter: ['מרכז העיר א'] }]
+    });
+    const done = await waitForJobTerminal(collector, started.jobId);
+    expect(done.status).toBe('completed');
+    const stored = db.getListings();
+    expect(stored).toHaveLength(1);
+    expect(stored[0].sourceId).toBe('nb_a');
+    const catalog = collector.getNeighbourhoodCatalog();
+    expect(catalog['8600']['הגפן']).toBe(999);
+    expect(catalog['8600']['מרכז העיר א']).toBe(1477);
+    await collector.close();
+    db.close();
+  });
+
   it('Does not crash when goto is interrupted by a challenge redirect; pauses for human instead', async () => {
     const dir = makeTempDir();
     const db = createAppDb({ dbPath: path.join(dir, 'interrupt.db') });

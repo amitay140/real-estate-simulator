@@ -26,3 +26,8 @@ https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&
 ## Anti-Patterns to Avoid
 1. **Do NOT filter by keyword `"פינוי בינוי"`** as your only search: the highest-IRR deals are often estate sales or tired landlords who omit PB from the ad text (our `over.org.il` GIS layer still detects them).
 2. **Do NOT require elevator or Mamad (safe room):** pre-1980 PB buildings almost never have a Mamad and usually lack an elevator.
+
+## Area picker & neighbourhood ID learning
+- The ranker "אזור חיפוש ביד2" row builds a slug-less URL: `https://www.yad2.co.il/realestate/forsale?property=1&multiCity=<CBS code>[&multiNeighborhood=<ids>]&priceOnly=1&sort=price-asc` (`buildAreaSearchUrl`). City list and codes come from over.org.il `/deals/settlements`; neighbourhood names from `/deals/areas`.
+- Yad2 neighbourhood IDs have no public source. They are learned from scans (`extractNeighbourhoodIdPairs`: listing `address.neighborhood.id`, or a single-ID search whose results share one neighbourhood) and stored in app_state `yad2_neighbourhood_catalog`, exposed at `GET /api/yad2/neighbourhoods`.
+- If any selected neighbourhood has no known ID, the search covers the whole city and the collector filters locally (`neighbourhoodFilter`, `matchesNeighbourhoodFilter`) before storing and queueing Pass 2. The slug-less URL has not been verified live.

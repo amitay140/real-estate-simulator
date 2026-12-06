@@ -7,10 +7,26 @@
 
 import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
 
-const SEARCH_PRESETS = {
-  rg_center_plus: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc',
-  rg_center_only: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc',
-  rg_all: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&priceOnly=1&sort=price-asc'
+const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
+
+/** Known Yad2 neighbourhood IDs (city CBS code -> name -> Yad2 ID); extended automatically from scans. */
+const SEED_NEIGHBOURHOOD_CATALOG = { '8600': { 'מרכז העיר א': 1477 } };
+
+const SEED_CITY_CODES = {
+  'רמת גן': 8600,
+  'תל אביב -יפו': 5000,
+  'גבעתיים': 6300,
+  'ירושלים': 3000,
+  'חיפה': 4000,
+  'פתח תקווה': 7900,
+  'בני ברק': 6100,
+  'חולון': 6600,
+  'בת ים': 6200,
+  'ראשון לציון': 8300,
+  'הרצליה': 6400,
+  'כפר סבא': 6900,
+  'רעננה': 8700,
+  'נתניה': 7400
 };
 
 const DEFAULT_UI_AGY_MODEL = 'gemini-4-hydrogen-low';
@@ -104,6 +120,13 @@ export function createDealRankerUI(deps = {}) {
       runsCount: 0
     },
     lastCapturedSearchUrl: '',
+    searchSource: 'picker',
+    searchCity: 'רמת גן',
+    searchCityCode: 8600,
+    searchNeighbourhoods: ['מרכז העיר א'],
+    cityCodes: { ...SEED_CITY_CODES },
+    availableNeighbourhoods: [],
+    neighbourhoodCatalog: { '8600': { ...SEED_NEIGHBOURHOOD_CATALOG['8600'] } },
     lastSearchKey: '',
     isCollecting: false,
     activeCollectJobId: null,
@@ -232,8 +255,7 @@ export function createDealRankerUI(deps = {}) {
     return '₪' + (val / 1000000).toFixed(2) + 'M';
   }
 
-  function getActiveYad2SearchUrl() {
-    const presetKey = getEl('dr-search-preset')?.value || 'rg_center_only';
+  function getActiveSearchTarget() {
     const condition = getEl('dr-ub-condition')?.value || '2,3,5';
     const maxPrice = Number(getEl('dr-ub-max-price')?.value) || 2700000;
     const minRooms = Number(getEl('dr-ub-min-rooms')?.value) || 2.5;
@@ -242,12 +264,30 @@ export function createDealRankerUI(deps = {}) {
     const maxFloorRaw = maxFloorEl ? maxFloorEl.value : '4';
     const maxFloor = maxFloorRaw !== '' ? Number(maxFloorRaw) : null;
 
-    const baseTemplate = presetKey === 'last_captured'
-      ? (rankerState.lastCapturedSearchUrl || SEARCH_PRESETS.rg_center_only)
-      : (SEARCH_PRESETS[presetKey] || SEARCH_PRESETS.rg_center_only);
+    let baseTemplate;
+    let neighbourhoodFilter = [];
+    let areaLabel;
+    if (rankerState.searchSource === 'last_captured') {
+      baseTemplate = rankerState.lastCapturedSearchUrl || DEFAULT_SEARCH_URL;
+      areaLabel = 'החיפוש האחרון ביד2';
+    } else {
+      const resolved = yad2Parser.resolveAreaSearch({
+        cityCode: rankerState.searchCityCode,
+        selectedNames: rankerState.searchNeighbourhoods,
+        catalog: rankerState.neighbourhoodCatalog
+      });
+      neighbourhoodFilter = resolved.neighbourhoodFilter;
+      baseTemplate = yad2Parser.buildAreaSearchUrl({
+        cityCode: rankerState.searchCityCode,
+        neighbourhoodIds: resolved.neighbourhoodIds
+      });
+      const sel = rankerState.searchNeighbourhoods;
+      const nbLabel = sel.length === 0 ? 'כל העיר' : (sel.length === 1 ? sel[0] : `${sel[0]} +${sel.length - 1}`);
+      areaLabel = `${rankerState.searchCity} · ${nbLabel}`;
+    }
 
-    if (yad2Parser && typeof yad2Parser.buildFilteredSearchUrl === 'function') {
-      return yad2Parser.buildFilteredSearchUrl(baseTemplate, {
+    const url = (yad2Parser && typeof yad2Parser.buildFilteredSearchUrl === 'function')
+      ? yad2Parser.buildFilteredSearchUrl(baseTemplate, {
         property: '1',
         propertyCondition: condition,
         priceOnly: 1,
@@ -256,9 +296,189 @@ export function createDealRankerUI(deps = {}) {
         minRooms,
         maxRooms,
         maxFloor
-      });
+      })
+      : baseTemplate;
+    const label = `${areaLabel} · עד ₪${(maxPrice / 1000000).toFixed(1)}M`;
+    return { url, neighbourhoodFilter, label };
+  }
+
+  function getActiveYad2SearchUrl() {
+    return getActiveSearchTarget().url;
+  }
+
+  function renderNeighbourhoodPicker() {
+    const toggle = getEl('dr-nbhd-toggle');
+    const list = getEl('dr-nbhd-list');
+    const sel = rankerState.searchNeighbourhoods;
+    if (toggle) {
+      toggle.textContent = sel.length === 0 ? 'כל העיר' : (sel.length === 1 ? sel[0] : `${sel[0]} +${sel.length - 1}`);
     }
-    return baseTemplate;
+    if (list) {
+      const q = normalizeText(getEl('dr-nbhd-search')?.value || '');
+      const cityCat = rankerState.neighbourhoodCatalog[String(rankerState.searchCityCode)] || {};
+      const catKeys = Object.keys(cityCat).map((k) => ({ k, n: yad2Parser.normalizeNeighbourhoodName(k), id: cityCat[k] }));
+      const names = Array.from(new Set([...rankerState.availableNeighbourhoods, ...sel]));
+      const rows = names
+        .filter((n) => !q || normalizeText(n).includes(q))
+        .map((n) => {
+          const hit = catKeys.find((c) => c.n === yad2Parser.normalizeNeighbourhoodName(n));
+          const tag = hit ? `יד2 #${hit.id}` : 'סינון מקומי';
+          const checked = sel.includes(n) ? ' checked' : '';
+          return `<label class="flex items-center gap-2 px-1 py-0.5 rounded hover:bg-white/5 cursor-pointer text-[11px] text-slate-200">
+            <input type="checkbox" data-nbhd-name="${escHtml(n)}"${checked} />
+            <span class="flex-1">${escHtml(n)}</span>
+            <span class="text-[10px] text-slate-500">${escHtml(tag)}</span>
+          </label>`;
+        });
+      list.innerHTML = rows.length > 0
+        ? rows.join('')
+        : '<div class="text-[11px] text-slate-500 px-1">אין שכונות להצגה</div>';
+    }
+    renderAreaHint();
+  }
+
+  function normalizeText(s) {
+    return String(s ?? '').trim().toLowerCase();
+  }
+
+  function renderAreaHint() {
+    const hint = getEl('dr-area-hint');
+    const isPicker = rankerState.searchSource !== 'last_captured';
+    ['dr-search-city', 'dr-nbhd-toggle'].forEach((id) => {
+      const el = getEl(id);
+      if (!el) return;
+      el.disabled = !isPicker;
+      el.classList.toggle('opacity-45', !isPicker);
+    });
+    if (!hint) return;
+    if (!isPicker) {
+      hint.textContent = 'נעשה שימוש בכתובת החיפוש האחרונה שנקלטה מיד2.';
+      return;
+    }
+    const resolved = yad2Parser.resolveAreaSearch({
+      cityCode: rankerState.searchCityCode,
+      selectedNames: rankerState.searchNeighbourhoods,
+      catalog: rankerState.neighbourhoodCatalog
+    });
+    if (rankerState.searchNeighbourhoods.length === 0) {
+      hint.textContent = 'סריקת כל העיר';
+    } else if (resolved.unresolvedNames.length === 0) {
+      hint.textContent = `סינון מדויק ביד2 (${resolved.neighbourhoodIds.length} שכונות)`;
+    } else {
+      hint.textContent = `${resolved.unresolvedNames.length} שכונות ללא מזהה יד2 — הסריקה תכסה את כל העיר והסינון לשכונות יתבצע מקומית. המזהים נלמדים אוטומטית מסריקות.`;
+    }
+  }
+
+  async function loadSearchCities() {
+    if (!overApi || typeof overApi.getSettlements !== 'function') return;
+    try {
+      const res = await overApi.getSettlements();
+      if (!res?.ok || !Array.isArray(res.data)) return;
+      const sorted = res.data.slice().sort((a, b) => (Number(b?.deals) || 0) - (Number(a?.deals) || 0));
+      for (const s of sorted) {
+        const name = String(s?.settlement || '').trim();
+        const code = Number(s?.settlement_code || s?.resolved_code);
+        if (name && Number.isFinite(code) && code > 0) rankerState.cityCodes[name] = code;
+      }
+      const dl = getEl('dr-search-cities-datalist');
+      if (dl) {
+        const names = Array.from(new Set(sorted.map((s) => String(s?.settlement || '').trim()).filter(Boolean)));
+        dl.innerHTML = Array.from(new Set([...Object.keys(SEED_CITY_CODES), ...names]))
+          .map((n) => `<option value="${escHtml(n)}"></option>`)
+          .join('');
+      }
+    } catch (err) {
+      log('warn', 'load_search_cities_failed', { error: err?.message || String(err) });
+    }
+  }
+
+  async function loadNeighbourhoodsForCity(city) {
+    const names = [];
+    if (overApi && typeof overApi.getAreas === 'function' && city) {
+      try {
+        const res = await overApi.getAreas(city);
+        if (res?.ok) {
+          const code = Number(res.data?.settlement_code);
+          if (Number.isFinite(code) && code > 0 && city === rankerState.searchCity) {
+            rankerState.searchCityCode = code;
+            rankerState.cityCodes[city] = code;
+          }
+          for (const a of (res.data?.neighbourhoods || [])) {
+            const n = typeof a === 'string' ? a : (a?.name || a?.neighbourhood || '');
+            if (n && String(n).trim()) names.push(String(n).trim());
+          }
+        }
+      } catch (err) {
+        log('warn', 'load_search_neighbourhoods_failed', { city, error: err?.message || String(err) });
+      }
+    }
+    if (city !== rankerState.searchCity) return;
+    names.sort((a, b) => a.localeCompare(b, 'he'));
+    const cityCat = rankerState.neighbourhoodCatalog[String(rankerState.searchCityCode)] || {};
+    for (const k of Object.keys(cityCat)) {
+      const nk = yad2Parser.normalizeNeighbourhoodName(k);
+      if (!names.some((n) => yad2Parser.normalizeNeighbourhoodName(n) === nk)) names.push(k);
+    }
+    rankerState.availableNeighbourhoods = names;
+    renderNeighbourhoodPicker();
+    updateYad2SearchHref();
+  }
+
+  async function refreshNeighbourhoodCatalog() {
+    if (typeof deps.onGetNeighbourhoodCatalog !== 'function') return;
+    try {
+      const res = await deps.onGetNeighbourhoodCatalog();
+      const remote = res?.catalog && typeof res.catalog === 'object' ? res.catalog : {};
+      const merged = {};
+      for (const src of [SEED_NEIGHBOURHOOD_CATALOG, remote]) {
+        for (const code of Object.keys(src)) {
+          merged[code] = { ...(merged[code] || {}), ...(src[code] || {}) };
+        }
+      }
+      rankerState.neighbourhoodCatalog = merged;
+      renderNeighbourhoodPicker();
+      updateYad2SearchHref();
+    } catch (err) {
+      log('warn', 'load_neighbourhood_catalog_failed', { error: err?.message || String(err) });
+    }
+  }
+
+  function toggleNeighbourhoodPicker() {
+    getEl('dr-nbhd-panel')?.classList.toggle('hidden');
+  }
+
+  function clearNeighbourhoods() {
+    rankerState.searchNeighbourhoods = [];
+    onAreaChanged();
+  }
+
+  function onAreaChanged() {
+    const first = rankerState.searchNeighbourhoods[0] || '';
+    const nbEl = getEl('dr-neighbourhood');
+    if (nbEl && nbEl.value !== first) {
+      nbEl.value = first;
+      nbEl.dispatchEvent(new win.Event('change'));
+    }
+    renderNeighbourhoodPicker();
+    updateYad2SearchHref();
+    emitMetaChanged();
+  }
+
+  async function onCityChanged() {
+    const city = getEl('dr-search-city')?.value?.trim() || '';
+    if (!city) return;
+    rankerState.searchCity = city;
+    rankerState.searchCityCode = rankerState.cityCodes[city] || rankerState.searchCityCode;
+    rankerState.searchNeighbourhoods = [];
+    rankerState.availableNeighbourhoods = [];
+    const cityEl = getEl('dr-city');
+    if (cityEl && cityEl.value !== city) {
+      cityEl.value = city;
+      cityEl.dispatchEvent(new win.Event('change'));
+    }
+    onAreaChanged();
+    await loadNeighbourhoodsForCity(city);
+    emitMetaChanged();
   }
 
   function resolveActiveSearchMeta(activeUrl) {
@@ -1727,7 +1947,7 @@ export function createDealRankerUI(deps = {}) {
       return `
         <div class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[11px] ${chipCls}">
           <button type="button" data-action="ranker-toggle-saved-search" data-search-id="${escHtml(s.id)}"
-            title="${escHtml(s.url)}" class="font-medium hover:text-white transition">
+            title="${escHtml(s.url)}${Array.isArray(s.neighbourhoodFilter) && s.neighbourhoodFilter.length ? ' | סינון: ' + escHtml(s.neighbourhoodFilter.join(', ')) : ''}" class="font-medium hover:text-white transition">
             ${escHtml(s.label || s.url)} ${active ? '[פעיל]' : '[מושבת]'}
           </button>
           <button type="button" data-action="ranker-remove-saved-search" data-search-id="${escHtml(s.id)}"
@@ -1760,21 +1980,18 @@ export function createDealRankerUI(deps = {}) {
   }
 
   async function addCurrentSearchToSaved() {
-    const url = getActiveYad2SearchUrl();
+    const target = getActiveSearchTarget();
+    const url = target.url;
     if (!url) return;
-    const sel = getEl('dr-search-preset');
-    const selectedLabel = sel?.options?.[sel.selectedIndex]?.textContent?.trim() || 'חיפוש יד2';
-    const maxPrice = getEl('dr-ub-max-price')?.value;
-    const label = maxPrice ? `${selectedLabel.split('(')[0].trim()} · עד ₪${(Number(maxPrice) / 1000000).toFixed(1)}M` : selectedLabel;
-    const key = yad2Parser?.normalizeSearchKey ? yad2Parser.normalizeSearchKey(url) : url;
-    const next = (rankerState.savedSearches || []).filter((s) => {
-      const sKey = yad2Parser?.normalizeSearchKey ? yad2Parser.normalizeSearchKey(s.url) : s.url;
-      return sKey !== key;
-    });
+    const label = target.label;
+    const keyOf = (u, f) => (yad2Parser?.normalizeSearchKey ? yad2Parser.normalizeSearchKey(u) : u) + '|' + (f || []).join(',');
+    const key = keyOf(url, target.neighbourhoodFilter);
+    const next = (rankerState.savedSearches || []).filter((s) => keyOf(s.url, s.neighbourhoodFilter) !== key);
     next.unshift({
       id: nextSavedSearchId(),
       label,
       url,
+      neighbourhoodFilter: target.neighbourhoodFilter,
       enabled: true,
       addedAt: new Date().toISOString()
     });
@@ -2014,9 +2231,13 @@ export function createDealRankerUI(deps = {}) {
     }
 
     const enabledSearches = (rankerState.savedSearches || []).filter((s) => s && s.enabled !== false && s.url);
-    const searchUrls = Array.isArray(options.searchUrls) && options.searchUrls.length > 0
-      ? options.searchUrls
-      : (enabledSearches.length > 0 ? enabledSearches.map((s) => s.url) : [getActiveYad2SearchUrl()]);
+    const hasExplicitUrls = Array.isArray(options.searchUrls) && options.searchUrls.length > 0;
+    const searchTargets = hasExplicitUrls
+      ? options.searchUrls.map((u) => ({ url: u, neighbourhoodFilter: [] }))
+      : (enabledSearches.length > 0
+        ? enabledSearches.map((s) => ({ url: s.url, neighbourhoodFilter: s.neighbourhoodFilter || [] }))
+        : [getActiveSearchTarget()]);
+    const searchUrls = searchTargets.map((t) => t.url);
 
     const startClearSeq = rankerState.clearSeq;
     setCollectUiBusy(true);
@@ -2032,6 +2253,7 @@ export function createDealRankerUI(deps = {}) {
       const handlers = buildCollectStreamHandlers(startClearSeq);
       const res = await deps.onStartYad2Collect({
         searchUrls,
+        searchTargets,
         config: {
           ...rankerState.collectorConfig,
           thresholdPrice: effectiveThresholdPrice
@@ -2046,6 +2268,7 @@ export function createDealRankerUI(deps = {}) {
     } finally {
       rankerState.activeCollectJobId = null;
       setCollectUiBusy(false);
+      void refreshNeighbourhoodCatalog();
     }
   }
 
@@ -2123,9 +2346,25 @@ export function createDealRankerUI(deps = {}) {
       if (Number(rm.neighborhoodNewPpsqm) > 0 && getEl('dr-new-ppsqm')) {
         getEl('dr-new-ppsqm').value = String(Math.round(Number(rm.neighborhoodNewPpsqm)));
       }
-      if (typeof rm.searchPreset === 'string' && rm.searchPreset && getEl('dr-search-preset')) {
-        getEl('dr-search-preset').value = rm.searchPreset;
+      if (typeof rm.searchSource === 'string' && rm.searchSource) {
+        rankerState.searchSource = rm.searchSource === 'last_captured' ? 'last_captured' : 'picker';
       }
+      if (typeof rm.searchCity === 'string' && rm.searchCity) {
+        rankerState.searchCity = rm.searchCity;
+        rankerState.searchCityCode = Number(rm.searchCityCode) > 0 ? Number(rm.searchCityCode) : (rankerState.cityCodes[rm.searchCity] || rankerState.searchCityCode);
+        rankerState.searchNeighbourhoods = Array.isArray(rm.searchNeighbourhoods) ? rm.searchNeighbourhoods.map(String) : [];
+      } else if (typeof rm.searchPreset === 'string' && rm.searchPreset) {
+        if (rm.searchPreset === 'last_captured') {
+          rankerState.searchSource = 'last_captured';
+        } else {
+          rankerState.searchSource = 'picker';
+          rankerState.searchCity = 'רמת גן';
+          rankerState.searchCityCode = 8600;
+          rankerState.searchNeighbourhoods = rm.searchPreset === 'rg_all' ? [] : ['מרכז העיר א'];
+        }
+      }
+      if (getEl('dr-search-source')) getEl('dr-search-source').value = rankerState.searchSource;
+      if (getEl('dr-search-city')) getEl('dr-search-city').value = rankerState.searchCity;
       if (typeof rm.lastCapturedSearchUrl === 'string' && rm.lastCapturedSearchUrl) {
         rankerState.lastCapturedSearchUrl = rm.lastCapturedSearchUrl;
       }
@@ -2171,6 +2410,8 @@ export function createDealRankerUI(deps = {}) {
     }
     rankerState.hydrated = true;
 
+    renderNeighbourhoodPicker();
+    void loadNeighbourhoodsForCity(rankerState.searchCity);
     updateYad2SearchHref();
     renderSavedSearches();
     syncCollectorSettingsInputs();
@@ -2187,7 +2428,10 @@ export function createDealRankerUI(deps = {}) {
   function emitMetaChanged() {
     if (typeof deps.onMetaChanged !== 'function') return;
     deps.onMetaChanged({
-      searchPreset: getEl('dr-search-preset')?.value || 'rg_center_only',
+      searchSource: rankerState.searchSource,
+      searchCity: rankerState.searchCity,
+      searchCityCode: rankerState.searchCityCode,
+      searchNeighbourhoods: rankerState.searchNeighbourhoods.slice(),
       neighborhoodNewPpsqm: Number(getEl('dr-new-ppsqm')?.value) || 42000,
       lastCapturedSearchUrl: rankerState.lastCapturedSearchUrl || '',
       city: getEl('dr-city')?.value?.trim() || 'רמת גן',
@@ -2208,14 +2452,42 @@ export function createDealRankerUI(deps = {}) {
     renderTable();
     void refreshAgyStatus();
 
-    ['dr-search-preset', 'dr-ub-condition', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach((id) => {
+    renderNeighbourhoodPicker();
+    void loadSearchCities();
+    void loadNeighbourhoodsForCity(rankerState.searchCity);
+    void refreshNeighbourhoodCatalog();
+
+    ['dr-ub-condition', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach((id) => {
       const el = getEl(id);
       if (!el) return;
       const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
       el.addEventListener(evtName, () => {
         updateYad2SearchHref();
-        if (id === 'dr-search-preset') emitMetaChanged();
       });
+    });
+
+    getEl('dr-search-source')?.addEventListener('change', () => {
+      rankerState.searchSource = getEl('dr-search-source').value === 'last_captured' ? 'last_captured' : 'picker';
+      renderNeighbourhoodPicker();
+      updateYad2SearchHref();
+      emitMetaChanged();
+    });
+    getEl('dr-search-city')?.addEventListener('change', () => { void onCityChanged(); });
+    getEl('dr-nbhd-search')?.addEventListener('input', () => renderNeighbourhoodPicker());
+    getEl('dr-nbhd-list')?.addEventListener('change', (ev) => {
+      const cb = ev.target;
+      const name = cb?.dataset?.nbhdName;
+      if (!name) return;
+      const set = new Set(rankerState.searchNeighbourhoods);
+      if (cb.checked) set.add(name); else set.delete(name);
+      rankerState.searchNeighbourhoods = Array.from(set);
+      onAreaChanged();
+    });
+    doc.addEventListener('click', (ev) => {
+      const panel = getEl('dr-nbhd-panel');
+      if (!panel || panel.classList.contains('hidden')) return;
+      const wrap = panel.parentElement;
+      if (wrap && !wrap.contains(ev.target)) panel.classList.add('hidden');
     });
 
     ['dr-new-ppsqm', 'dr-extra-sqm', 'dr-conservative-zero', 'dr-city', 'dr-neighbourhood'].forEach((id) => {
@@ -2292,6 +2564,8 @@ export function createDealRankerUI(deps = {}) {
     openListingExplain,
     closeListingExplain,
     toggleUnderwritingDrawer,
+    toggleNeighbourhoodPicker,
+    clearNeighbourhoods,
     toggleLlmDrawer,
     toggleCollectorSettingsDrawer,
     getActiveYad2SearchUrl,

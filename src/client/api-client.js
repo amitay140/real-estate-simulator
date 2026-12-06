@@ -286,6 +286,10 @@ export function createApiClient(options = {}) {
     return requestJson('POST', '/api/yad2/collect', collectOpts);
   }
 
+  function getYad2NeighbourhoodCatalog() {
+    return requestJson('GET', '/api/yad2/neighbourhoods');
+  }
+
   function getYad2Job(jobId) {
     return requestJson('GET', `/api/yad2/jobs/${encodeURIComponent(jobId)}`);
   }
@@ -346,6 +350,7 @@ export function createApiClient(options = {}) {
   async function runYad2Collection(collectOpts = {}) {
     const started = await startYad2Collect({
       searchUrls: collectOpts.searchUrls,
+      searchTargets: collectOpts.searchTargets,
       config: collectOpts.config
     });
     collectOpts.onStarted?.(started);
@@ -388,6 +393,7 @@ export function createApiClient(options = {}) {
     cancelAgyJob,
     runAgyAnalysis,
     getYad2Status,
+    getYad2NeighbourhoodCatalog,
     saveYad2Config,
     startYad2Collect,
     getYad2Job,

@@ -578,6 +578,11 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === 'GET' && pathname === '/api/yad2/neighbourhoods') {
+        sendJson(res, 200, { ok: true, catalog: yad2Collector.getNeighbourhoodCatalog?.() || {} });
+        return;
+      }
+
       if (method === 'GET' && pathname === '/api/yad2/status') {
         sendJson(res, 200, yad2Collector.getStatus());
         return;

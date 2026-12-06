@@ -432,3 +432,38 @@ describe('Yad2Parser — Extraction, Network JSON, Anomaly Detection & Search UR
     expect(rDom.skippedCommercialCount).toBe(2);
   });
 });
+
+describe('Yad2Parser — area search helpers', () => {
+  it('matches neighbourhood names tolerantly', () => {
+    expect(Yad2Parser.matchesNeighbourhoodFilter('נווה יהושע, ערמונים', ['נווה יהושע'])).toBe(true);
+    expect(Yad2Parser.matchesNeighbourhoodFilter('הגפן', ['מרכז העיר א'])).toBe(false);
+    expect(Yad2Parser.matchesNeighbourhoodFilter('', ['הגפן'])).toBe(false);
+    expect(Yad2Parser.matchesNeighbourhoodFilter('כל דבר', [])).toBe(true);
+  });
+
+  it('builds area URL and resolves IDs from catalog with city-wide fallback', () => {
+    expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 8600, neighbourhoodIds: [1477, 235] }))
+      .toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc');
+    expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 5000 })).toContain('multiCity=5000&priceOnly=1');
+    const catalog = { 8600: { 'מרכז העיר א': 1477, 'הגפן': 235 } };
+    expect(Yad2Parser.resolveAreaSearch({ cityCode: 8600, selectedNames: [], catalog }))
+      .toEqual({ neighbourhoodIds: [], unresolvedNames: [], neighbourhoodFilter: [] });
+    expect(Yad2Parser.resolveAreaSearch({ cityCode: 8600, selectedNames: ['מרכז העיר א', 'הגפן'], catalog }))
+      .toEqual({ neighbourhoodIds: [1477, 235], unresolvedNames: [], neighbourhoodFilter: [] });
+    expect(Yad2Parser.resolveAreaSearch({ cityCode: 8600, selectedNames: ['מרכז העיר א', 'הלל'], catalog }))
+      .toEqual({ neighbourhoodIds: [], unresolvedNames: ['הלל'], neighbourhoodFilter: ['מרכז העיר א', 'הלל'] });
+  });
+
+  it('learns neighbourhood IDs from listings and single-ID searches', () => {
+    expect(Yad2Parser.extractNeighbourhoodIdPairs(
+      [{ neighbourhood: 'הגפן', neighbourhoodId: 999, cityCode: 8600 }]
+    )).toEqual([{ cityCode: 8600, name: 'הגפן', yad2Id: 999 }]);
+    const url = 'https://www.yad2.co.il/realestate/forsale?multiCity=8600&multiNeighborhood=1477';
+    expect(Yad2Parser.extractNeighbourhoodIdPairs(
+      [{ neighbourhood: 'מרכז העיר א' }, { neighbourhood: 'מרכז העיר א' }], { searchUrl: url }
+    )).toEqual([{ cityCode: 8600, name: 'מרכז העיר א', yad2Id: 1477 }]);
+    expect(Yad2Parser.extractNeighbourhoodIdPairs(
+      [{ neighbourhood: 'מרכז העיר א' }, { neighbourhood: 'הגפן' }], { searchUrl: url }
+    )).toEqual([]);
+  });
+});
