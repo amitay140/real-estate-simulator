@@ -557,6 +557,24 @@
           "source": "listing",
           "verifiedAt": "2026-12-07T21:32:42.262Z"
         },
+        "321": {
+          "name": "יפו ד', גבעת התמרים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        },
+        "486": {
+          "name": "ביצרון ורמת ישראל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        },
+        "495": {
+          "name": "צפון יפו, המושבה האמריקאית-גרמנית",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        },
         "1516": {
           "name": "הצפון החדש - כיכר המדינה",
           "aliases": [],
@@ -632,6 +650,25 @@
         }
       }
     },
+    "6200": {
+      "name": "בת ים",
+      "pathSlug": "tel-aviv-area",
+      "syncedAt": null,
+      "neighborhoods": {
+        "841": {
+          "name": "הגבול רוטשילד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        },
+        "991405": {
+          "name": "דרום חדש, פארק הים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        }
+      }
+    },
     "6300": {
       "name": "גבעתיים",
       "pathSlug": "tel-aviv-area",
@@ -699,6 +736,12 @@
       "pathSlug": "tel-aviv-area",
       "syncedAt": null,
       "neighborhoods": {
+        "817": {
+          "name": "נאות רחל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
+        },
         "819": {
           "name": "נווה רמז",
           "aliases": [],
@@ -1463,7 +1506,7 @@
     "8600": {
       "name": "רמת גן",
       "pathSlug": "tel-aviv-area",
-      "syncedAt": "2026-12-07T21:33:02.749Z",
+      "syncedAt": "2026-12-07T21:39:02.356Z",
       "neighborhoods": {
         "237": {
           "name": "נגבה",
@@ -1587,6 +1630,12 @@
           ],
           "source": "listing",
           "verifiedAt": "2026-12-07T21:32:42.262Z"
+        },
+        "1646": {
+          "name": "תל יהודה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T21:39:02.356Z"
         },
         "1647": {
           "name": "שכונת הראשונים",
