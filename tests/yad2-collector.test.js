@@ -807,4 +807,124 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     db2.close();
     db.close();
   });
+
+  it('Phase 0 JIT sweeps full city once, runs one-time LLM alias reconciliation, persists config/yad2-locations.json, and skips Phase 0 on subsequent runs', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'phase0.db') });
+    let autocompleteCalls = 0;
+    let llmCalls = 0;
+
+    const harness = createMockPlaywrightHarness((url) => {
+      if (url.includes('multiNeighborhood=501')) {
+        return {
+          status: 200,
+          snapshot: makeSearchNextSnap([
+            {
+              token: 'givatayim_hit_1',
+              price: 2300000,
+              address: { city: { id: 6300, text: 'גבעתיים' }, neighborhood: { id: 501, text: 'שכונת בורוכוב מרכז' }, street: { text: 'בורוכוב' }, house: { number: 12 } },
+              additionalDetails: { roomsCount: 3, squareMeter: 68 }
+            }
+          ], 1, 1)
+        };
+      }
+      return {
+        status: 200,
+        snapshot: makeSearchNextSnap([], 1, 0)
+      };
+    });
+
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      autoGitCommit: false,
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {},
+      getOverAreasImpl: async () => ({
+        settlement_code: 6300,
+        neighbourhoods: [{ name: 'בורוכוב' }, { name: 'גבעת רמבם' }]
+      }),
+      resolveAutocompleteImpl: async () => {
+        autocompleteCalls++;
+        return {
+          payloads: [{
+            data: {
+              cities: [{
+                cityId: 6300,
+                cityText: 'גבעתיים',
+                areaSlug: 'tel-aviv-area',
+                hoods: [
+                  { hoodId: 501, hoodText: 'שכונת בורוכוב מרכז' },
+                  { hoodId: 502, hoodText: 'גבעת רמבם' }
+                ]
+              }]
+            }
+          }]
+        };
+      },
+      reconcileAliasesImpl: async ({ overNames, yad2Entries }) => {
+        llmCalls++;
+        expect(overNames).toContain('בורוכוב');
+        expect(yad2Entries.map((e) => e.yad2Id)).toEqual([501, 502]);
+        return {
+          ok: true,
+          matches: [{ overName: 'בורוכוב', yad2Id: 501, confidence: 0.93, reason: 'same neighborhood' }]
+        };
+      }
+    });
+    collector.saveConfig({ config: { includePass2: false, headless: false } });
+
+    // 1st run: unresolved 'בורוכוב' triggers Phase 0 JIT full-city sweep + LLM alias reconciliation
+    const run1 = collector.startCollect({
+      searchTargets: [{
+        url: 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=6300&priceOnly=1&sort=price-asc',
+        neighbourhoodFilter: ['בורוכוב'],
+        cityCode: 6300,
+        cityName: 'גבעתיים'
+      }]
+    });
+    const done1 = await waitForJobTerminal(collector, run1.jobId);
+    expect(done1.status).toBe('completed');
+    expect(autocompleteCalls).toBe(1);
+    expect(llmCalls).toBe(1);
+    expect(harness.visits.some((u) => u.includes('multiNeighborhood=501') && u.includes('/tel-aviv-area'))).toBe(true);
+    expect(db.getListings().map((l) => l.sourceId)).toEqual(['givatayim_hit_1']);
+
+    const cfgFile = JSON.parse(fs.readFileSync(path.join(dir, 'config/yad2-locations.json'), 'utf8'));
+    expect(cfgFile.cities['6300'].pathSlug).toBe('tel-aviv-area');
+    expect(cfgFile.cities['6300'].syncedAt).toBeTruthy();
+    expect(cfgFile.cities['6300'].neighborhoods['501'].aliases).toContain('בורוכוב');
+    expect(cfgFile.cities['6300'].neighborhoods['502'].name).toBe('גבעת רמבם');
+
+    // 2nd run: 'בורוכוב' is now resolved from config/yad2-locations.json -> Phase 0 completely skipped!
+    const visitsBefore = harness.visits.length;
+    const run2 = collector.startCollect({
+      searchTargets: [{
+        url: 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=6300&priceOnly=1&sort=price-asc',
+        neighbourhoodFilter: ['בורוכוב'],
+        cityCode: 6300,
+        cityName: 'גבעתיים'
+      }]
+    });
+    const done2 = await waitForJobTerminal(collector, run2.jobId);
+    expect(done2.status).toBe('completed');
+    expect(autocompleteCalls).toBe(1);
+    expect(llmCalls).toBe(1);
+    const run2Visits = harness.visits.slice(visitsBefore);
+    expect(run2Visits).toHaveLength(1);
+    expect(run2Visits[0]).toContain('multiNeighborhood=501');
+
+    // Explicit sync job: startLocationSync refreshes city without visiting Pass 1/Pass 2
+    const syncRes = collector.startLocationSync({ city: 'גבעתיים', cityCode: 6300, forceRefresh: true });
+    expect(syncRes.jobType).toBe('sync_locations');
+    const syncDone = await waitForJobTerminal(collector, syncRes.jobId);
+    expect(syncDone.status).toBe('completed');
+    expect(autocompleteCalls).toBe(2);
+
+    await collector.close();
+    db.close();
+  });
 });

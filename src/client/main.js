@@ -350,6 +350,9 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onGetNeighbourhoodCatalog: apiClient
       ? () => apiClient.getYad2NeighbourhoodCatalog()
+      : undefined,
+    onSyncYad2Locations: apiClient
+      ? (syncOpts) => apiClient.syncYad2Locations(syncOpts)
       : undefined
   });
 
@@ -599,6 +602,9 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-nbhd-clear':
           dealRankerUI.clearNeighbourhoods();
+          break;
+        case 'ranker-sync-locations':
+          void dealRankerUI.syncCityLocations();
           break;
         case 'ranker-confirm-human':
           void dealRankerUI.confirmHumanGate();

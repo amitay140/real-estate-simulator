@@ -187,9 +187,30 @@ export function createGitInspector(options = {}) {
     };
   }
 
+  /**
+   * Advances bootInfo when the server itself creates a data-only config commit,
+   * so benign config updates never trigger a false Hot Restart banner while
+   * preserving pending real code updates (`bootInfo.commit !== expectedPrevCommitSha`).
+   * @param {string | null | undefined} newCommitSha
+   * @param {string | null | undefined} expectedPrevCommitSha
+   */
+  function acknowledgeCommit(newCommitSha, expectedPrevCommitSha) {
+    const nextSha = typeof newCommitSha === 'string' ? newCommitSha.trim() : '';
+    const prevSha = typeof expectedPrevCommitSha === 'string' ? expectedPrevCommitSha.trim() : '';
+    if (!nextSha || !prevSha) return false;
+    if (!bootInfo.available || !bootInfo.commit || bootInfo.commit !== prevSha) {
+      return false;
+    }
+    bootInfo.commit = nextSha;
+    bootInfo.shortCommit = nextSha.slice(0, 7);
+    hasCache = false;
+    return true;
+  }
+
   return {
     getBootInfo: () => ({ ...bootInfo }),
     getCurrentInfo: () => ({ ...readCurrent() }),
+    acknowledgeCommit,
     getStatus
   };
 }

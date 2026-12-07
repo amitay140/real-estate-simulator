@@ -17,17 +17,25 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { execFile } from 'node:child_process';
 import {
+  buildAreaSearchUrl,
   buildFilteredSearchUrl,
   classifyYad2PageAnomaly,
   extractAdDetailData,
+  extractNeighbourhoodIdPairs,
+  extractPathSlugFromUrl,
   extractSearchPageData,
   hasReachedPriceThreshold,
-  extractNeighbourhoodIdPairs,
   matchesNeighbourhoodFilter,
   normalizeSearchKey,
-  parseSearchUrlParams
+  parseSearchUrlParams,
+  resolveAreaSearch
 } from '../core/yad2-parser.js';
+import {
+  extractLocationsFromAutocompletePayloads,
+  listCityNeighborhoodEntries
+} from '../core/yad2-locations.js';
 import { normalizeListing } from '../core/deal-ranker.js';
+import { createYad2LocationStore } from './yad2-location-store.js';
 
 export const DEFAULT_COLLECTOR_CONFIG = {
   headless: true,
@@ -43,7 +51,6 @@ export const DEFAULT_COLLECTOR_CONFIG = {
 };
 
 const APP_STATE_CONFIG_KEY = 'yad2_collector_config';
-const APP_STATE_NB_CATALOG_KEY = 'yad2_neighbourhood_catalog';
 const APP_STATE_QUOTA_KEY = 'yad2_daily_quota';
 
 /**
@@ -301,6 +308,124 @@ async function defaultCaptureDomSnapshot(page) {
 }
 
 /**
+ * Rebuilds a target Yad2 URL with updated cityCode, neighbourhoodIds, and pathSlug
+ * while preserving all existing search filters (price, rooms, floor, condition, sort).
+ * @param {string} existingUrl
+ * @param {{ cityCode: number, neighbourhoodIds: number[], pathSlug?: string }} area
+ * @returns {string}
+ */
+function rebuildTargetUrlWithArea(existingUrl, area) {
+  const newBase = buildAreaSearchUrl({
+    cityCode: area.cityCode,
+    neighbourhoodIds: area.neighbourhoodIds,
+    pathSlug: area.pathSlug
+  });
+  try {
+    const prev = new URL(existingUrl);
+    const next = new URL(newBase);
+    for (const [k, v] of prev.searchParams.entries()) {
+      if (k === 'multiCity' || k === 'multiNeighborhood' || k === 'city' || k === 'neighborhood' || k === 'page') continue;
+      next.searchParams.set(k, v);
+    }
+    if (!next.searchParams.get('property')) next.searchParams.set('property', '1');
+    if (!next.searchParams.get('priceOnly')) next.searchParams.set('priceOnly', '1');
+    if (!next.searchParams.get('sort')) next.searchParams.set('sort', 'price-asc');
+    return next.toString();
+  } catch (err) {
+    void err;
+    return newBase;
+  }
+}
+
+/**
+ * Passively triggers and reads Yad2 location autocomplete JSON responses inside
+ * the existing Playwright Chrome session without stealth or contact-reveal interactions.
+ */
+async function defaultResolveAutocompleteInPage({
+  page,
+  cityName,
+  queries,
+  discoveredEndpointUrl,
+  isCancelled,
+  sleepFn,
+  logger
+}) {
+  const payloads = [];
+  let rateLimited = false;
+  const queryList = Array.from(new Set((Array.isArray(queries) ? queries : []).map((q) => String(q || '').trim()).filter(Boolean))).slice(0, 60);
+
+  // Stage A: Focus Yad2's location input and type the city name at human cadence so onResponse captures native autocomplete JSON
+  if (cityName && typeof page?.evaluate === 'function' && typeof page?.keyboard?.type === 'function') {
+    try {
+      const focused = await page.evaluate(() => {
+        const inp = /** @type {HTMLElement|null} */ (document.querySelector(
+          'input[placeholder*="אזור"], input[placeholder*="יישוב"], input[placeholder*="עיר"], input[placeholder*="שכונה"], input[data-testid*="location" i]'
+        ));
+        if (inp && typeof inp.focus === 'function') {
+          inp.focus();
+          return true;
+        }
+        return false;
+      });
+      if (focused) {
+        await page.keyboard.type(cityName, { delay: 55 });
+        await sleepFn(850);
+      }
+    } catch (err) {
+      logger?.debug('yad2-collector', 'autocomplete_keyboard_probe_failed', { error: err?.message || String(err) });
+    }
+  }
+
+  // Stage B: Same-origin authenticated fetch via browser page context for full-city neighborhood queries
+  const endpointTemplate = discoveredEndpointUrl || 'https://gw.yad2.co.il/address-autocomplete/realestate/v2?text={q}&type=city,neighborhood';
+  if (typeof page?.evaluate === 'function') {
+    for (let i = 0; i < queryList.length; i++) {
+      if (typeof isCancelled === 'function' && isCancelled()) break;
+      const q = queryList[i];
+      let targetEndpoint = '';
+      if (endpointTemplate.includes('{q}')) {
+        targetEndpoint = endpointTemplate.replace('{q}', encodeURIComponent(q));
+      } else {
+        try {
+          const u = new URL(endpointTemplate);
+          if (u.searchParams.has('query')) u.searchParams.set('query', q);
+          else u.searchParams.set('text', q);
+          targetEndpoint = u.toString();
+        } catch (err) {
+          logger?.debug('yad2-collector', 'autocomplete_endpoint_url_invalid', { error: err?.message || String(err) });
+          targetEndpoint = `https://gw.yad2.co.il/address-autocomplete/realestate/v2?text=${encodeURIComponent(q)}&type=city,neighborhood`;
+        }
+      }
+
+      try {
+        const res = await page.evaluate(async (fetchUrl) => {
+          const r = await fetch(fetchUrl, { credentials: 'include' });
+          const ct = r.headers.get('content-type') || '';
+          const body = (r.ok && ct.includes('json')) ? await r.json().catch(() => null) : null;
+          return { status: r.status, body };
+        }, targetEndpoint);
+        if (res && (res.status === 403 || res.status === 429)) {
+          rateLimited = true;
+          logger?.warn('yad2-collector', 'autocomplete_sweep_rate_limited', { status: res.status, query: q });
+          break;
+        }
+        if (res && res.body) {
+          payloads.push(res.body);
+        }
+      } catch (err) {
+        logger?.debug('yad2-collector', 'autocomplete_fetch_error', { query: q, error: err?.message || String(err) });
+      }
+
+      if (i < queryList.length - 1) {
+        await sleepFn(450);
+      }
+    }
+  }
+
+  return { payloads, rateLimited };
+}
+
+/**
  * Best-effort desktop notification on macOS when human action is required.
  * @param {any} pauseInfo
  * @param {any} [logger]
@@ -338,6 +463,16 @@ export function createYad2Collector(options = {}) {
   const settleTimeoutMs = opts.settleTimeoutMs !== undefined ? Math.max(0, Number(opts.settleTimeoutMs) || 0) : 2000;
   const settlePollMs = opts.settlePollMs !== undefined ? Math.max(10, Number(opts.settlePollMs) || 250) : 250;
   const navigationTimeoutMs = Math.max(1000, Number(opts.navigationTimeoutMs) || 30000);
+  const locationStore = opts.locationStore || createYad2LocationStore({
+    rootDir,
+    db,
+    logger,
+    gitInspector: opts.gitInspector,
+    autoGitCommit: opts.autoGitCommit !== undefined ? Boolean(opts.autoGitCommit) : !allowLocalTestUrls
+  });
+  const getOverAreasImpl = typeof opts.getOverAreasImpl === 'function' ? opts.getOverAreasImpl : null;
+  const reconcileAliasesImpl = typeof opts.reconcileAliasesImpl === 'function' ? opts.reconcileAliasesImpl : null;
+  const resolveAutocompleteImpl = typeof opts.resolveAutocompleteImpl === 'function' ? opts.resolveAutocompleteImpl : null;
 
   /** @type {Map<string, any>} */
   const jobs = new Map();
@@ -396,29 +531,33 @@ export function createYad2Collector(options = {}) {
 
   /** @returns {Record<string, Record<string, number>>} */
   function getNeighbourhoodCatalog() {
-    if (!canAccessDb()) return {};
-    const stored = db.getAppState(APP_STATE_NB_CATALOG_KEY);
-    return stored && typeof stored === 'object' ? stored : {};
+    return locationStore.getFlatCatalog();
+  }
+
+  function getLocationsSnapshot() {
+    return locationStore.getPublicSnapshot();
   }
 
   /**
-   * @param {Array<{ cityCode: number, name: string, yad2Id: number }>} pairs
+   * @param {Array<{ cityCode: number, name: string, yad2Id: number, pathSlug?: string }>} pairs
+   * @param {{ commit?: boolean }} [mergeOpts]
    */
-  function mergeNeighbourhoodCatalog(pairs) {
-    if (!canAccessDb() || !Array.isArray(pairs) || pairs.length === 0) return;
-    const catalog = getNeighbourhoodCatalog();
-    let changed = 0;
-    for (const p of pairs) {
-      const key = String(p.cityCode);
-      if (!catalog[key] || typeof catalog[key] !== 'object') catalog[key] = {};
-      if (catalog[key][p.name] !== p.yad2Id) {
-        catalog[key][p.name] = p.yad2Id;
-        changed++;
-      }
-    }
-    if (changed > 0) {
-      db.saveAppState(APP_STATE_NB_CATALOG_KEY, catalog);
-      logger?.info('yad2-collector', 'neighbourhood_ids_learned', { count: changed });
+  function mergeNeighbourhoodCatalog(pairs, mergeOpts = {}) {
+    if (!Array.isArray(pairs) || pairs.length === 0) return;
+    const records = pairs.map((p) => ({
+      cityCode: p.cityCode,
+      yad2Id: p.yad2Id,
+      name: p.name,
+      pathSlug: p.pathSlug || '',
+      source: 'listing'
+    }));
+    const res = locationStore.mergeRecords(records, { commit: mergeOpts.commit });
+    if (res.changed) {
+      logger?.info('yad2-collector', 'neighbourhood_ids_learned', {
+        addedCount: res.addedCount,
+        aliasesAdded: res.aliasesAdded,
+        gitCommitted: res.gitCommitted
+      });
     }
   }
 
@@ -602,6 +741,7 @@ export function createYad2Collector(options = {}) {
     /** @type {any[]} */
     let currentNavPayloads = [];
     let currentNavToken = 0;
+    let discoveredAutocompleteUrl = '';
     /** @type {Set<Promise<void>>} */
     const pendingPayloadParses = new Set();
 
@@ -624,6 +764,10 @@ export function createYad2Collector(options = {}) {
 
           const status = Number(response.status()) || 0;
           if (status !== 200) return;
+          const respUrl = typeof response.url === 'function' ? String(response.url() || '') : '';
+          if (!discoveredAutocompleteUrl && /address-autocomplete|autocomplete.*(?:city|hood|location)/i.test(respUrl)) {
+            discoveredAutocompleteUrl = respUrl;
+          }
           const headers = typeof response.headers === 'function' ? response.headers() : {};
           const ct = String(headers['content-type'] || headers['Content-Type'] || '').toLowerCase();
           if (!ct.includes('application/json') && !ct.includes('+json')) return;
@@ -705,7 +849,26 @@ export function createYad2Collector(options = {}) {
         snapshot = await captureDomSnapshot(activePage);
         const nowIso = new Date(nowMsFn()).toISOString();
 
-        if (mode === 'search') {
+        if (mode === 'resolve') {
+          extracted = extractSearchPageData({
+            snapshot,
+            networkPayloads: currentNavPayloads,
+            pageUrl,
+            nowIso,
+            prevPageSignature
+          });
+          anomaly = classifyYad2PageAnomaly({
+            mode: 'search',
+            httpStatus: effectiveHttpStatus,
+            url: pageUrl,
+            title: snapshot?.title,
+            bodyText: snapshot?.bodyText,
+            hasChallengeWidget: false,
+            hasLoginForm: snapshot?.hasLoginForm,
+            extractedOk: true,
+            listingsCount: 1
+          });
+        } else if (mode === 'search') {
           extracted = extractSearchPageData({
             snapshot,
             networkPayloads: currentNavPayloads,
@@ -778,7 +941,7 @@ export function createYad2Collector(options = {}) {
           httpStatus: attemptResult.anomaly.httpStatus,
           reasonHe: attemptResult.anomaly.reasonHe,
           url: attemptResult.pageUrl || targetUrl,
-          phase: mode === 'search' ? 'pass1' : 'pass2',
+          phase: mode === 'search' ? 'pass1' : (mode === 'resolve' ? 'resolving_locations' : 'pass2'),
           pausedAt: new Date(nowMsFn()).toISOString(),
           revalidationAttempts: (job.pauseInfo?.revalidationAttempts || 0)
         };
@@ -872,7 +1035,7 @@ export function createYad2Collector(options = {}) {
           emitJobEvent(job, 'resumed', {
             jobId: job.id,
             action: 'skip_page',
-            phase: mode === 'search' ? 'pass1' : 'pass2',
+            phase: mode === 'search' ? 'pass1' : (mode === 'resolve' ? 'resolving_locations' : 'pass2'),
             url: targetUrl
           });
           return { action: 'skip_page', ...attemptResult };
@@ -887,7 +1050,7 @@ export function createYad2Collector(options = {}) {
           emitJobEvent(job, 'resumed', {
             jobId: job.id,
             action: 'revalidate',
-            phase: mode === 'search' ? 'pass1' : 'pass2',
+            phase: mode === 'search' ? 'pass1' : (mode === 'resolve' ? 'resolving_locations' : 'pass2'),
             url: attemptResult.pageUrl || targetUrl
           });
           break;
@@ -947,13 +1110,294 @@ export function createYad2Collector(options = {}) {
         }
       }
 
-      /** @type {Map<string, { canonicalId: string, url: string, reason: 'new'|'price_changed' }>} */
+      const runLocationResolutionPhase = async ({ targetCityCode, targetCityName, requestedNeighborhoods = [], forceRefresh = false }) => {
+        job.phase = 'resolving_locations';
+        let cityCode = Number(targetCityCode) || 0;
+        const cityName = String(targetCityName || '').trim();
+        let overNames = [];
+
+        emitJobEvent(job, 'progress', {
+          jobId: job.id,
+          phase: 'resolving_locations',
+          cityName,
+          cityCode,
+          step: 'fetching_areas',
+          searchPagesVisited: job.searchPagesVisited,
+          adPagesVisited: job.adPagesVisited,
+          dailyQuota: getDailyQuota()
+        });
+
+        if (getOverAreasImpl && cityName) {
+          try {
+            const areaRes = await getOverAreasImpl(cityName);
+            const areaData = areaRes?.data || areaRes;
+            const resolvedCode = Number(areaData?.settlement_code);
+            if (!cityCode && Number.isFinite(resolvedCode) && resolvedCode > 0) {
+              cityCode = resolvedCode;
+            }
+            const rawNbs = Array.isArray(areaData?.neighbourhoods) ? areaData.neighbourhoods : [];
+            overNames = rawNbs
+              .map((a) => (typeof a === 'string' ? a : (a?.name || a?.neighbourhood || '')))
+              .map((s) => String(s || '').trim())
+              .filter(Boolean);
+          } catch (areaErr) {
+            logger?.warn('yad2-collector', 'over_areas_fetch_failed', { jobId: job.id, cityName, error: areaErr?.message || String(areaErr) });
+          }
+        }
+
+        const resolveUrl = cityCode > 0
+          ? `https://www.yad2.co.il/realestate/forsale?multiCity=${cityCode}`
+          : 'https://www.yad2.co.il/realestate/forsale';
+
+        await navigateSingleTab(resolveUrl);
+        const gateRes = await runWithHumanGate({
+          mode: 'resolve',
+          targetUrl: resolveUrl,
+          prevPageSignature: ''
+        });
+        if (gateRes.action === 'cancel' || job.cancelRequested || closed) {
+          return { cancelled: true, cityCode, cityName, learnedCount: 0, aliasesAdded: 0, llmMatchedCount: 0 };
+        }
+        if (gateRes.action === 'skip_page') {
+          return { cancelled: false, skipped: true, cityCode, cityName, learnedCount: 0, aliasesAdded: 0, llmMatchedCount: 0 };
+        }
+
+        const resolvedPageUrl = gateRes.pageUrl || (typeof activePage.url === 'function' ? activePage.url() : '') || resolveUrl;
+        const pathSlug = extractPathSlugFromUrl(resolvedPageUrl);
+        const pageListings = Array.isArray(gateRes.extracted?.listings) ? gateRes.extracted.listings : [];
+
+        const queries = Array.from(new Set([
+          cityName,
+          ...requestedNeighborhoods,
+          ...overNames.map((n) => (cityName ? `${n} ${cityName}` : n))
+        ].map((q) => String(q || '').trim()).filter(Boolean)));
+
+        emitJobEvent(job, 'progress', {
+          jobId: job.id,
+          phase: 'resolving_locations',
+          cityName,
+          cityCode,
+          step: 'sweeping_autocomplete',
+          queriesCount: queries.length,
+          searchPagesVisited: job.searchPagesVisited,
+          adPagesVisited: job.adPagesVisited,
+          dailyQuota: getDailyQuota()
+        });
+
+        let autoPayloads = [];
+        try {
+          const autoRes = resolveAutocompleteImpl
+            ? await resolveAutocompleteImpl({
+                page: activePage,
+                cityCode,
+                cityName,
+                queries,
+                overNames,
+                requestedNeighborhoods,
+                discoveredEndpointUrl: discoveredAutocompleteUrl
+              })
+            : await defaultResolveAutocompleteInPage({
+                page: activePage,
+                cityName,
+                queries,
+                discoveredEndpointUrl: discoveredAutocompleteUrl,
+                isCancelled: () => job.cancelRequested || closed,
+                sleepFn: (ms) => sleepCancellable(ms, job),
+                logger
+              });
+          if (Array.isArray(autoRes)) {
+            autoPayloads = autoRes;
+          } else if (Array.isArray(autoRes?.payloads)) {
+            autoPayloads = autoRes.payloads;
+          }
+        } catch (autoErr) {
+          logger?.warn('yad2-collector', 'autocomplete_resolve_failed', { jobId: job.id, cityCode, cityName, error: autoErr?.message || String(autoErr) });
+        }
+
+        const allPayloads = [...currentNavPayloads, ...autoPayloads];
+        if (gateRes.snapshot?.nextDataText) {
+          try {
+            allPayloads.push(JSON.parse(gateRes.snapshot.nextDataText));
+          } catch (parseErr) {
+            logger?.debug('yad2-collector', 'resolve_next_data_parse_failed', { jobId: job.id, error: parseErr?.message || String(parseErr) });
+          }
+        }
+
+        const autoRecords = extractLocationsFromAutocompletePayloads(allPayloads, {
+          fallbackCityCode: cityCode || null,
+          fallbackCityName: cityName,
+          pathSlug
+        });
+        const listingPairs = extractNeighbourhoodIdPairs(pageListings, {
+          fallbackCityCode: cityCode || null,
+          searchUrl: resolveUrl
+        }).map((p) => ({
+          cityCode: p.cityCode,
+          cityName,
+          pathSlug,
+          yad2Id: p.yad2Id,
+          name: p.name,
+          source: 'listing'
+        }));
+        const combinedRecords = [...autoRecords, ...listingPairs];
+        const effectiveCityCode = cityCode || (combinedRecords[0]?.cityCode || 0);
+
+        const willRunLlm = Boolean(reconcileAliasesImpl && effectiveCityCode > 0 && overNames.length > 0);
+        const initialMerge = locationStore.mergeRecords(combinedRecords, {
+          markCitySyncedCode: combinedRecords.length > 0 ? effectiveCityCode : null,
+          forceSyncTimestamp: forceRefresh,
+          commit: !willRunLlm
+        });
+
+        let llmMatchedCount = 0;
+        let finalMerge = initialMerge;
+        if (willRunLlm && !job.cancelRequested && !closed) {
+          const yad2Entries = listCityNeighborhoodEntries(locationStore.getConfig(), effectiveCityCode);
+          if (yad2Entries.length > 0) {
+            emitJobEvent(job, 'progress', {
+              jobId: job.id,
+              phase: 'resolving_locations',
+              cityName,
+              cityCode: effectiveCityCode,
+              step: 'llm_reconcile',
+              searchPagesVisited: job.searchPagesVisited,
+              adPagesVisited: job.adPagesVisited,
+              dailyQuota: getDailyQuota()
+            });
+            try {
+              const llmRes = await reconcileAliasesImpl({
+                cityName,
+                cityCode: effectiveCityCode,
+                overNames,
+                yad2Entries
+              });
+              const matches = Array.isArray(llmRes?.matches) ? llmRes.matches : [];
+              llmMatchedCount = matches.length;
+              const aliasRecords = matches.map((m) => ({
+                cityCode: effectiveCityCode,
+                yad2Id: m.yad2Id,
+                aliases: [m.overName],
+                source: 'alias-only'
+              }));
+              if (aliasRecords.length > 0) {
+                finalMerge = locationStore.mergeRecords(aliasRecords, {
+                  markCitySyncedCode: effectiveCityCode,
+                  forceSyncTimestamp: forceRefresh,
+                  commit: true
+                });
+              } else if (initialMerge.changed) {
+                const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
+                finalMerge = {
+                  ...initialMerge,
+                  gitCommitted: gitCommitRes.committed,
+                  commitSha: gitCommitRes.commitSha
+                };
+              }
+            } catch (llmErr) {
+              logger?.warn('yad2-collector', 'llm_alias_reconcile_failed', {
+                jobId: job.id,
+                cityCode: effectiveCityCode,
+                error: llmErr?.message || String(llmErr)
+              });
+              if (initialMerge.changed) {
+                const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
+                finalMerge = {
+                  ...initialMerge,
+                  gitCommitted: gitCommitRes.committed,
+                  commitSha: gitCommitRes.commitSha
+                };
+              }
+            }
+          } else if (initialMerge.changed) {
+            const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
+            finalMerge = {
+              ...initialMerge,
+              gitCommitted: gitCommitRes.committed,
+              commitSha: gitCommitRes.commitSha
+            };
+          }
+        }
+
+        const totalLearned = initialMerge.addedCount + (finalMerge !== initialMerge ? finalMerge.addedCount : 0);
+        const totalAliases = initialMerge.aliasesAdded + (finalMerge !== initialMerge ? finalMerge.aliasesAdded : 0);
+        const resolvedPayload = {
+          jobId: job.id,
+          cityCode: effectiveCityCode,
+          cityName,
+          pathSlug,
+          learnedCount: totalLearned,
+          aliasesAdded: totalAliases,
+          llmMatchedCount,
+          gitCommitted: Boolean(finalMerge.gitCommitted),
+          commitSha: finalMerge.commitSha || null,
+          locations: locationStore.getPublicSnapshot()
+        };
+        emitJobEvent(job, 'locations_resolved', resolvedPayload);
+        return { cancelled: false, ...resolvedPayload };
+      };
+
       const pass2Queue = new Map();
       let prevPageSignature = '';
 
-      // ---------------- PASS 1: Walk Saved Search URLs sequentially in 1 tab ----------------
-      job.phase = 'pass1';
-      for (let sIdx = 0; sIdx < job.searchUrls.length; sIdx++) {
+      if (job.jobType === 'sync_locations' && job.syncTarget) {
+        await runLocationResolutionPhase({
+          targetCityCode: job.syncTarget.cityCode,
+          targetCityName: job.syncTarget.city,
+          requestedNeighborhoods: [],
+          forceRefresh: Boolean(job.syncTarget.forceRefresh)
+        });
+      } else {
+        // ---------------- PHASE 0: Seamless JIT Full-City Location Resolution ----------------
+        const resolvedCitiesThisRun = new Set();
+        for (let tIdx = 0; tIdx < (job.searchTargets || []).length; tIdx++) {
+          if (job.cancelRequested || closed) break;
+          const target = job.searchTargets[tIdx];
+          if (!target || !Array.isArray(target.neighbourhoodFilter) || target.neighbourhoodFilter.length === 0) continue;
+          const parsedUrl = parseSearchUrlParams(target.url);
+          const singleCity = Number(target.cityCode) || Number(parsedUrl?.params?.multiCity) || 0;
+          if (!singleCity) continue;
+
+          const hasExplicitNeighborhoodInUrl = Boolean(parsedUrl?.params?.multiNeighborhood || parsedUrl?.params?.neighborhood);
+          const preResolve = resolveAreaSearch({
+            cityCode: singleCity,
+            selectedNames: target.neighbourhoodFilter,
+            catalog: locationStore.getFlatCatalog()
+          });
+          if (preResolve.unresolvedNames.length > 0 && !resolvedCitiesThisRun.has(singleCity)) {
+            resolvedCitiesThisRun.add(singleCity);
+            const phase0Res = await runLocationResolutionPhase({
+              targetCityCode: singleCity,
+              targetCityName: target.cityName || '',
+              requestedNeighborhoods: target.neighbourhoodFilter,
+              forceRefresh: false
+            });
+            if (phase0Res?.cancelled || job.cancelRequested || closed) break;
+          }
+
+          if (!hasExplicitNeighborhoodInUrl) {
+            const postResolve = resolveAreaSearch({
+              cityCode: singleCity,
+              selectedNames: target.neighbourhoodFilter,
+              catalog: locationStore.getFlatCatalog()
+            });
+            if (postResolve.neighbourhoodIds.length > 0) {
+              const slug = locationStore.getCityPathSlug(singleCity);
+              const rebuilt = rebuildTargetUrlWithArea(target.url, {
+                cityCode: singleCity,
+                neighbourhoodIds: postResolve.neighbourhoodIds,
+                pathSlug: slug
+              });
+              target.url = rebuilt;
+              target.neighbourhoodFilter = postResolve.neighbourhoodFilter;
+              job.searchUrls[tIdx] = rebuilt;
+            }
+          }
+        }
+
+        // ---------------- PASS 1: Walk Saved Search URLs sequentially in 1 tab ----------------
+        if (!job.cancelRequested && !closed) {
+          job.phase = 'pass1';
+          for (let sIdx = 0; sIdx < job.searchUrls.length; sIdx++) {
         if (job.cancelRequested || closed) break;
         const baseSearchUrl = job.searchUrls[sIdx];
         const nbFilter = job.searchTargets?.[sIdx]?.neighbourhoodFilter || [];
@@ -1023,10 +1467,12 @@ export function createYad2Collector(options = {}) {
             : extracted.listings;
           try {
             const cityCodes = String(parsedBase?.params?.multiCity ?? '').split(/,|%2C/i).filter(Boolean);
-            mergeNeighbourhoodCatalog(extractNeighbourhoodIdPairs(extracted.listings, {
+            const fallbackSlug = extractPathSlugFromUrl(targetPageUrl || baseSearchUrl);
+            const pairs = extractNeighbourhoodIdPairs(extracted.listings, {
               fallbackCityCode: cityCodes.length === 1 ? Number(cityCodes[0]) : null,
               searchUrl: baseSearchUrl
-            }));
+            }).map((p) => ({ ...p, pathSlug: fallbackSlug }));
+            mergeNeighbourhoodCatalog(pairs);
           } catch (learnErr) {
             logger?.warn('yad2-collector', 'neighbourhood_learn_failed', { jobId: job.id, error: learnErr?.message || String(learnErr) });
           }
@@ -1134,9 +1580,11 @@ export function createYad2Collector(options = {}) {
 
         if (job.cappedBy) break;
       }
+      } // end pass1
+      } // end collect branch
 
       // ---------------- PASS 2: Open ONLY new or price-changed ads ----------------
-      if (!job.cancelRequested && !closed && job.config.includePass2 !== false && pass2Queue.size > 0) {
+      if (job.jobType !== 'sync_locations' && !job.cancelRequested && !closed && job.config.includePass2 !== false && pass2Queue.size > 0) {
         job.phase = 'pass2';
         const queueItems = Array.from(pass2Queue.values());
         for (let i = 0; i < queueItems.length; i++) {
@@ -1238,19 +1686,22 @@ export function createYad2Collector(options = {}) {
           scorecard,
           dailyQuota: getDailyQuota(),
           listings: finalListings,
-          searchMeta: finalSearchMeta
+          searchMeta: finalSearchMeta,
+          locations: locationStore.getPublicSnapshot()
         });
       } else {
         emitJobEvent(job, 'completed', {
           jobId: job.id,
           status: 'completed',
+          jobType: job.jobType || 'collect',
           cappedBy: job.cappedBy,
           stoppedReason: job.stoppedReason || null,
           thresholdPrice: job.thresholdPrice || 0,
           scorecard,
           dailyQuota: getDailyQuota(),
           listings: finalListings,
-          searchMeta: finalSearchMeta
+          searchMeta: finalSearchMeta,
+          locations: locationStore.getPublicSnapshot()
         });
       }
 
@@ -1328,18 +1779,44 @@ export function createYad2Collector(options = {}) {
     const saved = getSavedSearches();
     let candidateTargets = [];
     if (Array.isArray(rOpts.searchTargets) && rOpts.searchTargets.length > 0) {
-      candidateTargets = rOpts.searchTargets.map((t) => ({
-        url: String(t?.url || '').trim(),
-        neighbourhoodFilter: sanitizeNeighbourhoodFilter(t?.neighbourhoodFilter)
-      })).filter((t) => t.url);
+      candidateTargets = rOpts.searchTargets.map((t) => {
+        const url = String(t?.url || '').trim();
+        const parsed = parseSearchUrlParams(url);
+        const inferredCity = Number(t?.cityCode) || Number(parsed?.params?.multiCity) || 0;
+        return {
+          url,
+          neighbourhoodFilter: sanitizeNeighbourhoodFilter(t?.neighbourhoodFilter),
+          cityCode: Number.isFinite(inferredCity) && inferredCity > 0 ? Math.round(inferredCity) : 0,
+          cityName: String(t?.cityName || '').trim()
+        };
+      }).filter((t) => t.url);
     } else if (Array.isArray(rOpts.searchUrls) && rOpts.searchUrls.length > 0) {
       candidateTargets = rOpts.searchUrls
-        .map((u) => ({ url: String(u || '').trim(), neighbourhoodFilter: [] }))
+        .map((u) => {
+          const url = String(u || '').trim();
+          const parsed = parseSearchUrlParams(url);
+          const inferredCity = Number(parsed?.params?.multiCity) || 0;
+          return {
+            url,
+            neighbourhoodFilter: [],
+            cityCode: Number.isFinite(inferredCity) && inferredCity > 0 ? Math.round(inferredCity) : 0,
+            cityName: ''
+          };
+        })
         .filter((t) => t.url);
     } else {
       candidateTargets = saved
         .filter((s) => s.enabled !== false)
-        .map((s) => ({ url: s.url, neighbourhoodFilter: s.neighbourhoodFilter || [] }));
+        .map((s) => {
+          const parsed = parseSearchUrlParams(s.url);
+          const inferredCity = Number(parsed?.params?.multiCity) || 0;
+          return {
+            url: s.url,
+            neighbourhoodFilter: s.neighbourhoodFilter || [],
+            cityCode: Number.isFinite(inferredCity) && inferredCity > 0 ? Math.round(inferredCity) : 0,
+            cityName: ''
+          };
+        });
     }
     const candidateUrls = candidateTargets.map((t) => t.url);
 
@@ -1365,6 +1842,7 @@ export function createYad2Collector(options = {}) {
     const id = 'yad2_' + Date.now().toString(36) + '_' + (++jobSeq);
     const job = {
       id,
+      jobType: 'collect',
       status: 'running',
       phase: 'starting',
       config: runConfig,
@@ -1433,6 +1911,97 @@ export function createYad2Collector(options = {}) {
   }
 
   /**
+   * Starts a manual full-city Yad2 neighborhood sync job (does not consume daily search quota).
+   * @param {{ city?: string, cityCode?: number|string, forceRefresh?: boolean, config?: any }} [syncOpts]
+   */
+  function startLocationSync(syncOpts = {}) {
+    if (closed) {
+      throw Object.assign(new Error('Yad2 collector is closed'), { statusCode: 503 });
+    }
+    if (activeJobId) {
+      const existing = jobs.get(activeJobId);
+      if (existing && (existing.status === 'running' || existing.status === 'paused_human')) {
+        throw Object.assign(new Error('כבר רצה פעולת סורק יד2 פעילה כרגע'), { statusCode: 409 });
+      }
+    }
+
+    const sOpts = syncOpts || {};
+    const city = String(sOpts.city || '').trim();
+    const cityCode = Math.max(0, Math.round(Number(sOpts.cityCode) || 0));
+    if (!city && !cityCode) {
+      throw Object.assign(new Error('יש לבחור עיר או קוד יישוב לסנכרון.'), { statusCode: 400 });
+    }
+
+    const baseCfg = getConfig();
+    const runConfig = sOpts.config ? sanitizeCollectorConfig(sOpts.config, baseCfg) : baseCfg;
+    const id = 'yad2_sync_' + Date.now().toString(36) + '_' + (++jobSeq);
+    const job = {
+      id,
+      jobType: 'sync_locations',
+      syncTarget: {
+        city,
+        cityCode,
+        forceRefresh: Boolean(sOpts.forceRefresh)
+      },
+      status: 'running',
+      phase: 'starting',
+      config: runConfig,
+      searchUrls: [],
+      searchTargets: [],
+      navigationsCount: 0,
+      searchPagesVisited: 0,
+      adPagesVisited: 0,
+      listingsFound: 0,
+      addedCount: 0,
+      updatedCount: 0,
+      priceDropsCount: 0,
+      pass2Queued: 0,
+      pass2SkippedStored: 0,
+      descriptionsCaptured: 0,
+      pausesCount: 0,
+      cappedBy: null,
+      stoppedReason: null,
+      thresholdPrice: 0,
+      thresholdReachedPrice: 0,
+      pauseInfo: null,
+      error: null,
+      scorecard: null,
+      startedAt: new Date(nowMsFn()).toISOString(),
+      startedMs: Date.now(),
+      finishedAt: null,
+      finishedMs: null,
+      cancelRequested: false,
+      activeSleepCancel: null,
+      humanWaitResolver: null,
+      listeners: new Set(),
+      history: []
+    };
+
+    jobs.set(id, job);
+    activeJobId = id;
+
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer);
+      if (closed || job.cancelRequested) {
+        if (activeJobId === job.id) activeJobId = null;
+        return;
+      }
+      const p = Promise.resolve(executeJob(job));
+      activeRunPromises.add(p);
+      p.finally(() => activeRunPromises.delete(p));
+    }, 10);
+    pendingTimers.add(timer);
+
+    return {
+      ok: true,
+      jobId: id,
+      status: job.status,
+      jobType: 'sync_locations',
+      streamUrl: `/api/yad2/jobs/${encodeURIComponent(id)}/stream`
+    };
+  }
+
+  /**
    * Resolves a paused human-in-the-loop gate (`revalidate` or `skip_page`).
    * @param {string} jobId
    * @param {{ action?: 'revalidate'|'skip_page' }} [payload]
@@ -1489,6 +2058,7 @@ export function createYad2Collector(options = {}) {
       dailyQuota: getDailyQuota(),
       savedSearches: getSavedSearches(),
       neighbourhoodCatalog: getNeighbourhoodCatalog(),
+      locations: getLocationsSnapshot(),
       activeJob: activeJob && (activeJob.status === 'running' || activeJob.status === 'paused_human')
         ? buildJobSummary(activeJob)
         : null
@@ -1579,9 +2149,11 @@ export function createYad2Collector(options = {}) {
     saveConfig,
     getSavedSearches,
     getNeighbourhoodCatalog,
+    getLocationsSnapshot,
     getDailyQuota,
     getStatus,
     startCollect,
+    startLocationSync,
     confirmHuman,
     cancelJob,
     getJob,

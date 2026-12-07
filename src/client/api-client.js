@@ -129,6 +129,15 @@ export function createApiClient(options = {}) {
         }
       });
 
+      es.addEventListener('locations_resolved', (ev) => {
+        try {
+          const payload = JSON.parse(ev.data);
+          handlers.onLocationsResolved?.(payload);
+        } catch (err) {
+          logger?.warn('api-client', 'sse_locations_resolved_parse_error', { error: err?.message || String(err) });
+        }
+      });
+
       es.addEventListener('completed', (ev) => {
         if (settled) return;
         settled = true;
@@ -311,17 +320,20 @@ export function createApiClient(options = {}) {
         onPageCaptured: handlers.onPageCaptured,
         onPaused: handlers.onPaused,
         onResumed: handlers.onResumed,
+        onLocationsResolved: handlers.onLocationsResolved,
         onCancelled: handlers.onCancelled
       });
       return {
         ok: !streamRes?.cancelled,
         cancelled: Boolean(streamRes?.cancelled),
         jobId,
+        jobType: streamRes?.jobType || 'collect',
         cappedBy: streamRes?.cappedBy || null,
         scorecard: streamRes?.scorecard || null,
         dailyQuota: streamRes?.dailyQuota || null,
         listings: streamRes?.listings || null,
-        searchMeta: streamRes?.searchMeta || null
+        searchMeta: streamRes?.searchMeta || null,
+        locations: streamRes?.locations || null
       };
     }
 
@@ -355,6 +367,21 @@ export function createApiClient(options = {}) {
     });
     collectOpts.onStarted?.(started);
     return attachYad2JobStream(started.jobId, collectOpts);
+  }
+
+  function startYad2LocationSync(syncOpts = {}) {
+    return requestJson('POST', '/api/yad2/locations/sync', syncOpts);
+  }
+
+  async function syncYad2Locations(syncOpts = {}) {
+    const started = await startYad2LocationSync({
+      city: syncOpts.city,
+      cityCode: syncOpts.cityCode,
+      forceRefresh: Boolean(syncOpts.forceRefresh),
+      config: syncOpts.config
+    });
+    syncOpts.onStarted?.(started);
+    return attachYad2JobStream(started.jobId, syncOpts);
   }
 
   function sendLogs(entries) {
@@ -401,6 +428,8 @@ export function createApiClient(options = {}) {
     cancelYad2Job,
     attachYad2JobStream,
     runYad2Collection,
+    startYad2LocationSync,
+    syncYad2Locations,
     subscribeJobStream,
     sendLogs,
     getServerLogs,

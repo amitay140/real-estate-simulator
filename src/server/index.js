@@ -18,6 +18,8 @@ import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
 import { createAgyPool } from './agy-pool.js';
 import { createYad2Collector } from './yad2-collector.js';
+import { createYad2LocationStore } from './yad2-location-store.js';
+import { createAgyLocationReconciler } from './agy-location-reconciler.js';
 import { createGitInspector, RESTART_EXIT_CODE } from './git-version.js';
 import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
 import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
@@ -301,10 +303,28 @@ export function createAppServer(options = {}) {
     logger,
     rootDir
   });
+  const gitInspector = opts.gitInspector || createGitInspector({ rootDir, logger });
+  const locationStore = opts.locationStore || createYad2LocationStore({
+    rootDir,
+    db,
+    logger,
+    gitInspector,
+    autoGitCommit: opts.autoGitCommit !== undefined ? Boolean(opts.autoGitCommit) : true
+  });
+  const locationReconciler = opts.locationReconciler || createAgyLocationReconciler({
+    rootDir,
+    logger,
+    agyBin: opts.agyBin
+  });
   const yad2Collector = opts.yad2Collector || createYad2Collector({
     db,
     logger,
-    rootDir
+    rootDir,
+    locationStore,
+    gitInspector,
+    autoGitCommit: opts.autoGitCommit,
+    getOverAreasImpl: opts.getOverAreasImpl || ((city) => enrichService.overApi.getAreas(city)),
+    reconcileAliasesImpl: opts.reconcileAliasesImpl || ((params) => locationReconciler.reconcileCityAliases(params))
   });
 
   /** @type {any} */
@@ -312,7 +332,6 @@ export function createAppServer(options = {}) {
   let actualPort = requestedPort;
   const startedAt = Date.now();
   const bootId = opts.bootId || crypto.randomUUID();
-  const gitInspector = opts.gitInspector || createGitInspector({ rootDir, logger });
   let restartScheduled = false;
 
   function getActiveJobsSummary() {
@@ -579,7 +598,21 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/yad2/neighbourhoods') {
-        sendJson(res, 200, { ok: true, catalog: yad2Collector.getNeighbourhoodCatalog?.() || {} });
+        const snap = yad2Collector.getLocationsSnapshot
+          ? yad2Collector.getLocationsSnapshot()
+          : { catalog: yad2Collector.getNeighbourhoodCatalog?.() || {} };
+        sendJson(res, 200, { ok: true, ...snap });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/yad2/locations/sync') {
+        const body = await readJsonBody(req);
+        if (typeof yad2Collector.startLocationSync !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'Location sync not supported by collector' });
+          return;
+        }
+        const started = yad2Collector.startLocationSync(body || {});
+        sendJson(res, 202, started);
         return;
       }
 

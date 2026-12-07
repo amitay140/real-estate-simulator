@@ -229,15 +229,34 @@ export function matchesNeighbourhoodFilter(listingName, filterNames) {
 }
 
 /**
- * Builds a slug-less Yad2 for-sale search URL for a city (CBS code) and optional Yad2 neighbourhood IDs.
- * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string> }} [opts]
+ * Extracts the regional path slug (e.g. `tel-aviv-area`) from a Yad2 `/realestate/forsale/<slug>` URL.
+ * @param {unknown} pageUrl
+ * @returns {string}
+ */
+export function extractPathSlugFromUrl(pageUrl) {
+  const raw = trimStr(pageUrl);
+  if (!raw) return '';
+  const m = raw.match(/\/realestate\/forsale\/([a-z0-9-]+)(?:[/?#]|$)/i);
+  if (!m || !m[1]) return '';
+  const slug = m[1].toLowerCase();
+  if (slug === 'item' || slug === 'map') return '';
+  return slug;
+}
+
+/**
+ * Builds a Yad2 for-sale search URL for a city (CBS code), optional Yad2 neighbourhood IDs, and optional regional pathSlug.
+ * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string>, pathSlug?: string }} [opts]
  */
 export function buildAreaSearchUrl(opts = {}) {
   const code = toPositiveIntOrNull(opts?.cityCode) || 8600;
   const ids = (Array.isArray(opts?.neighbourhoodIds) ? opts.neighbourhoodIds : [])
     .map(toPositiveIntOrNull)
     .filter((n) => n !== null);
-  let url = `https://www.yad2.co.il/realestate/forsale?property=1&multiCity=${code}`;
+  const rawSlug = trimStr(opts?.pathSlug).toLowerCase();
+  const slug = (rawSlug && rawSlug !== 'item' && rawSlug !== 'map' && /^[a-z0-9-]+$/.test(rawSlug))
+    ? `/${rawSlug}`
+    : '';
+  let url = `https://www.yad2.co.il/realestate/forsale${slug}?property=1&multiCity=${code}`;
   if (ids.length > 0) url += `&multiNeighborhood=${ids.join('%2C')}`;
   return url + '&priceOnly=1&sort=price-asc';
 }
@@ -1557,6 +1576,7 @@ export function pickNextPagesToOpen(totalPages, capturedPages, maxBatch = 5) {
 const Yad2PassiveParser = {
   normalizeNeighbourhoodName,
   matchesNeighbourhoodFilter,
+  extractPathSlugFromUrl,
   buildAreaSearchUrl,
   resolveAreaSearch,
   extractNeighbourhoodIdPairs,
