@@ -1326,28 +1326,28 @@
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
         "1219": {
-          "name": "קריית ההגנה",
+          "name": "קרית ההגנה",
           "aliases": [
-            "קרית ההגנה"
+            "קריית ההגנה"
           ],
           "source": "legacy-db",
-          "verifiedAt": "2026-12-07T21:31:28.406Z"
+          "verifiedAt": "2026-12-07T22:17:25.395Z"
         },
         "1220": {
-          "name": "היובל",
+          "name": "היובל, שרונה",
           "aliases": [
-            "היובל, שרונה"
+            "היובל"
           ],
           "source": "legacy-db",
-          "verifiedAt": "2026-12-07T21:31:28.406Z"
+          "verifiedAt": "2026-12-07T22:17:25.395Z"
         },
         "1221": {
-          "name": "קריית דוד",
+          "name": "קרית דוד",
           "aliases": [
-            "קרית דוד"
+            "קריית דוד"
           ],
           "source": "legacy-db",
-          "verifiedAt": "2026-12-07T21:31:28.406Z"
+          "verifiedAt": "2026-12-07T22:17:25.395Z"
         },
         "1222": {
           "name": "דניה",
@@ -1404,23 +1404,23 @@
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
         "20060007": {
-          "name": "החלוץ\\ העבודה",
+          "name": "ג' / מרכז מזרח העיר",
           "aliases": [
             "אייזנבר\\ אהרוני",
             "בנימין\\ נורדאו",
-            "ג' / מרכז מזרח העיר"
+            "החלוץ\\ העבודה"
           ],
           "source": "legacy-db",
-          "verifiedAt": "2026-12-07T21:31:28.406Z"
+          "verifiedAt": "2026-12-07T22:17:25.395Z"
         },
         "20060008": {
-          "name": "מילר\\ מלצר",
+          "name": "וייסבורג\\ שקולניק",
           "aliases": [
             "ד' / מערב מרכז העיר",
-            "וייסבורג\\ שקולניק"
+            "מילר\\ מלצר"
           ],
           "source": "legacy-db",
-          "verifiedAt": "2026-12-07T21:31:28.406Z"
+          "verifiedAt": "2026-12-07T22:17:25.395Z"
         },
         "20060009": {
           "name": "ב' / צפון מערב העיר",
@@ -1506,39 +1506,65 @@
     "8600": {
       "name": "רמת גן",
       "pathSlug": "tel-aviv-area",
-      "syncedAt": "2026-12-07T21:39:02.356Z",
+      "syncedAt": "2026-12-07T22:19:04.439Z",
       "neighborhoods": {
+        "235": {
+          "name": "שכונת גפן",
+          "aliases": [
+            "הגפן"
+          ],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "236": {
+          "name": "תל בנימין",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
         "237": {
           "name": "נגבה",
           "aliases": [
             "מתחם נגבה"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "238": {
           "name": "נווה רם, שיכון מזרחי",
           "aliases": [
             "שיכון המזרחי"
           ],
-          "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "239": {
           "name": "נווה יהושע, ערמונים",
           "aliases": [
             "נווה יהושע"
           ],
-          "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "240": {
           "name": "שיכון הותיקים",
           "aliases": [
             "ותיקים"
           ],
-          "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "241": {
+          "name": "תל גנים",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "242": {
+          "name": "שיכון צנחנים",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "327": {
           "name": "חרוזים",
@@ -1551,6 +1577,12 @@
           "aliases": [],
           "source": "listing",
           "verifiedAt": "2026-12-07T21:32:42.262Z"
+        },
+        "330": {
+          "name": "תל השומר",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "331": {
           "name": "קרית קריניצי",
@@ -1582,15 +1614,22 @@
             "הבורסה"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "654": {
+          "name": "בר אילן",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1473": {
-          "name": "שכונת בן גוריון, מרכז העיר ג'",
+          "name": "אזור רמת גן וגבעתיים",
           "aliases": [
-            "מרכז העיר ג"
+            "מרכז העיר ג",
+            "שכונת בן גוריון, מרכז העיר ג'"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1474": {
           "name": "נחלת גנים",
@@ -1605,7 +1644,7 @@
             "מרכז העיר א'"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1479": {
           "name": "מרום נווה, רמת יצחק",
@@ -1613,15 +1652,21 @@
             "מרום נווה"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "1482": {
+          "name": "יד לבנים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1484": {
           "name": "שכונת יהלום, מרכז העיר ב",
           "aliases": [
             "מרכז העיר ב"
           ],
-          "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1487": {
           "name": "אזור הבילויים",
@@ -1629,7 +1674,15 @@
             "אזור הבילוים"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
+        "1645": {
+          "name": "קרית בורוכוב",
+          "aliases": [
+            "קריית בורוכוב"
+          ],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         },
         "1646": {
           "name": "תל יהודה",
@@ -1649,13 +1702,19 @@
           "source": "listing",
           "verifiedAt": "2026-12-07T21:32:42.262Z"
         },
+        "1692": {
+          "name": "איצטדיון",
+          "aliases": [],
+          "source": "autocomplete",
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
+        },
         "2111": {
           "name": "רמת השקמה",
           "aliases": [
             "רמת שקמה"
           ],
           "source": "listing",
-          "verifiedAt": "2026-12-07T21:32:42.262Z"
+          "verifiedAt": "2026-12-07T22:18:57.325Z"
         }
       }
     },
