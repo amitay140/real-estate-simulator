@@ -7,6 +7,7 @@
 
 import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
 import { createHumanGateModal } from '../human-gate-modal.js';
+import { getCitySyncStatus, getCityUnmappedOverNames } from '../../core/yad2-locations.js';
 
 const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
 
@@ -126,6 +127,7 @@ export function createDealRankerUI(deps = {}) {
     searchCityCode: 8600,
     searchNeighbourhoods: ['מרכז העיר א'],
     cityCodes: { ...SEED_CITY_CODES },
+    overNeighbourhoods: [],
     availableNeighbourhoods: [],
     neighbourhoodCatalog: { '8600': { ...SEED_NEIGHBOURHOOD_CATALOG['8600'] } },
     locationsCities: {},
@@ -330,6 +332,13 @@ export function createDealRankerUI(deps = {}) {
     return getActiveSearchTarget().url;
   }
 
+  function getActiveCitySyncStatus() {
+    const refNames = rankerState.overNeighbourhoods.length > 0
+      ? rankerState.overNeighbourhoods
+      : rankerState.availableNeighbourhoods;
+    return getCitySyncStatus({ cities: rankerState.locationsCities }, rankerState.searchCityCode, refNames);
+  }
+
   function renderNeighbourhoodPicker() {
     const toggle = getEl('dr-nbhd-toggle');
     const list = getEl('dr-nbhd-list');
@@ -341,17 +350,31 @@ export function createDealRankerUI(deps = {}) {
       const q = normalizeText(getEl('dr-nbhd-search')?.value || '');
       const cityCat = rankerState.neighbourhoodCatalog[String(rankerState.searchCityCode)] || {};
       const catKeys = Object.keys(cityCat).map((k) => ({ k, n: yad2Parser.normalizeNeighbourhoodName(k), id: cityCat[k] }));
+      const unmappedNorms = new Set(
+        getCityUnmappedOverNames({ cities: rankerState.locationsCities }, rankerState.searchCityCode)
+          .map((n) => yad2Parser.normalizeNeighbourhoodName(n))
+          .filter(Boolean)
+      );
       const names = Array.from(new Set([...rankerState.availableNeighbourhoods, ...sel]));
       const rows = names
         .filter((n) => !q || normalizeText(n).includes(q))
         .map((n) => {
-          const hit = catKeys.find((c) => c.n === yad2Parser.normalizeNeighbourhoodName(n));
-          const tag = hit ? `יד2 #${hit.id}` : 'ייפתר בסריקה';
+          const normN = yad2Parser.normalizeNeighbourhoodName(n);
+          const hit = catKeys.find((c) => c.n === normN);
+          let tag = 'ייפתר בסריקה';
+          let tagClass = 'text-slate-500';
+          if (hit) {
+            tag = `יד2 #${hit.id}`;
+            tagClass = 'text-slate-400';
+          } else if (unmappedNorms.has(normN)) {
+            tag = 'סינון מקומי (אין ביד2)';
+            tagClass = 'text-amber-400/80';
+          }
           const checked = sel.includes(n) ? ' checked' : '';
           return `<label class="flex items-center gap-2 px-1 py-0.5 rounded hover:bg-white/5 cursor-pointer text-[11px] text-slate-200">
             <input type="checkbox" data-nbhd-name="${escHtml(n)}"${checked} />
             <span class="flex-1">${escHtml(n)}</span>
-            <span class="text-[10px] text-slate-500">${escHtml(tag)}</span>
+            <span class="text-[10px] ${tagClass}">${escHtml(tag)}</span>
           </label>`;
         });
       list.innerHTML = rows.length > 0
@@ -374,11 +397,41 @@ export function createDealRankerUI(deps = {}) {
       el.disabled = !isPicker;
       el.classList.toggle('opacity-45', !isPicker);
     });
+    const syncStatus = getActiveCitySyncStatus();
     const syncBtn = getEl('dr-btn-sync-locations');
     if (syncBtn) {
-      const syncDisabled = !isPicker || rankerState.isCollecting;
-      syncBtn.disabled = syncDisabled;
-      syncBtn.classList.toggle('opacity-45', syncDisabled);
+      if (syncStatus.allResolvedOrChecked) {
+        syncBtn.disabled = true;
+        syncBtn.classList.remove('text-indigo-300', 'hover:text-white');
+        syncBtn.classList.add('text-emerald-400/80', 'cursor-default');
+        syncBtn.classList.toggle('opacity-45', !isPicker);
+        syncBtn.textContent = syncStatus.totalOverCount > 0
+          ? `סונכרן · ${syncStatus.mappedCount}/${syncStatus.totalOverCount}`
+          : `סונכרן (${syncStatus.yad2Count})`;
+        const datePart = syncStatus.syncedAt ? `סונכרן לאחרונה: ${String(syncStatus.syncedAt).slice(0, 10)}` : 'העיר סונכרנה';
+        const unmappedPart = syncStatus.unmappedCount > 0
+          ? ` · ${syncStatus.unmappedCount} שכונות ללא מזהה ייעודי ביד2 (מסוננות מקומית)`
+          : '';
+        syncBtn.title = `${datePart}${unmappedPart}`;
+      } else {
+        const syncDisabled = !isPicker || rankerState.isCollecting;
+        syncBtn.disabled = syncDisabled;
+        syncBtn.classList.remove('text-emerald-400/80', 'cursor-default');
+        syncBtn.classList.add('text-indigo-300', 'hover:text-white');
+        syncBtn.classList.toggle('opacity-45', syncDisabled);
+        syncBtn.textContent = syncStatus.synced && syncStatus.pendingCount > 0
+          ? `סנכרן מיד2 (${syncStatus.pendingCount} חסרות)`
+          : 'סנכרן עיר מיד2';
+        syncBtn.title = 'סנכרן את כל שכונות העיר מיד2 ושמור ב-config/yad2-locations.json';
+      }
+    }
+    const resyncBtn = getEl('dr-btn-resync-locations');
+    if (resyncBtn) {
+      const showResync = Boolean(syncStatus.allResolvedOrChecked && isPicker);
+      resyncBtn.classList.toggle('hidden', !showResync);
+      const resyncDisabled = !isPicker || rankerState.isCollecting;
+      resyncBtn.disabled = resyncDisabled;
+      resyncBtn.classList.toggle('opacity-45', resyncDisabled);
     }
     if (!hint) return;
     if (!isPicker) {
@@ -395,7 +448,27 @@ export function createDealRankerUI(deps = {}) {
     } else if (resolved.unresolvedNames.length === 0) {
       hint.textContent = `סינון מדויק ביד2 (${resolved.neighbourhoodIds.length} שכונות · שמור ב-config/yad2-locations.json)`;
     } else {
-      hint.textContent = `מזהי יד2 ל-${resolved.unresolvedNames.length} שכונות יישלפו אוטומטית בתחילת הסריקה ויישמרו ב-Git (או לחץ "סנכרן עיר מיד2").`;
+      const unmappedNorms = new Set(
+        getCityUnmappedOverNames({ cities: rankerState.locationsCities }, rankerState.searchCityCode)
+          .map((n) => yad2Parser.normalizeNeighbourhoodName(n))
+          .filter(Boolean)
+      );
+      const knownUnmappedSelected = [];
+      const pendingSelected = [];
+      for (const name of resolved.unresolvedNames) {
+        if (unmappedNorms.has(yad2Parser.normalizeNeighbourhoodName(name))) {
+          knownUnmappedSelected.push(name);
+        } else {
+          pendingSelected.push(name);
+        }
+      }
+      if (pendingSelected.length === 0) {
+        hint.textContent = `אין מזהה ייעודי ביד2 ל-${knownUnmappedSelected.length} שכונות שנבחרו — הסריקה תסרוק את העיר ותסנן מקומית.`;
+      } else if (knownUnmappedSelected.length > 0) {
+        hint.textContent = `מזהי יד2 ל-${pendingSelected.length} שכונות יישלפו אוטומטית בתחילת הסריקה (${knownUnmappedSelected.length} ללא מזהה ייעודי יסוננו מקומית).`;
+      } else {
+        hint.textContent = `מזהי יד2 ל-${pendingSelected.length} שכונות יישלפו אוטומטית בתחילת הסריקה ויישמרו ב-Git (או לחץ "סנכרן עיר מיד2").`;
+      }
     }
   }
 
@@ -444,6 +517,7 @@ export function createDealRankerUI(deps = {}) {
     }
     if (city !== rankerState.searchCity) return;
     names.sort((a, b) => a.localeCompare(b, 'he'));
+    rankerState.overNeighbourhoods = names.slice();
     const cityKey = String(rankerState.searchCityCode);
     const richCity = rankerState.locationsCities[cityKey];
     if (richCity && richCity.neighborhoods && typeof richCity.neighborhoods === 'object') {
@@ -2596,6 +2670,7 @@ export function createDealRankerUI(deps = {}) {
         if (ev?.cityName === rankerState.searchCity) {
           void loadNeighbourhoodsForCity(rankerState.searchCity);
         }
+        if (ev?.alreadySynced) return;
         const gitNote = ev?.gitCommitted ? ' ונשמר ב-Git' : '';
         const llmNote = Number(ev?.llmMatchedCount) > 0 ? ` · ${ev.llmMatchedCount} התאמות LLM` : '';
         setStatus(
@@ -2702,11 +2777,20 @@ export function createDealRankerUI(deps = {}) {
     }
   }
 
-  async function syncCityLocations() {
+  async function syncCityLocations(syncOpts = {}) {
     if (rankerState.isCollecting) return null;
     if (typeof deps.onSyncYad2Locations !== 'function') {
       setStatus('warn', 'סנכרון השכונות זמין רק כשהאפליקציה רצה דרך השרת המקומי (npm start).');
       return null;
+    }
+    const forceRefresh = Boolean(syncOpts?.forceRefresh);
+    const preStatus = getActiveCitySyncStatus();
+    if (!forceRefresh && preStatus.allResolvedOrChecked) {
+      const cov = preStatus.totalOverCount > 0
+        ? `${preStatus.mappedCount}/${preStatus.totalOverCount}`
+        : `${preStatus.yad2Count}`;
+      setStatus('info', `העיר ${escHtml(rankerState.searchCity || '')} כבר מסונכרנת מול יד2 (${cov}). לריענון מלא לחץ "רענן".`);
+      return { ok: true, alreadySynced: true, syncSummary: { alreadySynced: true, syncStatus: preStatus } };
     }
     const city = rankerState.searchCity || 'רמת גן';
     const cityCode = Number(rankerState.searchCityCode) || 0;
@@ -2723,7 +2807,7 @@ export function createDealRankerUI(deps = {}) {
       const res = await deps.onSyncYad2Locations({
         city,
         cityCode,
-        forceRefresh: true,
+        forceRefresh,
         config: rankerState.collectorConfig,
         ...handlers
       });
@@ -2733,12 +2817,22 @@ export function createDealRankerUI(deps = {}) {
         await refreshNeighbourhoodCatalog();
       }
       await loadNeighbourhoodsForCity(city);
-      const nbObj = rankerState.locationsCities?.[String(cityCode || rankerState.searchCityCode)]?.neighborhoods || {};
-      const totalCount = Object.keys(nbObj).length;
+      const summary = res?.syncSummary || null;
+      const postStatus = getActiveCitySyncStatus();
+      const cov = postStatus.totalOverCount > 0
+        ? `${postStatus.mappedCount}/${postStatus.totalOverCount}`
+        : `${postStatus.yad2Count}`;
       if (res?.cancelled) {
         setStatus('warn', 'סנכרון השכונות הופסק לבקשתך.');
+      } else if (summary?.autocompleteRateLimited) {
+        setStatus('warn', `סנכרון ${escHtml(city)} הופסק חלקית בגלל הגבלת קצב/חסימה ב-autocomplete (${cov}) — ניתן לנסות שוב.`);
+      } else if (summary?.alreadySynced) {
+        setStatus('info', `${escHtml(city)} כבר מסונכרנת במלואה מול יד2 (${cov}).`);
       } else {
-        setStatus('info', `סונכרנו ${totalCount} שכונות עבור ${escHtml(city)} ונשמרו ב-config/yad2-locations.json.`);
+        const unmappedNote = postStatus.unmappedCount > 0
+          ? ` (${postStatus.unmappedCount} שכונות ללא מזהה ייעודי ביד2 יסוננו מקומית)`
+          : '';
+        setStatus('info', `סנכרון ${escHtml(city)} הושלם: מופו ${cov} שכונות${unmappedNote} ונשמרו ב-config/yad2-locations.json.`);
       }
       return res;
     } catch (err) {

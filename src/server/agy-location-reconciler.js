@@ -164,7 +164,7 @@ export function createAgyLocationReconciler(options = {}) {
 
   /**
    * Reconciles unmatched over.org.il neighborhood names against Yad2 entries.
-   * @param {{ cityName: string, cityCode: number|string, overNames: string[], yad2Entries: Array<{ yad2Id: number, name: string, aliases?: string[] }>, model?: string, timeoutSec?: number }} params
+   * @param {{ cityName: string, cityCode: number|string, overNames: string[], yad2Entries: Array<{ yad2Id: number, name: string, aliases?: string[] }>, knownUnmappedNames?: string[], model?: string, timeoutSec?: number }} params
    */
   async function reconcileCityAliases(params) {
     const p = /** @type {any} */ (params || {});
@@ -172,14 +172,15 @@ export function createAgyLocationReconciler(options = {}) {
     const cityCode = Number(p.cityCode) || 0;
     const overNames = Array.isArray(p.overNames) ? p.overNames : [];
     const yad2Entries = Array.isArray(p.yad2Entries) ? p.yad2Entries : [];
+    const knownUnmappedList = Array.isArray(p.knownUnmappedNames) ? p.knownUnmappedNames : [];
     const timeoutSec = Math.max(10, Number(p.timeoutSec) || 45);
     const model = normalizeAgyModel(p.model || defaultModel);
 
     if (!cityCode || overNames.length === 0 || yad2Entries.length === 0) {
-      return { ok: true, skipped: true, matches: [], rejectedCount: 0 };
+      return { ok: true, skipped: true, unmatchedCount: 0, matches: [], rejectedCount: 0 };
     }
 
-    // Filter out names already known in Yad2 canonical names or aliases
+    // Filter out names already known in Yad2 canonical names, aliases, or confirmed unmapped names
     const knownKeys = new Set();
     const validIds = new Set();
     for (let i = 0; i < yad2Entries.length; i++) {
@@ -196,23 +197,27 @@ export function createAgyLocationReconciler(options = {}) {
       }
     }
 
+    const knownUnmappedKeys = new Set(
+      knownUnmappedList.map((n) => normalizeNeighbourhoodName(n)).filter(Boolean)
+    );
+
     const unmatchedOverNames = Array.from(new Set(
       overNames
         .map((n) => String(n || '').trim())
         .filter((n) => {
           const k = normalizeNeighbourhoodName(n);
-          return Boolean(k) && !knownKeys.has(k);
+          return Boolean(k) && !knownKeys.has(k) && !knownUnmappedKeys.has(k);
         })
     ));
 
     if (unmatchedOverNames.length === 0) {
-      return { ok: true, skipped: true, matches: [], rejectedCount: 0 };
+      return { ok: true, skipped: true, unmatchedCount: 0, matches: [], rejectedCount: 0 };
     }
 
     const binPath = resolveAgyBinary({ agyBin: opts.agyBin, fsImpl });
     if (!binPath) {
       logger?.debug?.('agy-locations', 'agy_unavailable_skip_reconcile', { cityCode, cityName });
-      return { ok: false, skipped: true, matches: [], rejectedCount: 0 };
+      return { ok: false, skipped: true, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0 };
     }
 
     const prompt = buildAliasReconciliationPrompt({
@@ -230,7 +235,7 @@ export function createAgyLocationReconciler(options = {}) {
 
     if (!cliRes.ok) {
       logger?.warn('agy-locations', 'reconcile_cli_failed', { cityCode, cityName, error: cliRes.error });
-      return { ok: false, skipped: false, matches: [], rejectedCount: 0, error: cliRes.error };
+      return { ok: false, skipped: false, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0, error: cliRes.error };
     }
 
     const extracted = extractAliasResultFromCliOutput(cliRes.stdout);
@@ -246,6 +251,7 @@ export function createAgyLocationReconciler(options = {}) {
     return {
       ok: true,
       skipped: false,
+      unmatchedCount: unmatchedOverNames.length,
       matches: normalized.matches,
       rejectedCount: normalized.rejectedCount
     };

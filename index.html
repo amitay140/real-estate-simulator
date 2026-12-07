@@ -893,9 +893,14 @@
         <div class="col-span-2 md:col-span-3 relative">
           <div class="flex items-center justify-between gap-2 mb-1">
             <label class="text-slate-400 text-[11px]">שכונות</label>
-            <button id="dr-btn-sync-locations" type="button" data-action="ranker-sync-locations"
-              title="סנכרן את כל שכונות העיר מיד2 ושמור ב-config/yad2-locations.json"
-              class="text-[10.5px] text-indigo-300 hover:text-white transition font-medium">סנכרן עיר מיד2</button>
+            <div class="flex items-center gap-1.5">
+              <button id="dr-btn-sync-locations" type="button" data-action="ranker-sync-locations"
+                title="סנכרן את כל שכונות העיר מיד2 ושמור ב-config/yad2-locations.json"
+                class="text-[10.5px] text-indigo-300 hover:text-white transition font-medium">סנכרן עיר מיד2</button>
+              <button id="dr-btn-resync-locations" type="button" data-action="ranker-resync-locations"
+                title="רענון ידני מלא מול יד2"
+                class="hidden text-[10px] text-slate-500 hover:text-indigo-300 transition">רענן</button>
+            </div>
           </div>
           <button id="dr-nbhd-toggle" type="button" data-action="ranker-toggle-nbhd-picker" class="w-full text-start bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-xs text-white font-medium truncate">כל העיר</button>
           <div id="dr-nbhd-panel" class="hidden absolute z-30 mt-1 w-full min-w-[240px] max-h-72 overflow-auto bg-[#13151c] border border-[#262a36] rounded-lg p-2 space-y-2 shadow-xl">

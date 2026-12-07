@@ -1405,4 +1405,125 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     drUi.destroy();
   });
+
+  it('Workspace 3: Locks sync button for fully-synced cities with unmappedOverNames, shows resync button, and labels unmapped areas accurately', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { document: doc } = dom.window;
+    const syncCalls = [];
+    const logger = createLogger({ sessionStorageImpl: null, localStorageImpl: null, consoleImpl: null });
+    const store = createStore({ simEngine: SimEngine, storageImpl: null, logger });
+
+    const mockOverApi = {
+      getSettlements: async () => ({ ok: true, data: [{ settlement: 'רמת גן', settlement_code: 8600, deals: 100 }] }),
+      getAreas: async () => ({
+        ok: true,
+        data: {
+          settlement_code: 8600,
+          neighbourhoods: [{ name: 'מרכז העיר א' }, { name: 'הגפן' }, { name: 'איצטדיון' }]
+        }
+      })
+    };
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      overApi: mockOverApi,
+      simEngine: SimEngine,
+      appStore: store,
+      appLogger: logger,
+      document: doc,
+      window: dom.window,
+      startHydrated: false,
+      onSyncYad2Locations: async (opts) => {
+        syncCalls.push({ city: opts.city, cityCode: opts.cityCode, forceRefresh: opts.forceRefresh });
+        return {
+          ok: true,
+          syncSummary: {
+            alreadySynced: false,
+            autocompleteRateLimited: false,
+            unmappedOverNames: ['איצטדיון'],
+            syncStatus: { synced: true, mappedCount: 2, unmappedCount: 1, pendingCount: 0, totalOverCount: 3, allResolvedOrChecked: true }
+          },
+          locations: {
+            schemaVersion: 1,
+            cities: {
+              '8600': {
+                name: 'רמת גן',
+                pathSlug: 'tel-aviv-area',
+                syncedAt: '2026-12-08T00:10:00.000Z',
+                unmappedOverNames: ['איצטדיון'],
+                neighborhoods: {
+                  '1477': { name: 'מרכז העיר א', aliases: [], source: 'listing', verifiedAt: '2026-12-08T00:10:00.000Z' },
+                  '235': { name: 'שכונת גפן', aliases: ['הגפן'], source: 'autocomplete', verifiedAt: '2026-12-08T00:10:00.000Z' }
+                }
+              }
+            },
+            catalog: { '8600': { 'מרכז העיר א': 1477, 'שכונת גפן': 235, 'הגפן': 235 } }
+          }
+        };
+      }
+    });
+    drUi.init();
+    await new Promise((r) => setTimeout(r, 15));
+
+    const syncBtn = /** @type {HTMLButtonElement} */ (doc.getElementById('dr-btn-sync-locations'));
+    const resyncBtn = /** @type {HTMLButtonElement} */ (doc.getElementById('dr-btn-resync-locations'));
+    const nbhdList = doc.getElementById('dr-nbhd-list');
+    const areaHint = doc.getElementById('dr-area-hint');
+
+    // 1. Legacy synced city with pending over.org.il names ('הגפן', 'איצטדיון') keeps Sync enabled and Resync hidden
+    drUi.hydrate({
+      listings: [],
+      yad2Collector: {
+        locations: {
+          schemaVersion: 1,
+          cities: {
+            '8600': {
+              name: 'רמת גן',
+              pathSlug: 'tel-aviv-area',
+              syncedAt: '2026-12-07T21:39:02.356Z',
+              neighborhoods: {
+                '1477': { name: 'מרכז העיר א', aliases: [], source: 'listing', verifiedAt: '2026-12-07T21:39:02.356Z' }
+              }
+            }
+          },
+          catalog: { '8600': { 'מרכז העיר א': 1477 } }
+        }
+      }
+    });
+    await new Promise((r) => setTimeout(r, 15));
+    expect(syncBtn.disabled).toBe(false);
+    expect(syncBtn.textContent).toContain('2 חסרות');
+    expect(resyncBtn.classList.contains('hidden')).toBe(true);
+
+    // 2. Sync resolves 'הגפן' and confirms 'איצטדיון' is unmapped -> Sync locks cleanly, Resync appears, picker labels 'איצטדיון' locally
+    await drUi.syncCityLocations({ forceRefresh: false });
+    expect(syncCalls).toEqual([{ city: 'רמת גן', cityCode: 8600, forceRefresh: false }]);
+    expect(syncBtn.disabled).toBe(true);
+    expect(syncBtn.textContent).toContain('2/3');
+    expect(resyncBtn.classList.contains('hidden')).toBe(false);
+    expect(nbhdList?.textContent).toContain('סינון מקומי (אין ביד2)');
+    expect(nbhdList?.textContent).not.toContain('ייפתר בסריקה');
+
+    // 3. Selecting confirmed-unmapped 'איצטדיון' must NOT promise 'יישלפו אוטומטית בתחילת הסריקה'
+    const stadiumBox = /** @type {HTMLInputElement} */ (nbhdList?.querySelector('input[data-nbhd-name="איצטדיון"]'));
+    const centerBox = /** @type {HTMLInputElement} */ (nbhdList?.querySelector('input[data-nbhd-name="מרכז העיר א"]'));
+    if (centerBox) centerBox.checked = false;
+    expect(stadiumBox).toBeTruthy();
+    stadiumBox.checked = true;
+    stadiumBox.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    expect(areaHint?.textContent).toContain('אין מזהה ייעודי');
+    expect(areaHint?.textContent).not.toContain('יישלפו אוטומטית');
+
+    // 4. Subsequent non-forced syncClick is blocked client-side; explicit forceRefresh runs again
+    await drUi.syncCityLocations({ forceRefresh: false });
+    expect(syncCalls).toHaveLength(1);
+    await drUi.syncCityLocations({ forceRefresh: true });
+    expect(syncCalls).toHaveLength(2);
+    expect(syncCalls[1].forceRefresh).toBe(true);
+
+    drUi.destroy();
+  });
 });

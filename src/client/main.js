@@ -617,7 +617,10 @@ export function bootstrapClientApp(options = {}) {
           dealRankerUI.clearNeighbourhoods();
           break;
         case 'ranker-sync-locations':
-          void dealRankerUI.syncCityLocations();
+          void dealRankerUI.syncCityLocations({ forceRefresh: false });
+          break;
+        case 'ranker-resync-locations':
+          void dealRankerUI.syncCityLocations({ forceRefresh: true });
           break;
         case 'ranker-confirm-human':
           void dealRankerUI.confirmHumanGate();

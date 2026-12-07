@@ -353,7 +353,14 @@ async function defaultResolveAutocompleteInPage({
 }) {
   const payloads = [];
   let rateLimited = false;
-  const queryList = Array.from(new Set((Array.isArray(queries) ? queries : []).map((q) => String(q || '').trim()).filter(Boolean))).slice(0, 60);
+  const stats = {
+    queriesAttempted: 0,
+    jsonResponses: 0,
+    nonJsonResponses: 0,
+    errorCount: 0
+  };
+  let consecutiveFailures = 0;
+  const queryList = Array.from(new Set((Array.isArray(queries) ? queries : []).map((q) => String(q || '').trim()).filter(Boolean))).slice(0, 80);
 
   // Stage A: Focus Yad2's location input and type the city name at human cadence so onResponse captures native autocomplete JSON
   if (cityName && typeof page?.evaluate === 'function' && typeof page?.keyboard?.type === 'function') {
@@ -398,23 +405,48 @@ async function defaultResolveAutocompleteInPage({
         }
       }
 
+      stats.queriesAttempted++;
       try {
         const res = await page.evaluate(async (fetchUrl) => {
           const r = await fetch(fetchUrl, { credentials: 'include' });
           const ct = r.headers.get('content-type') || '';
           const body = (r.ok && ct.includes('json')) ? await r.json().catch(() => null) : null;
-          return { status: r.status, body };
+          return { status: r.status, contentType: ct, finalUrl: r.url || '', body };
         }, targetEndpoint);
-        if (res && (res.status === 403 || res.status === 429)) {
+        if (res && (res.status === 403 || res.status === 429 || /validate\.perfdrive\.com/i.test(res.finalUrl || ''))) {
           rateLimited = true;
-          logger?.warn('yad2-collector', 'autocomplete_sweep_rate_limited', { status: res.status, query: q });
+          logger?.warn('yad2-collector', 'autocomplete_sweep_rate_limited', { status: res.status, finalUrl: res.finalUrl, query: q });
           break;
         }
         if (res && res.body) {
+          stats.jsonResponses++;
+          consecutiveFailures = 0;
           payloads.push(res.body);
+        } else {
+          stats.nonJsonResponses++;
+          consecutiveFailures++;
+          if (stats.jsonResponses === 0 && consecutiveFailures >= 3) {
+            logger?.warn('yad2-collector', 'autocomplete_sweep_non_json_abort', {
+              status: res?.status || 0,
+              contentType: res?.contentType || '',
+              query: q
+            });
+            rateLimited = true;
+            break;
+          }
         }
       } catch (err) {
+        stats.errorCount++;
+        consecutiveFailures++;
         logger?.debug('yad2-collector', 'autocomplete_fetch_error', { query: q, error: err?.message || String(err) });
+        if (stats.jsonResponses === 0 && consecutiveFailures >= 3) {
+          logger?.warn('yad2-collector', 'autocomplete_sweep_non_json_abort', {
+            error: err?.message || String(err),
+            query: q
+          });
+          rateLimited = true;
+          break;
+        }
       }
 
       if (i < queryList.length - 1) {
@@ -423,7 +455,7 @@ async function defaultResolveAutocompleteInPage({
     }
   }
 
-  return { payloads, rateLimited };
+  return { payloads, rateLimited, stats };
 }
 
 /**
@@ -647,6 +679,7 @@ export function createYad2Collector(options = {}) {
     if (!job) return null;
     return {
       jobId: job.id,
+      jobType: job.jobType || 'collect',
       status: job.status,
       phase: job.phase,
       searchUrlsCount: job.searchUrls.length,
@@ -668,6 +701,7 @@ export function createYad2Collector(options = {}) {
       error: job.error,
       startedAt: job.startedAt,
       finishedAt: job.finishedAt,
+      syncSummary: job.syncSummary || null,
       scorecard: job.scorecard,
       dailyQuota: getDailyQuota()
     };
@@ -1131,6 +1165,92 @@ export function createYad2Collector(options = {}) {
     };
 
     try {
+      const fetchOverAreasForCity = async (targetName, initialCode) => {
+        let cityCode = Number(initialCode) || 0;
+        const cityName = String(targetName || '').trim();
+        let overNames = [];
+        if (getOverAreasImpl && cityName) {
+          try {
+            const areaRes = await getOverAreasImpl(cityName);
+            const areaData = areaRes?.data || areaRes;
+            const resolvedCode = Number(areaData?.settlement_code);
+            if (!cityCode && Number.isFinite(resolvedCode) && resolvedCode > 0) {
+              cityCode = resolvedCode;
+            }
+            const rawNbs = Array.isArray(areaData?.neighbourhoods) ? areaData.neighbourhoods : [];
+            overNames = rawNbs
+              .map((a) => (typeof a === 'string' ? a : (a?.name || a?.neighbourhood || '')))
+              .map((s) => String(s || '').trim())
+              .filter(Boolean);
+          } catch (areaErr) {
+            logger?.warn('yad2-collector', 'over_areas_fetch_failed', { jobId: job.id, cityName, error: areaErr?.message || String(areaErr) });
+          }
+        }
+        return { cityCode, cityName, overNames };
+      };
+
+      let prefetchedSyncAreas = null;
+      if (job.jobType === 'sync_locations' && job.syncTarget) {
+        prefetchedSyncAreas = await fetchOverAreasForCity(job.syncTarget.city, job.syncTarget.cityCode);
+        if (!job.syncTarget.forceRefresh && prefetchedSyncAreas.cityCode > 0) {
+          const syncStatus = locationStore.getCitySyncStatus(prefetchedSyncAreas.cityCode, prefetchedSyncAreas.overNames);
+          if (syncStatus.allResolvedOrChecked) {
+            const unmappedOverNames = locationStore.getCityUnmappedOverNames(prefetchedSyncAreas.cityCode);
+            const resolvedPayload = {
+              jobId: job.id,
+              cityCode: prefetchedSyncAreas.cityCode,
+              cityName: prefetchedSyncAreas.cityName,
+              pathSlug: locationStore.getCityPathSlug(prefetchedSyncAreas.cityCode),
+              learnedCount: 0,
+              aliasesAdded: 0,
+              llmMatchedCount: 0,
+              autocompleteRateLimited: false,
+              alreadySynced: true,
+              unmappedOverNames,
+              syncStatus,
+              gitCommitted: false,
+              commitSha: null,
+              locations: locationStore.getPublicSnapshot()
+            };
+            job.syncSummary = resolvedPayload;
+            emitJobEvent(job, 'locations_resolved', resolvedPayload);
+
+            job.phase = 'done';
+            job.status = 'completed';
+            job.finishedMs = Date.now();
+            job.finishedAt = new Date(nowMsFn()).toISOString();
+            const scorecard = buildScorecard(job);
+            job.scorecard = scorecard;
+            if (canAccessDb()) {
+              db.savePipelineRun(scorecard);
+            }
+            emitJobEvent(job, 'completed', {
+              jobId: job.id,
+              status: 'completed',
+              jobType: job.jobType || 'sync_locations',
+              cappedBy: job.cappedBy,
+              stoppedReason: job.stoppedReason || null,
+              thresholdPrice: job.thresholdPrice || 0,
+              syncSummary: job.syncSummary,
+              scorecard,
+              dailyQuota: getDailyQuota(),
+              listings: canAccessDb() ? db.getListings() : [],
+              searchMeta: canAccessDb() ? (db.getRankerMeta().searchMeta || {}) : {},
+              locations: resolvedPayload.locations
+            });
+            logger?.info('yad2-collector', 'location_sync_short_circuit_already_synced', {
+              jobId: job.id,
+              cityCode: prefetchedSyncAreas.cityCode,
+              cityName: prefetchedSyncAreas.cityName,
+              mappedCount: syncStatus.mappedCount,
+              unmappedCount: syncStatus.unmappedCount,
+              totalOverCount: syncStatus.totalOverCount
+            });
+            return;
+          }
+        }
+      }
+
       const dailyAtStart = getDailyQuota();
       dailyAtStart.runsCount += 1;
       saveDailyQuota(dailyAtStart);
@@ -1174,7 +1294,7 @@ export function createYad2Collector(options = {}) {
         }
       }
 
-      const runLocationResolutionPhase = async ({ targetCityCode, targetCityName, requestedNeighborhoods = [], forceRefresh = false }) => {
+      const runLocationResolutionPhase = async ({ targetCityCode, targetCityName, requestedNeighborhoods = [], forceRefresh = false, prefetchedOverNames = null }) => {
         job.phase = 'resolving_locations';
         let cityCode = Number(targetCityCode) || 0;
         const cityName = String(targetCityName || '').trim();
@@ -1191,23 +1311,11 @@ export function createYad2Collector(options = {}) {
           dailyQuota: getDailyQuota()
         });
 
-        if (getOverAreasImpl && cityName) {
-          try {
-            const areaRes = await getOverAreasImpl(cityName);
-            const areaData = areaRes?.data || areaRes;
-            const resolvedCode = Number(areaData?.settlement_code);
-            if (!cityCode && Number.isFinite(resolvedCode) && resolvedCode > 0) {
-              cityCode = resolvedCode;
-            }
-            const rawNbs = Array.isArray(areaData?.neighbourhoods) ? areaData.neighbourhoods : [];
-            overNames = rawNbs
-              .map((a) => (typeof a === 'string' ? a : (a?.name || a?.neighbourhood || '')))
-              .map((s) => String(s || '').trim())
-              .filter(Boolean);
-          } catch (areaErr) {
-            logger?.warn('yad2-collector', 'over_areas_fetch_failed', { jobId: job.id, cityName, error: areaErr?.message || String(areaErr) });
-          }
+        const areaLookup = prefetchedOverNames || await fetchOverAreasForCity(cityName, cityCode);
+        if (!cityCode && areaLookup.cityCode > 0) {
+          cityCode = areaLookup.cityCode;
         }
+        overNames = Array.isArray(areaLookup.overNames) ? areaLookup.overNames : [];
 
         const resolveUrl = cityCode > 0
           ? `https://www.yad2.co.il/realestate/forsale?multiCity=${cityCode}`
@@ -1230,10 +1338,24 @@ export function createYad2Collector(options = {}) {
         const pathSlug = extractPathSlugFromUrl(resolvedPageUrl);
         const pageListings = Array.isArray(gateRes.extracted?.listings) ? gateRes.extracted.listings : [];
 
+        let orderedOver = overNames;
+        if (cityCode > 0 && overNames.length > 0) {
+          const preRes = resolveAreaSearch({
+            cityCode,
+            selectedNames: overNames,
+            catalog: locationStore.getFlatCatalog()
+          });
+          const unmatchedSet = new Set(preRes.unresolvedNames);
+          orderedOver = [
+            ...overNames.filter((n) => unmatchedSet.has(n)),
+            ...overNames.filter((n) => !unmatchedSet.has(n))
+          ];
+        }
+
         const queries = Array.from(new Set([
           cityName,
           ...requestedNeighborhoods,
-          ...overNames.map((n) => (cityName ? `${n} ${cityName}` : n))
+          ...orderedOver.map((n) => (cityName ? `${n} ${cityName}` : n))
         ].map((q) => String(q || '').trim()).filter(Boolean)));
 
         emitJobEvent(job, 'progress', {
@@ -1249,6 +1371,8 @@ export function createYad2Collector(options = {}) {
         });
 
         let autoPayloads = [];
+        let autocompleteRateLimited = false;
+        let autocompleteStats = null;
         try {
           const autoRes = resolveAutocompleteImpl
             ? await resolveAutocompleteImpl({
@@ -1271,10 +1395,15 @@ export function createYad2Collector(options = {}) {
               });
           if (Array.isArray(autoRes)) {
             autoPayloads = autoRes;
-          } else if (Array.isArray(autoRes?.payloads)) {
-            autoPayloads = autoRes.payloads;
+          } else if (autoRes && typeof autoRes === 'object') {
+            if (Array.isArray(autoRes.payloads)) {
+              autoPayloads = autoRes.payloads;
+            }
+            autocompleteRateLimited = Boolean(autoRes.rateLimited);
+            autocompleteStats = autoRes.stats || null;
           }
         } catch (autoErr) {
+          autocompleteRateLimited = true;
           logger?.warn('yad2-collector', 'autocomplete_resolve_failed', { jobId: job.id, cityCode, cityName, error: autoErr?.message || String(autoErr) });
         }
 
@@ -1303,18 +1432,39 @@ export function createYad2Collector(options = {}) {
           name: p.name,
           source: 'listing'
         }));
-        const combinedRecords = [...autoRecords, ...listingPairs];
-        const effectiveCityCode = cityCode || (combinedRecords[0]?.cityCode || 0);
+        const rawCombinedRecords = [...autoRecords, ...listingPairs];
+        const effectiveCityCode = cityCode || (rawCombinedRecords[0]?.cityCode || 0);
+        const combinedRecords = effectiveCityCode > 0
+          ? rawCombinedRecords.filter((r) => r.cityCode === effectiveCityCode)
+          : rawCombinedRecords;
+
+        logger?.info('yad2-collector', 'autocomplete_sweep_summary', {
+          jobId: job.id,
+          cityCode: effectiveCityCode,
+          cityName,
+          queriesCount: queries.length,
+          payloadsCount: autoPayloads.length,
+          autoRecordsCount: autoRecords.length,
+          listingRecordsCount: listingPairs.length,
+          filteredRecordsCount: combinedRecords.length,
+          rateLimited: autocompleteRateLimited,
+          stats: autocompleteStats
+        });
 
         const willRunLlm = Boolean(reconcileAliasesImpl && effectiveCityCode > 0 && overNames.length > 0);
         const initialMerge = locationStore.mergeRecords(combinedRecords, {
-          markCitySyncedCode: combinedRecords.length > 0 ? effectiveCityCode : null,
+          markCitySyncedCode: (combinedRecords.length > 0 || (forceRefresh && effectiveCityCode > 0)) ? effectiveCityCode : null,
           forceSyncTimestamp: forceRefresh,
-          commit: !willRunLlm
+          commit: false
         });
 
+        let anyChanged = Boolean(initialMerge.changed);
+        let addedIdsCount = initialMerge.addedCount;
+        let updatedCount = initialMerge.updatedCount;
+        let aliasesAddedCount = initialMerge.aliasesAdded;
         let llmMatchedCount = 0;
-        let finalMerge = initialMerge;
+        let llmOk = true;
+
         if (willRunLlm && !job.cancelRequested && !closed) {
           const yad2Entries = listCityNeighborhoodEntries(locationStore.getConfig(), effectiveCityCode);
           if (yad2Entries.length > 0) {
@@ -1329,12 +1479,17 @@ export function createYad2Collector(options = {}) {
               dailyQuota: getDailyQuota()
             });
             try {
+              const knownUnmappedForLlm = (!forceRefresh && initialMerge.addedCount === 0)
+                ? locationStore.getCityUnmappedOverNames(effectiveCityCode)
+                : [];
               const llmRes = await reconcileAliasesImpl({
                 cityName,
                 cityCode: effectiveCityCode,
                 overNames,
-                yad2Entries
+                yad2Entries,
+                knownUnmappedNames: knownUnmappedForLlm
               });
+              llmOk = llmRes?.ok !== false;
               const matches = Array.isArray(llmRes?.matches) ? llmRes.matches : [];
               llmMatchedCount = matches.length;
               const aliasRecords = matches.map((m) => ({
@@ -1344,58 +1499,94 @@ export function createYad2Collector(options = {}) {
                 source: 'alias-only'
               }));
               if (aliasRecords.length > 0) {
-                finalMerge = locationStore.mergeRecords(aliasRecords, {
+                const aliasMerge = locationStore.mergeRecords(aliasRecords, {
                   markCitySyncedCode: effectiveCityCode,
                   forceSyncTimestamp: forceRefresh,
-                  commit: true
+                  commit: false
                 });
-              } else if (initialMerge.changed) {
-                const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
-                finalMerge = {
-                  ...initialMerge,
-                  gitCommitted: gitCommitRes.committed,
-                  commitSha: gitCommitRes.commitSha
-                };
+                if (aliasMerge.changed) {
+                  anyChanged = true;
+                  aliasesAddedCount += aliasMerge.aliasesAdded;
+                }
               }
             } catch (llmErr) {
+              llmOk = false;
               logger?.warn('yad2-collector', 'llm_alias_reconcile_failed', {
                 jobId: job.id,
                 cityCode: effectiveCityCode,
                 error: llmErr?.message || String(llmErr)
               });
-              if (initialMerge.changed) {
-                const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
-                finalMerge = {
-                  ...initialMerge,
-                  gitCommitted: gitCommitRes.committed,
-                  commitSha: gitCommitRes.commitSha
-                };
-              }
             }
-          } else if (initialMerge.changed) {
-            const gitCommitRes = locationStore.commitIfDirty(`+${initialMerge.addedCount} ids`);
-            finalMerge = {
-              ...initialMerge,
-              gitCommitted: gitCommitRes.committed,
-              commitSha: gitCommitRes.commitSha
-            };
           }
         }
 
-        const totalLearned = initialMerge.addedCount + (finalMerge !== initialMerge ? finalMerge.addedCount : 0);
-        const totalAliases = initialMerge.aliasesAdded + (finalMerge !== initialMerge ? finalMerge.aliasesAdded : 0);
+        const auditComplete = Boolean(
+          effectiveCityCode > 0 &&
+          !job.cancelRequested &&
+          !closed &&
+          !autocompleteRateLimited &&
+          (overNames.length === 0 || autoPayloads.length > 0) &&
+          (!willRunLlm || llmOk)
+        );
+
+        if (auditComplete && overNames.length > 0) {
+          const remainingUnmapped = resolveAreaSearch({
+            cityCode: effectiveCityCode,
+            selectedNames: overNames,
+            catalog: locationStore.getFlatCatalog()
+          }).unresolvedNames;
+          const unmappedMerge = locationStore.mergeRecords([], {
+            markCitySyncedCode: effectiveCityCode,
+            forceSyncTimestamp: forceRefresh,
+            replaceUnmappedOverNames: {
+              cityCode: effectiveCityCode,
+              cityName,
+              pathSlug,
+              names: remainingUnmapped
+            },
+            commit: false
+          });
+          if (unmappedMerge.changed) {
+            anyChanged = true;
+          }
+        }
+
+        let gitCommitRes = { committed: false, commitSha: null };
+        if (anyChanged) {
+          const parts = [];
+          if (addedIdsCount > 0) parts.push(`+${addedIdsCount} ids`);
+          if (aliasesAddedCount > 0) parts.push(`+${aliasesAddedCount} aliases`);
+          if (updatedCount > 0) parts.push(`${updatedCount} updated`);
+          if (parts.length === 0) parts.push('sync metadata');
+          gitCommitRes = locationStore.commitIfDirty(parts.join(', '));
+        }
+
+        const finalUnmappedOverNames = effectiveCityCode > 0
+          ? locationStore.getCityUnmappedOverNames(effectiveCityCode)
+          : [];
+        const syncStatus = effectiveCityCode > 0
+          ? locationStore.getCitySyncStatus(effectiveCityCode, overNames)
+          : null;
+
         const resolvedPayload = {
           jobId: job.id,
           cityCode: effectiveCityCode,
           cityName,
           pathSlug,
-          learnedCount: totalLearned,
-          aliasesAdded: totalAliases,
+          learnedCount: addedIdsCount,
+          aliasesAdded: aliasesAddedCount,
           llmMatchedCount,
-          gitCommitted: Boolean(finalMerge.gitCommitted),
-          commitSha: finalMerge.commitSha || null,
+          autocompleteRateLimited,
+          alreadySynced: false,
+          unmappedOverNames: finalUnmappedOverNames,
+          syncStatus,
+          gitCommitted: Boolean(gitCommitRes.committed),
+          commitSha: gitCommitRes.commitSha || null,
           locations: locationStore.getPublicSnapshot()
         };
+        if (job.jobType === 'sync_locations') {
+          job.syncSummary = resolvedPayload;
+        }
         emitJobEvent(job, 'locations_resolved', resolvedPayload);
         return { cancelled: false, ...resolvedPayload };
       };
@@ -1405,10 +1596,11 @@ export function createYad2Collector(options = {}) {
 
       if (job.jobType === 'sync_locations' && job.syncTarget) {
         await runLocationResolutionPhase({
-          targetCityCode: job.syncTarget.cityCode,
-          targetCityName: job.syncTarget.city,
+          targetCityCode: prefetchedSyncAreas?.cityCode || job.syncTarget.cityCode,
+          targetCityName: prefetchedSyncAreas?.cityName || job.syncTarget.city,
           requestedNeighborhoods: [],
-          forceRefresh: Boolean(job.syncTarget.forceRefresh)
+          forceRefresh: Boolean(job.syncTarget.forceRefresh),
+          prefetchedOverNames: prefetchedSyncAreas
         });
       } else {
         // ---------------- PHASE 0: Seamless JIT Full-City Location Resolution ----------------
@@ -1427,7 +1619,10 @@ export function createYad2Collector(options = {}) {
             selectedNames: target.neighbourhoodFilter,
             catalog: locationStore.getFlatCatalog()
           });
-          if (preResolve.unresolvedNames.length > 0 && !resolvedCitiesThisRun.has(singleCity)) {
+          const unknownUnresolved = preResolve.unresolvedNames.filter(
+            (n) => !locationStore.isOverNameKnownUnmapped(singleCity, n)
+          );
+          if (unknownUnresolved.length > 0 && !resolvedCitiesThisRun.has(singleCity)) {
             resolvedCitiesThisRun.add(singleCity);
             const phase0Res = await runLocationResolutionPhase({
               targetCityCode: singleCity,
@@ -1761,6 +1956,7 @@ export function createYad2Collector(options = {}) {
           cappedBy: job.cappedBy,
           stoppedReason: job.stoppedReason || null,
           thresholdPrice: job.thresholdPrice || 0,
+          syncSummary: job.syncSummary || null,
           scorecard,
           dailyQuota: getDailyQuota(),
           listings: finalListings,
@@ -2009,6 +2205,7 @@ export function createYad2Collector(options = {}) {
         cityCode,
         forceRefresh: Boolean(sOpts.forceRefresh)
       },
+      syncSummary: null,
       status: 'running',
       phase: 'starting',
       config: runConfig,

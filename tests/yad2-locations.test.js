@@ -85,6 +85,157 @@ describe('Yad2Locations — Pure Catalog, Autocomplete Extraction, PathSlug & Al
       .toBe('https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=6300&multiNeighborhood=501&priceOnly=1&sort=price-asc');
   });
 
+  it('Extracts Yad2 v2 autocomplete hoods[].fullTitleText (simple & compound), skips streets, and isolates city metadata', () => {
+    const v2Payloads = [
+      {
+        hoods: [
+          {
+            fullTitleText: 'שכונת גפן, רמת גן',
+            cityId: '8600',
+            hoodId: '235',
+            areaId: '3',
+            topAreaId: '2',
+            regionId: '3'
+          },
+          {
+            fullTitleText: 'שכונת חשמונאים, מרכז העיר א, רמת גן',
+            cityId: '8600',
+            hoodId: '1477'
+          },
+          {
+            fullTitleText: 'שינקין, גבעתיים',
+            cityId: '6300',
+            hoodId: '1481'
+          }
+        ],
+        cities: [],
+        areas: [],
+        topAreas: [],
+        streets: [
+          {
+            fullTitleText: 'הגפן, רמת גן',
+            streetId: '0305',
+            cityId: '8600'
+          }
+        ],
+        regions: []
+      },
+      {
+        hoodId: '236',
+        cityId: '8600',
+        fullTitleText: 'תל בנימין, רמת גן'
+      }
+    ];
+
+    const records = Yad2Locations.extractLocationsFromAutocompletePayloads(v2Payloads, {
+      fallbackCityCode: 8600,
+      fallbackCityName: 'רמת גן',
+      pathSlug: 'tel-aviv-area'
+    });
+
+    const ids = records.map((r) => `${r.cityCode}:${r.yad2Id}`).sort();
+    expect(ids).toEqual(['6300:1481', '8600:1477', '8600:235', '8600:236']);
+
+    const gefen = records.find((r) => r.yad2Id === 235);
+    expect(gefen).toMatchObject({
+      cityCode: 8600,
+      cityName: 'רמת גן',
+      pathSlug: 'tel-aviv-area',
+      name: 'שכונת גפן',
+      source: 'autocomplete'
+    });
+
+    const compound = records.find((r) => r.yad2Id === 1477);
+    expect(compound).toMatchObject({
+      cityCode: 8600,
+      name: 'שכונת חשמונאים, מרכז העיר א',
+      cityName: 'רמת גן',
+      source: 'autocomplete'
+    });
+
+    // Neighboring city parsed from its own fullTitleText must NOT inherit Ramat Gan's fallbackSlug
+    const givatayim = records.find((r) => r.cityCode === 6300 && r.yad2Id === 1481);
+    expect(givatayim).toMatchObject({
+      cityCode: 6300,
+      cityName: 'גבעתיים',
+      pathSlug: '',
+      name: 'שינקין'
+    });
+
+    // Direct top-level hood object fallback
+    const telBinyamin = records.find((r) => r.yad2Id === 236);
+    expect(telBinyamin?.name).toBe('תל בנימין');
+  });
+
+  it('Persists, serializes, prunes, and computes coverage for unmappedOverNames with zero churn', () => {
+    const m1 = Yad2Locations.mergeLocationRecords(Yad2Locations.DEFAULT_SEED_LOCATIONS, [
+      { cityCode: 8600, cityName: 'רמת גן', yad2Id: 235, name: 'שכונת גפן', aliases: ['הגפן'], source: 'autocomplete' }
+    ], {
+      nowIso: '2026-12-08T00:00:00.000Z',
+      markCitySyncedCode: 8600,
+      replaceUnmappedOverNames: { cityCode: 8600, names: ['איצטדיון', 'הגפן', 'תל השומר', 'תל השומר'] }
+    });
+    expect(m1.changed).toBe(true);
+    // 'הגפן' already mapped as alias on 235 so it is filtered out; duplicates removed and sorted
+    expect(Yad2Locations.getCityUnmappedOverNames(m1.nextConfig, 8600)).toEqual(['איצטדיון', 'תל השומר']);
+    expect(Yad2Locations.isOverNameKnownUnmapped(m1.nextConfig, 8600, 'תל השומר')).toBe(true);
+    expect(Yad2Locations.isOverNameKnownUnmapped(m1.nextConfig, 8600, 'הגפן')).toBe(false);
+
+    // Deterministic serialization includes unmappedOverNames only when non-empty
+    const jsonWithUnmapped = Yad2Locations.serializeLocationsConfig(m1.nextConfig);
+    expect(jsonWithUnmapped).toContain('"unmappedOverNames"');
+
+    // Identical re-merge must be zero-churn
+    const idem = Yad2Locations.mergeLocationRecords(m1.nextConfig, [], {
+      nowIso: '2026-12-09T00:00:00.000Z',
+      markCitySyncedCode: 8600,
+      replaceUnmappedOverNames: { cityCode: 8600, names: ['תל השומר', 'איצטדיון'] }
+    });
+    expect(idem.changed).toBe(false);
+
+    // Legacy synced city (syncedAt set, empty unmappedOverNames, pending overNames) stays pending (allResolvedOrChecked === false)
+    const legacyCfg = Yad2Locations.sanitizeLocationsConfig({
+      schemaVersion: 1,
+      cities: {
+        '8600': {
+          name: 'רמת גן',
+          pathSlug: 'tel-aviv-area',
+          syncedAt: '2026-12-07T21:39:02.356Z',
+          neighborhoods: { '235': { name: 'שכונת גפן', aliases: ['הגפן'], source: 'listing', verifiedAt: '2026-12-07T21:39:02.356Z' } }
+        }
+      }
+    });
+    const legacyStatus = Yad2Locations.getCitySyncStatus(legacyCfg, 8600, ['הגפן', 'איצטדיון']);
+    expect(legacyStatus).toMatchObject({
+      synced: true,
+      totalOverCount: 2,
+      mappedCount: 1,
+      unmappedCount: 0,
+      pendingCount: 1,
+      allResolvedOrChecked: false
+    });
+
+    // Sync status when all over.org.il names are mapped or confirmed unmapped
+    const doneStatus = Yad2Locations.getCitySyncStatus(m1.nextConfig, 8600, ['הגפן', 'מרכז העיר א', 'איצטדיון', 'תל השומר']);
+    expect(doneStatus).toMatchObject({
+      synced: true,
+      totalOverCount: 4,
+      mappedCount: 2,
+      unmappedCount: 2,
+      pendingCount: 0,
+      allResolvedOrChecked: true
+    });
+
+    // Discovering a new Yad2 ID/alias later automatically prunes it from unmappedOverNames and omits key when empty
+    const m2 = Yad2Locations.mergeLocationRecords(m1.nextConfig, [
+      { cityCode: 8600, yad2Id: 901, name: 'איצטדיון', source: 'listing' },
+      { cityCode: 8600, yad2Id: 902, name: 'תל השומר', source: 'listing' }
+    ], { nowIso: '2026-12-10T00:00:00.000Z' });
+    expect(m2.changed).toBe(true);
+    expect(Yad2Locations.getCityUnmappedOverNames(m2.nextConfig, 8600)).toEqual([]);
+    expect(Yad2Locations.serializeLocationsConfig(m2.nextConfig)).not.toContain('"unmappedOverNames"');
+  });
+
   it('Validates LLM alias reconciliation strictly against hallucinated IDs and low confidence', async () => {
     const validIds = new Set([501, 502]);
     const checked = Yad2Locations.normalizeAliasReconciliationResult({

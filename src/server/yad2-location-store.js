@@ -14,7 +14,10 @@ import {
   DEFAULT_SEED_LOCATIONS,
   convertLegacyCatalogToRecords,
   getCityPathSlug,
+  getCitySyncStatus,
+  getCityUnmappedOverNames,
   isCitySynced,
+  isOverNameKnownUnmapped,
   mergeLocationRecords,
   sanitizeLocationsConfig,
   serializeLocationsConfig,
@@ -197,14 +200,15 @@ export function createYad2LocationStore(options = {}) {
 
   /**
    * @param {Array<any>} records
-   * @param {{ nowIso?: string, markCitySyncedCode?: number|string|null, forceSyncTimestamp?: boolean, commit?: boolean }} [mergeOpts]
+   * @param {{ nowIso?: string, markCitySyncedCode?: number|string|null, forceSyncTimestamp?: boolean, replaceUnmappedOverNames?: { cityCode: number|string, cityName?: string, pathSlug?: string, names: string[] } | null, commit?: boolean }} [mergeOpts]
    */
   function mergeRecords(records, mergeOpts = {}) {
     const optsArg = mergeOpts || {};
     const res = mergeLocationRecords(currentConfig, records, {
       nowIso: optsArg.nowIso,
       markCitySyncedCode: optsArg.markCitySyncedCode,
-      forceSyncTimestamp: optsArg.forceSyncTimestamp
+      forceSyncTimestamp: optsArg.forceSyncTimestamp,
+      replaceUnmappedOverNames: optsArg.replaceUnmappedOverNames || null
     });
 
     if (res.driftEvents.length > 0) {
@@ -266,6 +270,9 @@ export function createYad2LocationStore(options = {}) {
     getPublicSnapshot,
     isCitySynced: (cityCode) => isCitySynced(currentConfig, cityCode),
     getCityPathSlug: (cityCode) => getCityPathSlug(currentConfig, cityCode),
+    getCityUnmappedOverNames: (cityCode) => getCityUnmappedOverNames(currentConfig, cityCode),
+    isOverNameKnownUnmapped: (cityCode, name) => isOverNameKnownUnmapped(currentConfig, cityCode, name),
+    getCitySyncStatus: (cityCode, overNames) => getCitySyncStatus(currentConfig, cityCode, overNames),
     mergeRecords,
     commitIfDirty
   };

@@ -1043,4 +1043,150 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     await collector.close();
     db.close();
   });
+
+  it('Persists confirmed unmappedOverNames from v2 payloads, filters cross-city noise, short-circuits redundant syncs & Phase 0, and avoids sealing on rate limit', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'sync_unmapped.db') });
+    let autocompleteCalls = 0;
+    let llmCalls = 0;
+    let simulateRateLimit = false;
+
+    const harness = createMockPlaywrightHarness((url) => {
+      if (url.includes('multiCity=8600')) {
+        return {
+          status: 200,
+          snapshot: makeSearchNextSnap([
+            {
+              token: 'rg_1',
+              price: 2200000,
+              address: { city: { id: 8600, text: 'רמת גן' }, neighborhood: { id: 1477, text: 'מרכז העיר א' }, street: { text: 'ביאליק' }, house: { number: 5 } },
+              additionalDetails: { roomsCount: 3, squareMeter: 70 }
+            },
+            // Cross-city promoted listing that must NOT leak into Ramat Gan's catalog
+            {
+              token: 'tlv_promo_1',
+              price: 3500000,
+              address: { city: { id: 5000, text: 'תל אביב יפו' }, neighborhood: { id: 1518, text: 'בבלי' }, street: { text: 'הרצוג' }, house: { number: 1 } },
+              additionalDetails: { roomsCount: 3, squareMeter: 75 }
+            }
+          ], 1, 1)
+        };
+      }
+      return { status: 200, snapshot: makeSearchNextSnap([], 1, 0) };
+    });
+
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      autoGitCommit: false,
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {},
+      getOverAreasImpl: async () => ({
+        settlement_code: 8600,
+        neighbourhoods: [{ name: 'הגפן' }, { name: 'איצטדיון' }]
+      }),
+      resolveAutocompleteImpl: async () => {
+        autocompleteCalls++;
+        if (simulateRateLimit) {
+          return { payloads: [], rateLimited: true, stats: { queriesAttempted: 1, jsonResponses: 0, nonJsonResponses: 1, errorCount: 0 } };
+        }
+        return {
+          payloads: [{
+            hoods: [
+              { fullTitleText: 'שכונת גפן, רמת גן', cityId: '8600', hoodId: '235' }
+            ],
+            streets: [
+              { fullTitleText: 'הגפן, רמת גן', cityId: '8600', streetId: '0305' }
+            ]
+          }],
+          rateLimited: false,
+          stats: { queriesAttempted: 2, jsonResponses: 1, nonJsonResponses: 0, errorCount: 0 }
+        };
+      },
+      reconcileAliasesImpl: async ({ overNames }) => {
+        llmCalls++;
+        expect(overNames).toContain('הגפן');
+        expect(overNames).toContain('איצטדיון');
+        return {
+          ok: true,
+          matches: [{ overName: 'הגפן', yad2Id: 235, confidence: 0.96, reason: 'prefix match' }],
+          rejectedCount: 1
+        };
+      }
+    });
+    collector.saveConfig({ config: { includePass2: false, headless: true } });
+
+    // 1. Rate-limited run MUST NOT seal unmappedOverNames or block subsequent sync
+    simulateRateLimit = true;
+    const rateLimitedStart = collector.startLocationSync({ city: 'רמת גן', cityCode: 8600, forceRefresh: false });
+    const rateLimitedDone = await waitForJobTerminal(collector, rateLimitedStart.jobId);
+    expect(rateLimitedDone.status).toBe('completed');
+    const afterRlCfg = JSON.parse(fs.readFileSync(path.join(dir, 'config/yad2-locations.json'), 'utf8'));
+    expect(afterRlCfg.cities['5000']).toBeUndefined();
+    expect(afterRlCfg.cities['8600'].unmappedOverNames || []).toEqual([]);
+    const launchesAfterRl = harness.launchCalls.length;
+
+    // 2. Clean run extracts v2 fullTitleText ('שכונת גפן' -> 235), maps alias 'הגפן', and records 'איצטדיון' in unmappedOverNames
+    simulateRateLimit = false;
+    const syncStart = collector.startLocationSync({ city: 'רמת גן', cityCode: 8600, forceRefresh: false });
+    const syncDone = await waitForJobTerminal(collector, syncStart.jobId);
+    expect(syncDone.status).toBe('completed');
+    expect(syncDone.syncSummary?.alreadySynced).toBe(false);
+    expect(syncDone.syncSummary?.unmappedOverNames).toEqual(['איצטדיון']);
+    expect(syncDone.syncSummary?.syncStatus).toMatchObject({
+      synced: true,
+      mappedCount: 1,
+      unmappedCount: 1,
+      pendingCount: 0,
+      allResolvedOrChecked: true
+    });
+    expect(harness.launchCalls.length).toBe(launchesAfterRl + 1);
+
+    const savedCfg = JSON.parse(fs.readFileSync(path.join(dir, 'config/yad2-locations.json'), 'utf8'));
+    expect(savedCfg.cities['5000']).toBeUndefined();
+    expect(savedCfg.cities['8600'].neighborhoods['235'].name).toBe('שכונת גפן');
+    expect(savedCfg.cities['8600'].neighborhoods['235'].aliases).toContain('הגפן');
+    expect(savedCfg.cities['8600'].unmappedOverNames).toEqual(['איצטדיון']);
+
+    // 3. Subsequent non-forced sync short-circuits with ZERO browser launches / autocomplete / LLM calls
+    const launchesBeforeShortCircuit = harness.launchCalls.length;
+    const autoBeforeShortCircuit = autocompleteCalls;
+    const llmBeforeShortCircuit = llmCalls;
+    const shortStart = collector.startLocationSync({ city: 'רמת גן', cityCode: 8600, forceRefresh: false });
+    const shortDone = await waitForJobTerminal(collector, shortStart.jobId);
+    expect(shortDone.status).toBe('completed');
+    expect(shortDone.syncSummary?.alreadySynced).toBe(true);
+    expect(harness.launchCalls.length).toBe(launchesBeforeShortCircuit);
+    expect(autocompleteCalls).toBe(autoBeforeShortCircuit);
+    expect(llmCalls).toBe(llmBeforeShortCircuit);
+
+    // 4. Subsequent scan targeting confirmed-unmapped 'איצטדיון' skips Phase 0 resolution
+    const visitsBeforeCollect = harness.visits.length;
+    const colStart = collector.startCollect({
+      searchTargets: [{
+        url: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&priceOnly=1&sort=price-asc',
+        neighbourhoodFilter: ['איצטדיון'],
+        cityCode: 8600,
+        cityName: 'רמת גן'
+      }]
+    });
+    const colDone = await waitForJobTerminal(collector, colStart.jobId);
+    expect(colDone.status).toBe('completed');
+    expect(autocompleteCalls).toBe(autoBeforeShortCircuit);
+    expect(llmCalls).toBe(llmBeforeShortCircuit);
+    expect(harness.visits.slice(visitsBeforeCollect)).toHaveLength(1);
+
+    // 5. Explicit forceRefresh: true STILL launches Chrome and runs autocomplete even when allResolvedOrChecked is true
+    const forceStart = collector.startLocationSync({ city: 'רמת גן', cityCode: 8600, forceRefresh: true });
+    const forceDone = await waitForJobTerminal(collector, forceStart.jobId);
+    expect(forceDone.status).toBe('completed');
+    expect(forceDone.syncSummary?.alreadySynced).toBe(false);
+    expect(autocompleteCalls).toBe(autoBeforeShortCircuit + 1);
+
+    await collector.close();
+    db.close();
+  });
 });

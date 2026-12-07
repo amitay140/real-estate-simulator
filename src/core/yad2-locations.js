@@ -16,6 +16,7 @@ export const DEFAULT_SEED_LOCATIONS = {
       name: 'רמת גן',
       pathSlug: 'tel-aviv-area',
       syncedAt: null,
+      unmappedOverNames: [],
       neighborhoods: {
         '1477': {
           name: 'מרכז העיר א',
@@ -63,6 +64,25 @@ export function createEmptyLocationsConfig() {
 }
 
 /**
+ * Splits a Yad2 autocomplete v2 `fullTitleText` ("שכונת חשמונאים, מרכז העיר א, רמת גן")
+ * on the LAST comma so compound neighborhood names with internal commas stay intact.
+ * @param {unknown} raw
+ * @returns {{ hoodName: string, cityName: string }}
+ */
+export function parseFullTitleText(raw) {
+  const s = cleanStr(raw);
+  if (!s) return { hoodName: '', cityName: '' };
+  const lastComma = s.lastIndexOf(',');
+  if (lastComma > 0) {
+    return {
+      hoodName: s.slice(0, lastComma).trim(),
+      cityName: s.slice(lastComma + 1).trim()
+    };
+  }
+  return { hoodName: s, cityName: '' };
+}
+
+/**
  * Deduplicates aliases against canonical name and each other using normalized comparison.
  * @param {unknown} rawAliases
  * @param {string} canonicalName
@@ -82,9 +102,66 @@ function sanitizeAliases(rawAliases, canonicalName) {
 }
 
 /**
+ * Collects normalized keys of all mapped canonical names and aliases in a city's neighborhoods map.
+ * @param {Record<string, { name: string, aliases?: string[] }>} neighborhoodsObj
+ * @returns {Set<string>}
+ */
+function buildMappedNormSet(neighborhoodsObj) {
+  /** @type {Set<string>} */
+  const mappedNorms = new Set();
+  if (!neighborhoodsObj || typeof neighborhoodsObj !== 'object') return mappedNorms;
+  for (const nb of Object.values(neighborhoodsObj)) {
+    if (!nb || typeof nb !== 'object') continue;
+    const cNorm = normalizeNeighbourhoodName(nb.name);
+    if (cNorm) mappedNorms.add(cNorm);
+    if (Array.isArray(nb.aliases)) {
+      for (let i = 0; i < nb.aliases.length; i++) {
+        const aNorm = normalizeNeighbourhoodName(nb.aliases[i]);
+        if (aNorm) mappedNorms.add(aNorm);
+      }
+    }
+  }
+  return mappedNorms;
+}
+
+/**
+ * Sanitizes, deduplicates, prunes mapped entries from, and sorts confirmed-unmapped `over.org.il` names.
+ * @param {unknown} rawNames
+ * @param {Record<string, { name: string, aliases?: string[] }>} neighborhoodsObj
+ * @returns {string[]}
+ */
+function sanitizeUnmappedNames(rawNames, neighborhoodsObj) {
+  const list = Array.isArray(rawNames) ? rawNames : [];
+  const mappedNorms = buildMappedNormSet(neighborhoodsObj);
+  /** @type {Map<string, string>} */
+  const seen = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const val = cleanStr(list[i]).slice(0, 100);
+    if (!val) continue;
+    const norm = normalizeNeighbourhoodName(val);
+    if (!norm || mappedNorms.has(norm) || seen.has(norm)) continue;
+    seen.set(norm, val);
+  }
+  return Array.from(seen.values()).sort((a, b) => a.localeCompare(b, 'he'));
+}
+
+/**
+ * @param {string[]} a
+ * @param {string[]} b
+ * @returns {boolean}
+ */
+function arraysEqual(a, b) {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+/**
  * Validates and normalizes a raw location catalog config object.
  * @param {unknown} raw
- * @returns {{ schemaVersion: number, cities: Record<string, { name: string, pathSlug: string, syncedAt: string|null, neighborhoods: Record<string, { name: string, aliases: string[], source: string, verifiedAt: string|null }> }> }}
+ * @returns {{ schemaVersion: number, cities: Record<string, { name: string, pathSlug: string, syncedAt: string|null, unmappedOverNames: string[], neighborhoods: Record<string, { name: string, aliases: string[], source: string, verifiedAt: string|null }> }> }}
  */
 export function sanitizeLocationsConfig(raw) {
   const out = createEmptyLocationsConfig();
@@ -120,6 +197,7 @@ export function sanitizeLocationsConfig(raw) {
       name: cityName,
       pathSlug,
       syncedAt,
+      unmappedOverNames: sanitizeUnmappedNames(rawCity.unmappedOverNames, neighborhoods),
       neighborhoods
     };
   }
@@ -197,6 +275,91 @@ export function isCitySynced(config, cityCode) {
 }
 
 /**
+ * Returns confirmed-unmapped over.org.il neighborhood names stored for a city.
+ * @param {unknown} config
+ * @param {number|string} cityCode
+ * @returns {string[]}
+ */
+export function getCityUnmappedOverNames(config, cityCode) {
+  const key = String(toPosInt(cityCode) || '');
+  if (!key || !config || typeof config !== 'object') return [];
+  const rawCity = /** @type {any} */ (config).cities?.[key];
+  if (!rawCity || typeof rawCity !== 'object') return [];
+  return sanitizeUnmappedNames(rawCity.unmappedOverNames, rawCity.neighborhoods || {});
+}
+
+/**
+ * Checks whether an over.org.il neighborhood name is already recorded as unmapped in Yad2 for a city.
+ * @param {unknown} config
+ * @param {number|string} cityCode
+ * @param {unknown} name
+ * @returns {boolean}
+ */
+export function isOverNameKnownUnmapped(config, cityCode, name) {
+  const norm = normalizeNeighbourhoodName(name);
+  if (!norm) return false;
+  const unmapped = getCityUnmappedOverNames(config, cityCode);
+  return unmapped.some((u) => normalizeNeighbourhoodName(u) === norm);
+}
+
+/**
+ * Summarizes city sync coverage against an authoritative list of over.org.il neighborhood names.
+ * Note: For legacy synced cities where `unmappedOverNames` is empty and unmatched names remain,
+ * `pendingCount > 0` and `allResolvedOrChecked === false` so a fresh sync can still run.
+ * @param {unknown} config
+ * @param {number|string} cityCode
+ * @param {string[]} [overNames]
+ * @returns {{ synced: boolean, syncedAt: string|null, totalOverCount: number, mappedCount: number, unmappedCount: number, pendingCount: number, yad2Count: number, allResolvedOrChecked: boolean }}
+ */
+export function getCitySyncStatus(config, cityCode, overNames = []) {
+  const clean = sanitizeLocationsConfig(config);
+  const key = String(toPosInt(cityCode) || '');
+  const city = key ? clean.cities[key] : null;
+  const syncedAt = city?.syncedAt || null;
+  const synced = Boolean(syncedAt);
+  const yad2Count = city ? Object.keys(city.neighborhoods).length : 0;
+
+  const mappedNorms = city ? buildMappedNormSet(city.neighborhoods) : new Set();
+  const unmappedNorms = new Set(
+    (city?.unmappedOverNames || []).map((n) => normalizeNeighbourhoodName(n)).filter(Boolean)
+  );
+
+  /** @type {Set<string>} */
+  const seenOver = new Set();
+  const list = Array.isArray(overNames) ? overNames : [];
+  let mappedCount = 0;
+  let unmappedCount = 0;
+  let pendingCount = 0;
+
+  for (let i = 0; i < list.length; i++) {
+    const norm = normalizeNeighbourhoodName(list[i]);
+    if (!norm || seenOver.has(norm)) continue;
+    seenOver.add(norm);
+    if (mappedNorms.has(norm)) {
+      mappedCount++;
+    } else if (unmappedNorms.has(norm)) {
+      unmappedCount++;
+    } else {
+      pendingCount++;
+    }
+  }
+
+  const totalOverCount = seenOver.size;
+  const allResolvedOrChecked = synced && pendingCount === 0;
+
+  return {
+    synced,
+    syncedAt,
+    totalOverCount,
+    mappedCount,
+    unmappedCount,
+    pendingCount,
+    yad2Count,
+    allResolvedOrChecked
+  };
+}
+
+/**
  * Returns sorted neighborhood entries for a city.
  * @param {unknown} config
  * @param {number|string} cityCode
@@ -222,7 +385,7 @@ export function listCityNeighborhoodEntries(config, cityCode) {
  * Only sets `changed: true` or updates timestamps when new IDs, names, aliases, slugs, or sync markers change.
  * @param {unknown} config
  * @param {Array<{ cityCode: number|string, cityName?: string, pathSlug?: string, yad2Id?: number|string|null, name?: string, aliases?: string[], source?: string }>} records
- * @param {{ nowIso?: string, markCitySyncedCode?: number|string|null, forceSyncTimestamp?: boolean }} [options]
+ * @param {{ nowIso?: string, markCitySyncedCode?: number|string|null, forceSyncTimestamp?: boolean, replaceUnmappedOverNames?: { cityCode: number|string, cityName?: string, pathSlug?: string, names: string[] } | null }} [options]
  */
 export function mergeLocationRecords(config, records, options = {}) {
   const opts = options || {};
@@ -234,6 +397,8 @@ export function mergeLocationRecords(config, records, options = {}) {
   let addedCount = 0;
   let updatedCount = 0;
   let aliasesAdded = 0;
+  /** @type {Set<string>} */
+  const unmappedChangedCities = new Set();
   /** @type {Array<{ cityCode: number, yad2Id: number, prevName: string, nextName: string }>} */
   const driftEvents = [];
 
@@ -249,6 +414,7 @@ export function mergeLocationRecords(config, records, options = {}) {
         name: cleanStr(rec.cityName).slice(0, 80),
         pathSlug: sanitizePathSlug(rec.pathSlug),
         syncedAt: null,
+        unmappedOverNames: [],
         neighborhoods: {}
       };
       changed = true;
@@ -320,17 +486,58 @@ export function mergeLocationRecords(config, records, options = {}) {
     }
   }
 
+  // Prune any confirmed-unmapped names that now match a newly discovered neighborhood or alias
+  for (const [cKey, cityObj] of Object.entries(nextConfig.cities)) {
+    if (cityObj.unmappedOverNames.length > 0) {
+      const pruned = sanitizeUnmappedNames(cityObj.unmappedOverNames, cityObj.neighborhoods);
+      if (!arraysEqual(pruned, cityObj.unmappedOverNames)) {
+        cityObj.unmappedOverNames = pruned;
+        unmappedChangedCities.add(cKey);
+        changed = true;
+      }
+    }
+  }
+
+  // Optionally replace the confirmed-unmapped over.org.il names list after a complete audit
+  if (opts.replaceUnmappedOverNames && typeof opts.replaceUnmappedOverNames === 'object') {
+    const rCode = toPosInt(opts.replaceUnmappedOverNames.cityCode);
+    if (rCode) {
+      const rKey = String(rCode);
+      if (!nextConfig.cities[rKey] && cleanStr(opts.replaceUnmappedOverNames.cityName)) {
+        nextConfig.cities[rKey] = {
+          name: cleanStr(opts.replaceUnmappedOverNames.cityName).slice(0, 80),
+          pathSlug: sanitizePathSlug(opts.replaceUnmappedOverNames.pathSlug),
+          syncedAt: null,
+          unmappedOverNames: [],
+          neighborhoods: {}
+        };
+        changed = true;
+      }
+      if (nextConfig.cities[rKey]) {
+        const target = nextConfig.cities[rKey];
+        const nextUnmapped = sanitizeUnmappedNames(opts.replaceUnmappedOverNames.names, target.neighborhoods);
+        if (!arraysEqual(nextUnmapped, target.unmappedOverNames)) {
+          target.unmappedOverNames = nextUnmapped;
+          unmappedChangedCities.add(rKey);
+          changed = true;
+        }
+      }
+    }
+  }
+
   const syncCode = toPosInt(opts.markCitySyncedCode);
   if (syncCode && nextConfig.cities[String(syncCode)]) {
-    const targetCity = nextConfig.cities[String(syncCode)];
+    const sKey = String(syncCode);
+    const targetCity = nextConfig.cities[sKey];
     const nbCount = Object.keys(targetCity.neighborhoods).length;
-    if (nbCount > 0 || opts.forceSyncTimestamp) {
+    if (nbCount > 0 || targetCity.unmappedOverNames.length > 0 || opts.forceSyncTimestamp) {
       const shouldUpdateSyncTs =
         !targetCity.syncedAt ||
         Boolean(opts.forceSyncTimestamp) ||
         addedCount > 0 ||
         updatedCount > 0 ||
-        aliasesAdded > 0;
+        aliasesAdded > 0 ||
+        unmappedChangedCities.has(sKey);
       if (shouldUpdateSyncTs && targetCity.syncedAt !== nowIso) {
         targetCity.syncedAt = nowIso;
         changed = true;
@@ -375,12 +582,17 @@ export function serializeLocationsConfig(config) {
         verifiedAt: nb.verifiedAt
       };
     }
-    sortedCities[cKey] = {
+    const serializedCity = {
       name: c.name,
       pathSlug: c.pathSlug,
-      syncedAt: c.syncedAt,
-      neighborhoods: sortedNbs
+      syncedAt: c.syncedAt
     };
+    const cleanUnmapped = sanitizeUnmappedNames(c.unmappedOverNames, sortedNbs);
+    if (cleanUnmapped.length > 0) {
+      /** @type {any} */ (serializedCity).unmappedOverNames = cleanUnmapped;
+    }
+    /** @type {any} */ (serializedCity).neighborhoods = sortedNbs;
+    sortedCities[cKey] = serializedCity;
   }
 
   return JSON.stringify({
@@ -413,8 +625,9 @@ export function extractLocationsFromAutocompletePayloads(payloads, options = {})
     if (!cityCode || !yad2Id || !name) return;
     const key = `${cityCode}|${yad2Id}`;
     const existing = out.get(key);
-    const cityName = cleanStr(cityNameRaw) || fallbackCityName || existing?.cityName || '';
-    const pathSlug = sanitizePathSlug(slugRaw) || fallbackSlug || existing?.pathSlug || '';
+    const matchesFallbackCity = Boolean(fallbackCityCode && cityCode === fallbackCityCode);
+    const cityName = cleanStr(cityNameRaw) || (matchesFallbackCity ? fallbackCityName : '') || existing?.cityName || '';
+    const pathSlug = sanitizePathSlug(slugRaw) || (matchesFallbackCity ? fallbackSlug : '') || existing?.pathSlug || '';
     if (!existing) {
       out.set(key, { cityCode, cityName, pathSlug, yad2Id, name, source });
     } else {
@@ -475,15 +688,21 @@ export function extractLocationsFromAutocompletePayloads(payloads, options = {})
 
     // Direct neighborhood fields on autocomplete item
     const directNbId = toPosInt(node.hoodId ?? node.hood_id ?? node.neighborhoodId ?? node.neighborhood_id ?? node.neighbourhoodId);
-    const directNbName = cleanStr(node.hoodText ?? node.hood_text ?? node.neighborhoodText ?? node.neighborhood_text ?? node.title ?? node.text ?? node.name ?? node.label);
+    const explicitDirectNbName = cleanStr(node.hoodText ?? node.hood_text ?? node.neighborhoodText ?? node.neighborhood_text ?? node.title ?? node.text ?? node.name ?? node.label);
+    const parsedDirectFullTitle = !explicitDirectNbName && typeof node.fullTitleText === 'string'
+      ? parseFullTitleText(node.fullTitleText)
+      : null;
+    const directNbName = explicitDirectNbName || parsedDirectFullTitle?.hoodName || '';
+    const directCityName = curCityName || parsedDirectFullTitle?.cityName || '';
     if (directNbId && directNbName) {
-      addRecord(curCityCode, curCityName, nodeSlug, directNbId, directNbName, 'autocomplete');
+      addRecord(curCityCode, directCityName, nodeSlug, directNbId, directNbName, 'autocomplete');
     } else if (/hood|neighbor|neighbour/.test(nodeType)) {
       const typedId = toPosInt(node.id ?? node.value ?? node.code);
-      const typedName = pickText(node);
+      const typedName = pickText(node) || (typeof node.fullTitleText === 'string' ? parseFullTitleText(node.fullTitleText).hoodName : '');
+      const typedCityName = curCityName || (typeof node.fullTitleText === 'string' ? parseFullTitleText(node.fullTitleText).cityName : '');
       const typedCityId = toPosInt(node.cityId ?? node.city_id ?? node.parentId ?? node.parent_id) || curCityCode;
       if (typedId && typedName) {
-        addRecord(typedCityId, curCityName, nodeSlug, typedId, typedName, 'autocomplete');
+        addRecord(typedCityId, typedCityName, nodeSlug, typedId, typedName, 'autocomplete');
       }
     }
 
@@ -496,10 +715,17 @@ export function extractLocationsFromAutocompletePayloads(payloads, options = {})
         for (let j = 0; j < arr.length; j++) {
           const entry = arr[j];
           if (entry && typeof entry === 'object') {
-            const eId = toPosInt(entry.hoodId ?? entry.neighborhoodId ?? entry.id ?? entry.value);
-            const eName = cleanStr(entry.hoodText ?? entry.neighborhoodText ?? pickText(entry));
+            const eId = toPosInt(entry.hoodId ?? entry.hood_id ?? entry.neighborhoodId ?? entry.neighborhood_id ?? entry.id ?? entry.value);
+            const explicitEntryName = cleanStr(entry.hoodText ?? entry.hood_text ?? entry.neighborhoodText ?? entry.neighborhood_text ?? pickText(entry));
+            const parsedEntryFullTitle = !explicitEntryName && typeof entry.fullTitleText === 'string'
+              ? parseFullTitleText(entry.fullTitleText)
+              : null;
+            const eName = explicitEntryName || parsedEntryFullTitle?.hoodName || '';
+            const eCityCode = toPosInt(entry.cityId ?? entry.city_id ?? entry.cityCode ?? entry.settlementCode) || curCityCode;
+            const eCityName = cleanStr(entry.cityText ?? entry.cityName) || parsedEntryFullTitle?.cityName || curCityName;
+            const eSlug = sanitizePathSlug(entry.areaSlug ?? entry.pathSlug ?? entry.regionSlug) || nodeSlug;
             if (eId && eName) {
-              addRecord(curCityCode, curCityName, nodeSlug, eId, eName, 'autocomplete');
+              addRecord(eCityCode, eCityName, eSlug, eId, eName, 'autocomplete');
             }
           }
         }
@@ -517,7 +743,7 @@ export function extractLocationsFromAutocompletePayloads(payloads, options = {})
   }
 
   for (let i = 0; i < list.length; i++) {
-    walk(list[i], 0, fallbackCityCode, fallbackCityName, fallbackSlug);
+    walk(list[i], 0, fallbackCityCode, fallbackCityName, '');
   }
   return Array.from(out.values());
 }
@@ -603,12 +829,16 @@ const Yad2Locations = {
   LOCATIONS_SCHEMA_VERSION,
   DEFAULT_SEED_LOCATIONS,
   sanitizePathSlug,
+  parseFullTitleText,
   createEmptyLocationsConfig,
   sanitizeLocationsConfig,
   convertLegacyCatalogToRecords,
   toFlatCatalog,
   getCityPathSlug,
   isCitySynced,
+  getCityUnmappedOverNames,
+  isOverNameKnownUnmapped,
+  getCitySyncStatus,
   listCityNeighborhoodEntries,
   mergeLocationRecords,
   serializeLocationsConfig,
