@@ -997,7 +997,7 @@
         <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-200">
           <label class="flex items-center gap-1.5 cursor-pointer">
             <input id="dr-col-headless" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
-            <span>הרץ ברקע ללא חלון (Headless — ייפתח חלון אוטומטית אם נדרש אימות ידני)</span>
+            <span>הרץ ברקע (Headless — אימות ידני בתצוגה חיה בתוך האפליקציה)</span>
           </label>
           <label class="flex items-center gap-1.5 cursor-pointer">
             <input id="dr-col-stop-threshold" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
@@ -1020,12 +1020,15 @@
     <div id="dr-human-gate-card" class="hidden rounded-xl p-4 border border-amber-500/50 bg-amber-500/10 space-y-2.5 text-xs">
       <div class="flex flex-wrap items-center justify-between gap-2">
         <div class="space-y-0.5">
-          <div id="dr-human-gate-title" class="font-bold text-amber-200 text-sm">הסורק עצר — נדרש טיפול ידני בחלון Chrome</div>
+          <div id="dr-human-gate-title" class="font-bold text-amber-200 text-sm">הסורק עצר — נדרש אימות ידני</div>
           <div id="dr-human-gate-reason" class="text-amber-100/90"></div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
+          <button id="dr-btn-open-human-modal" type="button" data-action="ranker-open-human-modal" class="px-3 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold transition">
+            פתח תצוגת אימות חיה
+          </button>
           <button id="dr-btn-human-confirm" type="button" data-action="ranker-confirm-human" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
-            פותרתי ידנית — בדוק והמשך
+            פתרתי ידנית — בדוק והמשך
           </button>
           <button id="dr-btn-human-skip" type="button" data-action="ranker-skip-human" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-amber-500/40 text-amber-200 font-semibold transition">
             דלג על עמוד זה
@@ -1351,6 +1354,65 @@
         </div>
       </div>
       <div id="dr-explain-body" class="p-5 overflow-y-auto space-y-4 text-xs"></div>
+    </div>
+  </div>
+
+  <div id="dr-human-gate-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-3 md:p-5">
+    <div class="terminal-card rounded-2xl border border-amber-500/45 bg-[#0d0e12] w-full max-w-5xl max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
+      <div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[#22252f] bg-[#13151c]">
+        <div class="min-w-0 flex-1 space-y-0.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="dr-human-modal-title" class="text-sm font-bold text-amber-200">אימות ידני נדרש</span>
+            <span id="dr-human-modal-stream-pill" class="px-2 py-0.5 rounded border text-[10px] font-semibold bg-amber-500/15 border-amber-500/40 text-amber-200 tnum">מתחבר לשידור חי...</span>
+          </div>
+          <div id="dr-human-modal-reason" class="text-xs text-slate-300"></div>
+        </div>
+        <div class="flex flex-wrap items-center gap-1.5 text-xs">
+          <button id="dr-btn-human-reload" type="button" data-action="ranker-reload-human-viewport" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-medium transition">
+            רענן עמוד
+          </button>
+          <button id="dr-btn-human-open-local" type="button" data-action="ranker-escalate-human-local" class="hidden px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-amber-500/40 text-amber-200 font-medium transition">
+            פתח ב-Chrome מקומי
+          </button>
+          <button id="dr-btn-human-minimize" type="button" data-action="ranker-minimize-human-modal" class="px-2.5 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white font-medium transition">
+            מזער
+          </button>
+        </div>
+      </div>
+
+      <div class="px-4 py-2 border-b border-[#22252f] bg-[#0a0b0f] flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex items-center gap-2 min-w-0 flex-1" dir="ltr">
+          <span class="text-slate-500 font-mono">URL:</span>
+          <span id="dr-human-modal-url" class="text-slate-300 font-mono truncate"></span>
+        </div>
+        <div id="dr-human-modal-ready-hint" class="hidden px-2.5 py-1 rounded-md bg-emerald-500/15 border border-emerald-500/45 text-emerald-300 font-semibold">
+          העמוד חזר ליד2 — לחץ "פתרתי — בדוק והמשך"
+        </div>
+      </div>
+
+      <div class="p-3 bg-[#08090c] flex items-center justify-center overflow-auto flex-1 min-h-[280px]" dir="ltr">
+        <div class="relative w-full max-w-[960px] rounded-lg overflow-hidden border border-[#262a36] bg-black shadow-inner">
+          <canvas id="dr-human-canvas" tabindex="0" class="block w-full max-h-[65vh] cursor-crosshair outline-none bg-black"></canvas>
+          <div id="dr-human-canvas-overlay" class="absolute inset-0 flex items-center justify-center bg-[#0a0b0f]/85 text-slate-300 text-xs font-medium pointer-events-none" dir="rtl">
+            טוען תצוגה חיה של עמוד יד2...
+          </div>
+        </div>
+      </div>
+
+      <div class="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-t border-[#22252f] bg-[#13151c] text-xs">
+        <span class="text-[11px] text-slate-400">הקלקה, גרירה ומקלדת מועברות ישירות לעמוד המושהה. לחץ לאימות כשהעמוד טעון.</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="dr-btn-human-modal-confirm" type="button" data-action="ranker-confirm-human" class="px-4 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
+            פתרתי — בדוק והמשך
+          </button>
+          <button id="dr-btn-human-modal-skip" type="button" data-action="ranker-skip-human" class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-amber-500/40 text-amber-200 font-semibold transition">
+            דלג על עמוד זה
+          </button>
+          <button id="dr-btn-human-modal-stop" type="button" data-action="ranker-stop-collect" class="px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition">
+            עצור סריקה
+          </button>
+        </div>
+      </div>
     </div>
   </div>
 

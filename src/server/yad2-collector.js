@@ -36,6 +36,7 @@ import {
 } from '../core/yad2-locations.js';
 import { normalizeListing } from '../core/deal-ranker.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
+import { createHumanGateViewport } from './human-gate-viewport.js';
 
 export const DEFAULT_COLLECTOR_CONFIG = {
   headless: true,
@@ -432,7 +433,7 @@ async function defaultResolveAutocompleteInPage({
  */
 function defaultNotifyHuman(pauseInfo, logger) {
   if (process.platform !== 'darwin') return;
-  const subtitle = String(pauseInfo?.reasonHe || 'נדרש אימות ידני בדפדפן יד2').replace(/"/g, "'");
+  const subtitle = String(pauseInfo?.reasonHe || 'נדרש אימות ידני ביד2 — פתח את האפליקציה').replace(/"/g, "'");
   const script = `display notification "${subtitle}" with title "RE / EQUITY — סורק יד2 ממתין לך"`;
   try {
     execFile('/usr/bin/osascript', ['-e', script], { timeout: 2000 }, (err) => {
@@ -460,6 +461,10 @@ export function createYad2Collector(options = {}) {
   const launchBrowserSession = opts.launchBrowserSessionImpl || defaultLaunchBrowserSession;
   const captureDomSnapshot = opts.captureDomSnapshotImpl || defaultCaptureDomSnapshot;
   const notifyHuman = opts.notifyHumanImpl || ((info) => defaultNotifyHuman(info, logger));
+  const createViewportSession = opts.createViewportSessionImpl || createHumanGateViewport;
+  const canLaunchLocalVisible = opts.canLaunchLocalVisibleImpl || (
+    () => process.platform === 'darwin' || process.platform === 'win32' || Boolean(process.env.DISPLAY)
+  );
   const settleTimeoutMs = opts.settleTimeoutMs !== undefined ? Math.max(0, Number(opts.settleTimeoutMs) || 0) : 2000;
   const settlePollMs = opts.settlePollMs !== undefined ? Math.max(10, Number(opts.settlePollMs) || 250) : 250;
   const navigationTimeoutMs = Math.max(1000, Number(opts.navigationTimeoutMs) || 30000);
@@ -711,6 +716,20 @@ export function createYad2Collector(options = {}) {
     });
   }
 
+  async function stopJobViewport(job) {
+    if (!job || !job.humanViewport) return;
+    const vp = job.humanViewport;
+    job.humanViewport = null;
+    try {
+      await vp.stop();
+    } catch (err) {
+      logger?.debug('yad2-collector', 'human_viewport_stop_failed', {
+        jobId: job.id,
+        error: err?.message || String(err)
+      });
+    }
+  }
+
   async function paceBeforeNavigation(job, targetUrl, phaseLabel) {
     if (job.navigationsCount === 0) return true;
     const waitMs = pickDelayMs(job.config.minDelayMs, job.config.maxDelayMs);
@@ -932,10 +951,45 @@ export function createYad2Collector(options = {}) {
 
     const runWithHumanGate = async ({ mode, targetUrl, prevPageSignature }) => {
       let attemptResult = await captureAndExtractWithSettle({ mode, prevPageSignature, isRevalidation: false });
+      let currentViewportMode = 'in_app';
 
       while (attemptResult.anomaly.blocked) {
-        if (job.cancelRequested || closed) return { action: 'cancel', ...attemptResult };
+        if (job.cancelRequested || closed) {
+          await stopJobViewport(job);
+          return { action: 'cancel', ...attemptResult };
+        }
 
+        if (currentViewportMode === 'in_app') {
+          if (!job.humanViewport) {
+            job.humanViewport = createViewportSession({
+              page: activePage,
+              logger,
+              initialBlockedUrl: attemptResult.pageUrl || targetUrl
+            });
+            await job.humanViewport.start();
+          } else {
+            job.humanViewport.setAcceptingInput?.(true);
+          }
+          if (!sessionIsHeadless) {
+            try {
+              if (typeof activePage.bringToFront === 'function') {
+                await activePage.bringToFront();
+              }
+            } catch (err) {
+              logger?.debug('yad2-collector', 'bring_to_front_failed', { error: err?.message || String(err) });
+            }
+          }
+        } else {
+          try {
+            if (typeof activePage.bringToFront === 'function') {
+              await activePage.bringToFront();
+            }
+          } catch (err) {
+            logger?.debug('yad2-collector', 'bring_to_front_failed', { error: err?.message || String(err) });
+          }
+        }
+
+        const vpMeta = currentViewportMode === 'in_app' ? (job.humanViewport?.getMeta?.() || null) : null;
         const pauseInfo = {
           code: attemptResult.anomaly.code,
           httpStatus: attemptResult.anomaly.httpStatus,
@@ -943,7 +997,13 @@ export function createYad2Collector(options = {}) {
           url: attemptResult.pageUrl || targetUrl,
           phase: mode === 'search' ? 'pass1' : (mode === 'resolve' ? 'resolving_locations' : 'pass2'),
           pausedAt: new Date(nowMsFn()).toISOString(),
-          revalidationAttempts: (job.pauseInfo?.revalidationAttempts || 0)
+          revalidationAttempts: (job.pauseInfo?.revalidationAttempts || 0),
+          viewportMode: currentViewportMode,
+          canEscalateLocalChrome: Boolean(sessionIsHeadless && currentViewportMode === 'in_app' && canLaunchLocalVisible()),
+          viewport: vpMeta ? { width: vpMeta.width, height: vpMeta.height } : null,
+          viewportStreamUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/stream` : null,
+          viewportInputUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/input` : null,
+          viewportReloadUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/reload` : null
         };
         job.status = 'paused_human';
         job.pauseInfo = pauseInfo;
@@ -953,64 +1013,11 @@ export function createYad2Collector(options = {}) {
           jobId: job.id,
           code: pauseInfo.code,
           httpStatus: pauseInfo.httpStatus,
-          url: pauseInfo.url
+          url: pauseInfo.url,
+          viewportMode: currentViewportMode
         });
 
-        if (sessionIsHeadless) {
-          logger?.info('yad2-collector', 'relaunching_visible_for_human_gate', {
-            jobId: job.id,
-            code: pauseInfo.code,
-            url: pauseInfo.url
-          });
-          if (activePage && typeof activePage.off === 'function') {
-            activePage.off('response', onResponse);
-          }
-          const prevContext = browserSession?.context;
-          browserSession = null;
-          activePage = null;
-          if (prevContext && typeof prevContext.close === 'function') {
-            try {
-              await prevContext.close();
-            } catch (closeErr) {
-              logger?.warn('yad2-collector', 'headless_context_close_failed', {
-                jobId: job.id,
-                error: closeErr?.message || String(closeErr)
-              });
-            }
-          }
-          browserSession = await launchBrowserSession({ profileDir, headless: false, logger });
-          sessionIsHeadless = Boolean(browserSession?.headless);
-          activePage = browserSession.page;
-          if (typeof activePage.on === 'function') {
-            activePage.on('response', onResponse);
-          }
-          currentNavToken++;
-          currentNavPayloads = [];
-          latestMainFrameStatus = 200;
-          try {
-            await activePage.goto(pauseInfo.url, {
-              waitUntil: 'domcontentloaded',
-              timeout: navigationTimeoutMs
-            });
-            await settlePayloads();
-          } catch (navErr) {
-            logger?.warn('yad2-collector', 'visible_gate_goto_failed', {
-              jobId: job.id,
-              url: pauseInfo.url,
-              error: navErr?.message || String(navErr)
-            });
-            await waitForSettledLoad(10000);
-          }
-        }
         docStatusSincePause = null;
-
-        try {
-          if (typeof activePage.bringToFront === 'function') {
-            await activePage.bringToFront();
-          }
-        } catch (err) {
-          logger?.debug('yad2-collector', 'bring_to_front_failed', { error: err?.message || String(err) });
-        }
 
         try {
           notifyHuman(pauseInfo);
@@ -1027,9 +1034,11 @@ export function createYad2Collector(options = {}) {
 
         const humanAction = await waitForHumanAction(job);
         if (humanAction === 'cancel' || job.cancelRequested || closed) {
+          await stopJobViewport(job);
           return { action: 'cancel', ...attemptResult };
         }
         if (humanAction === 'skip_page') {
+          await stopJobViewport(job);
           job.status = 'running';
           job.pauseInfo = null;
           emitJobEvent(job, 'resumed', {
@@ -1040,11 +1049,65 @@ export function createYad2Collector(options = {}) {
           });
           return { action: 'skip_page', ...attemptResult };
         }
+        if (humanAction === 'open_local_chrome') {
+          await stopJobViewport(job);
+          if (sessionIsHeadless) {
+            logger?.info('yad2-collector', 'relaunching_visible_for_human_gate', {
+              jobId: job.id,
+              code: pauseInfo.code,
+              url: pauseInfo.url
+            });
+            if (activePage && typeof activePage.off === 'function') {
+              activePage.off('response', onResponse);
+            }
+            const prevContext = browserSession?.context;
+            browserSession = null;
+            activePage = null;
+            if (prevContext && typeof prevContext.close === 'function') {
+              try {
+                await prevContext.close();
+              } catch (closeErr) {
+                logger?.warn('yad2-collector', 'headless_context_close_failed', {
+                  jobId: job.id,
+                  error: closeErr?.message || String(closeErr)
+                });
+              }
+            }
+            browserSession = await launchBrowserSession({ profileDir, headless: false, logger });
+            sessionIsHeadless = Boolean(browserSession?.headless);
+            activePage = browserSession.page;
+            if (typeof activePage.on === 'function') {
+              activePage.on('response', onResponse);
+            }
+            currentNavToken++;
+            currentNavPayloads = [];
+            latestMainFrameStatus = 200;
+            try {
+              await activePage.goto(pauseInfo.url, {
+                waitUntil: 'domcontentloaded',
+                timeout: navigationTimeoutMs
+              });
+              await settlePayloads();
+            } catch (navErr) {
+              logger?.warn('yad2-collector', 'visible_gate_goto_failed', {
+                jobId: job.id,
+                url: pauseInfo.url,
+                error: navErr?.message || String(navErr)
+              });
+              await waitForSettledLoad(10000);
+            }
+          }
+          currentViewportMode = 'local_window';
+          docStatusSincePause = null;
+          continue;
+        }
 
         // Manual re-validation WITHOUT automatic reload or retry (only waits for an in-flight redirect to settle)
+        job.humanViewport?.setAcceptingInput?.(false);
         await waitForSettledLoad(10000);
         attemptResult = await captureAndExtractWithSettle({ mode, prevPageSignature, isRevalidation: true });
         if (!attemptResult.anomaly.blocked) {
+          await stopJobViewport(job);
           job.status = 'running';
           job.pauseInfo = null;
           emitJobEvent(job, 'resumed', {
@@ -1063,6 +1126,7 @@ export function createYad2Collector(options = {}) {
         }
       }
 
+      await stopJobViewport(job);
       return { action: 'ok', ...attemptResult };
     };
 
@@ -1741,6 +1805,7 @@ export function createYad2Collector(options = {}) {
       if (activeJobId === job.id) {
         activeJobId = null;
       }
+      await stopJobViewport(job);
       if (activePage && typeof activePage.off === 'function') {
         activePage.off('response', onResponse);
       }
@@ -1873,6 +1938,7 @@ export function createYad2Collector(options = {}) {
       cancelRequested: false,
       activeSleepCancel: null,
       humanWaitResolver: null,
+      humanViewport: null,
       listeners: new Set(),
       history: []
     };
@@ -1973,6 +2039,7 @@ export function createYad2Collector(options = {}) {
       cancelRequested: false,
       activeSleepCancel: null,
       humanWaitResolver: null,
+      humanViewport: null,
       listeners: new Set(),
       history: []
     };
@@ -2002,9 +2069,9 @@ export function createYad2Collector(options = {}) {
   }
 
   /**
-   * Resolves a paused human-in-the-loop gate (`revalidate` or `skip_page`).
+   * Resolves a paused human-in-the-loop gate (`revalidate`, `skip_page`, or `open_local_chrome`).
    * @param {string} jobId
-   * @param {{ action?: 'revalidate'|'skip_page' }} [payload]
+   * @param {{ action?: 'revalidate'|'skip_page'|'open_local_chrome' }} [payload]
    */
   function confirmHuman(jobId, payload = {}) {
     const job = jobs.get(jobId);
@@ -2012,7 +2079,16 @@ export function createYad2Collector(options = {}) {
     if (job.status !== 'paused_human' || typeof job.humanWaitResolver !== 'function') {
       throw Object.assign(new Error('הסורק אינו ממתין כרגע לאימות ידני.'), { statusCode: 409 });
     }
-    const action = payload?.action === 'skip_page' ? 'skip_page' : 'revalidate';
+    const rawAction = payload?.action;
+    const action = rawAction === 'skip_page'
+      ? 'skip_page'
+      : (rawAction === 'open_local_chrome' ? 'open_local_chrome' : 'revalidate');
+    if (action === 'open_local_chrome' && !canLaunchLocalVisible()) {
+      throw Object.assign(
+        new Error('לא ניתן לפתוח חלון Chrome מקומי בסביבה ללא מסך (Headless server).'),
+        { statusCode: 400 }
+      );
+    }
     job.humanWaitResolver(action);
     return {
       ok: true,
@@ -2020,6 +2096,59 @@ export function createYad2Collector(options = {}) {
       action,
       status: job.status
     };
+  }
+
+  /**
+   * Subscribes an SSE response stream to live frames of a paused job's browser viewport.
+   * @param {string} jobId
+   * @param {import('node:http').ServerResponse} res
+   */
+  function subscribeHumanViewport(jobId, res) {
+    const job = jobs.get(jobId);
+    if (!job || closed) {
+      return { ok: false, statusCode: 404, error: 'Unknown yad2 job ID' };
+    }
+    if (job.status !== 'paused_human' || !job.humanViewport) {
+      return { ok: false, statusCode: 409, error: 'תצוגת האימות החיה זמינה רק כשהסורק ממתין לאימות ידני.' };
+    }
+    const ok = job.humanViewport.subscribeStream(res);
+    if (!ok) {
+      return { ok: false, statusCode: 409, error: 'שידור האימות נסגר.' };
+    }
+    return { ok: true };
+  }
+
+  /**
+   * Dispatches pointer/keyboard events to a paused job's live viewport.
+   * @param {string} jobId
+   * @param {any} payload
+   */
+  async function sendHumanViewportInput(jobId, payload = {}) {
+    const job = jobs.get(jobId);
+    if (!job) return null;
+    if (job.status !== 'paused_human' || !job.humanViewport) {
+      throw Object.assign(
+        new Error('קלט לתצוגה החיה מותר רק במצב המתנה לאימות ידני (paused_human).'),
+        { statusCode: 409 }
+      );
+    }
+    return job.humanViewport.dispatchInput(payload);
+  }
+
+  /**
+   * Reloads the paused page on explicit human request inside the live viewport modal.
+   * @param {string} jobId
+   */
+  async function reloadHumanViewport(jobId) {
+    const job = jobs.get(jobId);
+    if (!job) return null;
+    if (job.status !== 'paused_human' || !job.humanViewport) {
+      throw Object.assign(
+        new Error('רענון תצוגה חיה מותר רק במצב המתנה לאימות ידני.'),
+        { statusCode: 409 }
+      );
+    }
+    return job.humanViewport.reloadPage();
   }
 
   /**
@@ -2126,6 +2255,9 @@ export function createYad2Collector(options = {}) {
       if (typeof job.humanWaitResolver === 'function') {
         job.humanWaitResolver('cancel');
       }
+      if (job.humanViewport) {
+        await stopJobViewport(job);
+      }
       job.listeners.clear();
     }
 
@@ -2155,6 +2287,9 @@ export function createYad2Collector(options = {}) {
     startCollect,
     startLocationSync,
     confirmHuman,
+    subscribeHumanViewport,
+    sendHumanViewportInput,
+    reloadHumanViewport,
     cancelJob,
     getJob,
     subscribeJobStream,

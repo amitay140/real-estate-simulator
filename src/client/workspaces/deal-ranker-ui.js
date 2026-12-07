@@ -6,6 +6,7 @@
  */
 
 import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
+import { createHumanGateModal } from '../human-gate-modal.js';
 
 const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
 
@@ -135,6 +136,7 @@ export function createDealRankerUI(deps = {}) {
     isCollecting: false,
     activeCollectJobId: null,
     activePauseInfo: null,
+    humanModalMinimized: false,
     isEnriching: false,
     pendingAutoVerify: false,
     valuationMode: 'spatial',
@@ -211,6 +213,15 @@ export function createDealRankerUI(deps = {}) {
   const statusCtrl = createLiveStatusBanner({
     getBannerEl: () => getEl('dr-status-banner'),
     rolePrefix: 'ranker'
+  });
+
+  const humanGateModal = createHumanGateModal({
+    document: doc,
+    window: win,
+    logger: appLogger,
+    onSubscribeViewport: deps.onSubscribeYad2Viewport,
+    onSendInput: deps.onSendYad2ViewportInput,
+    onReloadViewport: deps.onReloadYad2Viewport
   });
 
   /**
@@ -2161,7 +2172,9 @@ export function createDealRankerUI(deps = {}) {
     if (!badge) return;
     if (rankerState.activePauseInfo) {
       badge.className = 'inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 border border-amber-500/40 text-amber-300 tnum';
-      badge.textContent = 'ממתין לפתרון ידני בחלון Chrome';
+      badge.textContent = rankerState.activePauseInfo.viewportMode === 'local_window'
+        ? 'ממתין לפתרון ידני בחלון Chrome'
+        : 'ממתין לאימות ידני';
     } else if (rankerState.isCollecting) {
       badge.className = 'inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-semibold bg-indigo-500/15 border border-indigo-500/40 text-indigo-300 tnum';
       badge.textContent = `סורק פעיל · ${totalStored} מודעות`;
@@ -2177,31 +2190,51 @@ export function createDealRankerUI(deps = {}) {
   function renderHumanGate(pauseInfo) {
     rankerState.activePauseInfo = pauseInfo || null;
     const card = getEl('dr-human-gate-card');
-    if (!card) return;
     if (!pauseInfo) {
-      card.classList.add('hidden');
+      rankerState.humanModalMinimized = false;
+      humanGateModal.close();
+      if (card) card.classList.add('hidden');
       updateCollectorBadge();
       return;
     }
-    card.classList.remove('hidden');
-    const titleEl = getEl('dr-human-gate-title');
-    const reasonEl = getEl('dr-human-gate-reason');
-    const urlEl = getEl('dr-human-gate-url');
-    if (titleEl) {
-      const phaseLbl = pauseInfo.phase === 'pass2'
-        ? 'Pass 2 מודעה'
-        : (pauseInfo.phase === 'resolving_locations' ? 'זיהוי שכונות' : 'Pass 1 חיפוש');
-      titleEl.textContent = `הסורק נעצר (${phaseLbl}) — נדרש טיפול ידני בחלון Chrome`;
+
+    const isLocalWindow = pauseInfo.viewportMode === 'local_window';
+    if (card) {
+      card.classList.remove('hidden');
+      const titleEl = getEl('dr-human-gate-title');
+      const reasonEl = getEl('dr-human-gate-reason');
+      const urlEl = getEl('dr-human-gate-url');
+      const openModalBtn = getEl('dr-btn-open-human-modal');
+      if (titleEl) {
+        const phaseLbl = pauseInfo.phase === 'pass2'
+          ? 'Pass 2 מודעה'
+          : (pauseInfo.phase === 'resolving_locations' ? 'זיהוי שכונות' : 'Pass 1 חיפוש');
+        titleEl.textContent = isLocalWindow
+          ? `הסורק נעצר (${phaseLbl}) — נדרש טיפול ידני בחלון Chrome`
+          : `הסורק נעצר (${phaseLbl}) — נדרש אימות ידני`;
+      }
+      if (reasonEl) {
+        const attemptsNote = pauseInfo.revalidationAttempts > 0
+          ? ` (ניסיון אימות #${pauseInfo.revalidationAttempts} עדיין זיהה חסימה — פתור ולחץ שוב)`
+          : '';
+        reasonEl.textContent = `${pauseInfo.reasonHe || 'נדרש אימות ידני.'}${attemptsNote}`;
+      }
+      if (urlEl) {
+        urlEl.textContent = pauseInfo.url || '';
+      }
+      if (openModalBtn) {
+        openModalBtn.classList.toggle('hidden', isLocalWindow);
+      }
     }
-    if (reasonEl) {
-      const attemptsNote = pauseInfo.revalidationAttempts > 0
-        ? ` (ניסיון אימות #${pauseInfo.revalidationAttempts} עדיין זיהה חסימה — פתור ב-Chrome ולחץ שוב)`
-        : '';
-      reasonEl.textContent = `${pauseInfo.reasonHe || 'נדרש אימות ידני.'}${attemptsNote}`;
+
+    if (isLocalWindow) {
+      humanGateModal.close();
+    } else if (!rankerState.humanModalMinimized) {
+      humanGateModal.open(rankerState.activeCollectJobId, pauseInfo);
+    } else {
+      humanGateModal.updatePauseInfo(rankerState.activeCollectJobId, pauseInfo);
     }
-    if (urlEl) {
-      urlEl.textContent = pauseInfo.url || '';
-    }
+
     updateCollectorBadge();
   }
 
@@ -2537,9 +2570,16 @@ export function createDealRankerUI(deps = {}) {
       },
       onPaused: (ev) => {
         if (rankerState.clearSeq !== startClearSeq) return;
+        if (ev?.jobId && !rankerState.activeCollectJobId) {
+          rankerState.activeCollectJobId = ev.jobId;
+        }
         if (ev?.dailyQuota) rankerState.dailyQuota = ev.dailyQuota;
-        renderHumanGate(ev?.pauseInfo || { reasonHe: 'נדרש אימות ידני בדפדפן Chrome.' });
-        setStatus('warn', `הסורק עצר וממתין להתערבות ידנית: ${escHtml(ev?.pauseInfo?.reasonHe || 'פתור בחלון Chrome ולחץ בדוק והמשך.')}`);
+        const pInfo = ev?.pauseInfo || { reasonHe: 'נדרש אימות ידני.' };
+        renderHumanGate(pInfo);
+        setStatus(
+          'warn',
+          `הסורק עצר וממתין להתערבות ידנית: ${escHtml(pInfo.reasonHe || 'פתור בתצוגת האימות ולחץ בדוק והמשך.')}`
+        );
       },
       onResumed: (ev) => {
         if (rankerState.clearSeq !== startClearSeq) return;
@@ -2749,10 +2789,43 @@ export function createDealRankerUI(deps = {}) {
     if (!rankerState.activeCollectJobId || typeof deps.onConfirmYad2Human !== 'function') return null;
     try {
       const res = await deps.onConfirmYad2Human(rankerState.activeCollectJobId, 'revalidate');
-      setStatus('loading', 'מאמת מחדש את העמוד בדפדפן Chrome...');
+      setStatus('loading', 'מאמת מחדש את העמוד...');
       return res;
     } catch (err) {
       setStatus('error', `שגיאה באימות מחדש: ${escHtml(err?.message || String(err))}`);
+      return null;
+    }
+  }
+
+  function openHumanGateModal() {
+    if (!rankerState.activePauseInfo || rankerState.activePauseInfo.viewportMode === 'local_window') return;
+    rankerState.humanModalMinimized = false;
+    humanGateModal.open(rankerState.activeCollectJobId, rankerState.activePauseInfo);
+  }
+
+  function minimizeHumanGateModal() {
+    rankerState.humanModalMinimized = true;
+    humanGateModal.minimize();
+  }
+
+  async function reloadHumanGateViewport() {
+    if (!rankerState.activeCollectJobId) return null;
+    try {
+      return await humanGateModal.reload();
+    } catch (err) {
+      setStatus('error', `שגיאה ברענון תצוגת האימות: ${escHtml(err?.message || String(err))}`);
+      return null;
+    }
+  }
+
+  async function escalateHumanGateToLocalChrome() {
+    if (!rankerState.activeCollectJobId || typeof deps.onConfirmYad2Human !== 'function') return null;
+    try {
+      humanGateModal.close();
+      setStatus('loading', 'פותח חלון Chrome מקומי להמשך אימות...');
+      return await deps.onConfirmYad2Human(rankerState.activeCollectJobId, 'open_local_chrome');
+    } catch (err) {
+      setStatus('error', `שגיאה בפתיחת Chrome מקומי: ${escHtml(err?.message || String(err))}`);
       return null;
     }
   }
@@ -2905,6 +2978,7 @@ export function createDealRankerUI(deps = {}) {
   }
 
   function init() {
+    humanGateModal.init();
     updateYad2SearchHref();
     renderSavedSearches();
     syncCollectorSettingsInputs();
@@ -3054,6 +3128,12 @@ export function createDealRankerUI(deps = {}) {
     stopYad2Collection,
     confirmHumanGate,
     skipHumanGate,
+    openHumanGateModal,
+    minimizeHumanGateModal,
+    reloadHumanGateViewport,
+    escalateHumanGateToLocalChrome,
+    isHumanGateModalOpen: () => humanGateModal.isOpen(),
+    isHumanGateCanvasFocused: () => humanGateModal.isCanvasFocused(),
     fetchNeighborhoodBenchmark,
     importRawListings,
     clearAllListings,
@@ -3067,6 +3147,7 @@ export function createDealRankerUI(deps = {}) {
     renderTable,
     destroy: () => {
       clearAutoTimers();
+      humanGateModal.destroy();
       statusCtrl.destroy();
     },
     getState: () => rankerState

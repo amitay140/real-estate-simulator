@@ -124,6 +124,64 @@ export function isLoopbackOriginHeader(originHeader) {
 }
 
 /**
+ * Parses optional remote allowed origins (`RE_SIM_ALLOWED_ORIGINS` comma-separated or array).
+ * @param {string|string[]|undefined|null} raw
+ * @returns {Array<{ origin: string, host: string }>}
+ */
+export function parseAllowedOrigins(raw) {
+  const parts = Array.isArray(raw)
+    ? raw.map((x) => String(x || '').trim()).filter(Boolean)
+    : String(raw || '').split(',').map((x) => x.trim()).filter(Boolean);
+  /** @type {Array<{ origin: string, host: string }>} */
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < parts.length; i++) {
+    try {
+      const u = new URL(parts[i]);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') continue;
+      const origin = u.origin.toLowerCase();
+      const host = u.host.toLowerCase();
+      if (seen.has(origin)) continue;
+      seen.add(origin);
+      out.push({ origin, host });
+    } catch (err) {
+      void err;
+    }
+  }
+  return out;
+}
+
+/**
+ * @param {string|undefined} hostHeader
+ * @param {Array<{ origin: string, host: string }>} [allowedEntries]
+ */
+export function isAllowedHostHeader(hostHeader, allowedEntries = []) {
+  if (isLoopbackHostHeader(hostHeader)) return true;
+  if (!hostHeader || !Array.isArray(allowedEntries) || allowedEntries.length === 0) return false;
+  const clean = String(hostHeader).trim().toLowerCase();
+  return allowedEntries.some((entry) => entry.host === clean);
+}
+
+/**
+ * @param {string|undefined} originHeader
+ * @param {Array<{ origin: string, host: string }>} [allowedEntries]
+ */
+export function isAllowedOriginHeader(originHeader, allowedEntries = []) {
+  if (isLoopbackOriginHeader(originHeader)) return true;
+  if (!originHeader || !Array.isArray(allowedEntries) || allowedEntries.length === 0) return false;
+  const raw = String(originHeader).trim();
+  if (raw === 'null') return false;
+  try {
+    const u = new URL(raw);
+    const origin = u.origin.toLowerCase();
+    return allowedEntries.some((entry) => entry.origin === origin);
+  } catch (err) {
+    void err;
+    return false;
+  }
+}
+
+/**
  * @param {http.ServerResponse} res
  * @param {number} statusCode
  * @param {any} payload
@@ -281,7 +339,10 @@ export function createAppServer(options = {}) {
   const rootDir = fs.existsSync(rawRootDir) ? fs.realpathSync(rawRootDir) : path.resolve(rawRootDir);
   const distDir = opts.distDir || path.join(rootDir, 'dist');
   const dev = Boolean(opts.dev);
-  const host = opts.host || '127.0.0.1';
+  const host = opts.host || process.env.RE_SIM_HOST || '127.0.0.1';
+  const allowedOrigins = parseAllowedOrigins(
+    opts.allowedOrigins !== undefined ? opts.allowedOrigins : process.env.RE_SIM_ALLOWED_ORIGINS
+  );
   const requestedPort = opts.port !== undefined ? Number(opts.port) : (Number(process.env.PORT) || 8787);
   const logger = opts.logger || createServerLogger({
     logFile: opts.logFile || path.join(rootDir, 'data/logs/app.jsonl')
@@ -366,7 +427,10 @@ export function createAppServer(options = {}) {
       }
 
       if (writeMethods.has(method)) {
-        if (!isLoopbackHostHeader(req.headers.host) || !isLoopbackOriginHeader(/** @type {string|undefined} */ (req.headers.origin))) {
+        if (
+          !isAllowedHostHeader(req.headers.host, allowedOrigins) ||
+          !isAllowedOriginHeader(/** @type {string|undefined} */ (req.headers.origin), allowedOrigins)
+        ) {
           logger.warn('server', 'loopback_guard_rejected', {
             method,
             pathname,
@@ -673,6 +737,44 @@ export function createAppServer(options = {}) {
           }
           return;
         }
+        if (method === 'GET' && parts.length === 6 && parts[4] === 'viewport' && parts[5] === 'stream') {
+          if (typeof yad2Collector.subscribeHumanViewport !== 'function') {
+            sendJson(res, 501, { ok: false, error: 'Human gate viewport not supported by collector' });
+            return;
+          }
+          const subRes = yad2Collector.subscribeHumanViewport(jobId, res);
+          if (!subRes || !subRes.ok) {
+            sendJson(res, subRes?.statusCode || 404, { ok: false, error: subRes?.error || 'Unknown yad2 job ID' });
+          }
+          return;
+        }
+        if (method === 'POST' && parts.length === 6 && parts[4] === 'viewport' && parts[5] === 'input') {
+          if (typeof yad2Collector.sendHumanViewportInput !== 'function') {
+            sendJson(res, 501, { ok: false, error: 'Human gate viewport input not supported by collector' });
+            return;
+          }
+          const body = await readJsonBody(req, 64 * 1024);
+          const inputRes = await yad2Collector.sendHumanViewportInput(jobId, body || {});
+          if (!inputRes) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+            return;
+          }
+          sendJson(res, 200, inputRes);
+          return;
+        }
+        if (method === 'POST' && parts.length === 6 && parts[4] === 'viewport' && parts[5] === 'reload') {
+          if (typeof yad2Collector.reloadHumanViewport !== 'function') {
+            sendJson(res, 501, { ok: false, error: 'Human gate viewport reload not supported by collector' });
+            return;
+          }
+          const reloadRes = await yad2Collector.reloadHumanViewport(jobId);
+          if (!reloadRes) {
+            sendJson(res, 404, { ok: false, error: 'Unknown yad2 job ID' });
+            return;
+          }
+          sendJson(res, 200, reloadRes);
+          return;
+        }
         if (method === 'POST' && parts.length === 5 && parts[4] === 'confirm') {
           const body = await readJsonBody(req);
           const confirmRes = yad2Collector.confirmHuman(jobId, body || {});
@@ -922,7 +1024,8 @@ export function createAppServer(options = {}) {
         try {
           const controller = new AbortController();
           const timer = setTimeout(() => controller.abort(), 1500);
-          const healthResp = await fetch(`http://${host}:${requestedPort}/api/health`, { signal: controller.signal });
+          const probeHost = (host === '0.0.0.0' || host === '::') ? '127.0.0.1' : host;
+          const healthResp = await fetch(`http://${probeHost}:${requestedPort}/api/health`, { signal: controller.signal });
           clearTimeout(timer);
           const healthJson = healthResp.ok ? await healthResp.json().catch(() => null) : null;
           if (healthJson && healthJson.ok === true && healthJson.dbReady !== undefined) {

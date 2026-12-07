@@ -1250,4 +1250,159 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     drUi.destroy();
   });
+
+  it('Workspace 3: In-app human gate modal streams frames, maps canvas input, minimizes/reopens, reloads, and escalates to local Chrome', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const doc = dom.window.document;
+    const sentInputs = [];
+    const reloadCalls = [];
+    const confirmCalls = [];
+    /** @type {any} */
+    let streamHandlers = null;
+    /** @type {any} */
+    let attachHandlers = null;
+    let streamConnects = 0;
+    let streamCloses = 0;
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      document: doc,
+      window: dom.window,
+      startHydrated: false,
+      onAttachYad2Stream: async (_jobId, handlers) => {
+        attachHandlers = handlers;
+        return new Promise(() => {});
+      },
+      onSubscribeYad2Viewport: (jobId, handlers) => {
+        streamConnects++;
+        streamHandlers = handlers;
+        return {
+          close: () => {
+            streamCloses++;
+          }
+        };
+      },
+      onSendYad2ViewportInput: async (jobId, events) => {
+        sentInputs.push({ jobId, events });
+        return { ok: true, dispatched: events.length };
+      },
+      onReloadYad2Viewport: async (jobId) => {
+        reloadCalls.push(jobId);
+        return { ok: true };
+      },
+      onConfirmYad2Human: async (jobId, action) => {
+        confirmCalls.push({ jobId, action });
+        return { ok: true, jobId, action };
+      }
+    });
+    drUi.init();
+
+    // Hydrating into a paused_human job auto-opens the global modal
+    drUi.hydrate({
+      listings: [],
+      yad2Collector: {
+        activeJob: {
+          jobId: 'yad2_modal_1',
+          status: 'paused_human',
+          pauseInfo: {
+            code: 'captcha_or_challenge',
+            reasonHe: 'זוהה אתגר אבטחה בעמוד יד2.',
+            url: 'https://validate.perfdrive.com/abc',
+            phase: 'pass1',
+            viewportMode: 'in_app',
+            canEscalateLocalChrome: true,
+            viewport: { width: 1280, height: 800 }
+          }
+        }
+      }
+    });
+
+    const modal = doc.getElementById('dr-human-gate-modal');
+    const card = doc.getElementById('dr-human-gate-card');
+    const overlay = doc.getElementById('dr-human-canvas-overlay');
+    const readyHint = doc.getElementById('dr-human-modal-ready-hint');
+    const openLocalBtn = doc.getElementById('dr-btn-human-open-local');
+    const canvas = /** @type {HTMLCanvasElement} */ (doc.getElementById('dr-human-canvas'));
+    canvas.getContext = () => null;
+
+    expect(modal?.classList.contains('hidden')).toBe(false);
+    expect(card?.classList.contains('hidden')).toBe(false);
+    expect(openLocalBtn?.classList.contains('hidden')).toBe(false);
+    expect(streamConnects).toBe(1);
+
+    // Stream frame + yad2 URL readiness update
+    streamHandlers.onMeta?.({ width: 1280, height: 800, url: 'https://validate.perfdrive.com/abc', isYad2Ready: false });
+    streamHandlers.onFrame?.({ data: Buffer.from('jpg').toString('base64'), width: 1280, height: 800 });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(overlay?.classList.contains('hidden')).toBe(true);
+
+    streamHandlers.onUrl?.({ url: 'https://www.yad2.co.il/realestate/forsale', isYad2Ready: true });
+    expect(doc.getElementById('dr-human-modal-url')?.textContent).toBe('https://www.yad2.co.il/realestate/forsale');
+    expect(readyHint?.classList.contains('hidden')).toBe(false);
+
+    // Canvas coordinate mapping + Hebrew keyboard input relay
+    canvas.getBoundingClientRect = () => ({ left: 100, top: 50, width: 640, height: 400, right: 740, bottom: 450, x: 100, y: 50, toJSON: () => ({}) });
+    const mkEvt = (type, props = {}) => {
+      const ev = new dom.window.Event(type, { bubbles: true, cancelable: true });
+      Object.assign(ev, props);
+      return ev;
+    };
+    canvas.dispatchEvent(mkEvt('pointerdown', { clientX: 420, clientY: 250, button: 0, pointerId: 1 }));
+    canvas.dispatchEvent(mkEvt('pointermove', { clientX: 580, clientY: 250, pointerId: 1 }));
+    canvas.dispatchEvent(mkEvt('pointerup', { clientX: 580, clientY: 250, button: 0, pointerId: 1 }));
+    canvas.dispatchEvent(mkEvt('keydown', { key: 'א' }));
+    canvas.dispatchEvent(mkEvt('keydown', { key: 'Backspace' }));
+    await new Promise((r) => setTimeout(r, 40));
+
+    const flattened = sentInputs.flatMap((b) => b.events);
+    expect(flattened.some((e) => e.type === 'down' && e.x === 640 && e.y === 400)).toBe(true);
+    expect(flattened.some((e) => e.type === 'up' && e.x === 960 && e.y === 400)).toBe(true);
+    expect(flattened.some((e) => e.type === 'insertText' && e.text === 'א')).toBe(true);
+    expect(flattened.some((e) => e.type === 'keydown' && e.key === 'Backspace')).toBe(true);
+
+    // Reload button action
+    await drUi.reloadHumanGateViewport();
+    expect(reloadCalls).toEqual(['yad2_modal_1']);
+
+    // Minimize disconnects stream & leaves inline card; Reopen reconnects stream
+    drUi.minimizeHumanGateModal();
+    expect(modal?.classList.contains('hidden')).toBe(true);
+    expect(card?.classList.contains('hidden')).toBe(false);
+    expect(streamCloses).toBe(1);
+
+    drUi.openHumanGateModal();
+    expect(modal?.classList.contains('hidden')).toBe(false);
+    expect(streamConnects).toBe(2);
+
+    // Job resume closes modal and stops stream immediately
+    attachHandlers?.onResumed?.({ jobId: 'yad2_modal_1', action: 'revalidate' });
+    expect(modal?.classList.contains('hidden')).toBe(true);
+    expect(card?.classList.contains('hidden')).toBe(true);
+    expect(streamCloses).toBe(2);
+
+    // Re-pause via SSE then escalate to local Chrome
+    attachHandlers?.onPaused?.({
+      jobId: 'yad2_modal_1',
+      status: 'paused_human',
+      pauseInfo: {
+        code: 'http_blocked',
+        reasonHe: '403',
+        url: 'https://www.yad2.co.il/realestate/forsale',
+        phase: 'pass1',
+        viewportMode: 'in_app',
+        canEscalateLocalChrome: true
+      }
+    });
+    expect(modal?.classList.contains('hidden')).toBe(false);
+
+    // Explicit local Chrome escalation closes modal and sends open_local_chrome
+    await drUi.escalateHumanGateToLocalChrome();
+    expect(modal?.classList.contains('hidden')).toBe(true);
+    expect(confirmCalls).toEqual([{ jobId: 'yad2_modal_1', action: 'open_local_chrome' }]);
+
+    drUi.destroy();
+  });
 });

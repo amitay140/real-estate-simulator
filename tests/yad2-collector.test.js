@@ -29,19 +29,66 @@ function createMockPlaywrightHarness(routeMap) {
   const visits = [];
   const bringToFrontCalls = [];
   const launchCalls = [];
-  const mainFrameObj = { id: 'main' };
+  const mouseCalls = [];
+  const keyboardCalls = [];
+  const screencastCalls = { start: 0, stop: 0 };
+  const reloadCalls = [];
+  const mainFrameObj = { id: 'main', url: () => currentUrl };
   let currentUrl = 'about:blank';
   let contextClosed = false;
   const responseListeners = new Set();
+  const frameNavListeners = new Set();
 
   const page = {
     mainFrame: () => mainFrameObj,
+    viewportSize: () => ({ width: 1440, height: 900 }),
     url: () => currentUrl,
     on(evt, fn) {
       if (evt === 'response') responseListeners.add(fn);
+      if (evt === 'framenavigated') frameNavListeners.add(fn);
     },
     off(evt, fn) {
       if (evt === 'response') responseListeners.delete(fn);
+      if (evt === 'framenavigated') frameNavListeners.delete(fn);
+    },
+    async screenshot() {
+      return Buffer.from('mockjpegframe');
+    },
+    async reload() {
+      reloadCalls.push(currentUrl);
+    },
+    screencast: {
+      async start() {
+        screencastCalls.start++;
+      },
+      async stop() {
+        screencastCalls.stop++;
+      }
+    },
+    mouse: {
+      async move(x, y) {
+        mouseCalls.push({ op: 'move', x, y });
+      },
+      async down(opts) {
+        mouseCalls.push({ op: 'down', ...opts });
+      },
+      async up(opts) {
+        mouseCalls.push({ op: 'up', ...opts });
+      },
+      async wheel(deltaX, deltaY) {
+        mouseCalls.push({ op: 'wheel', deltaX, deltaY });
+      }
+    },
+    keyboard: {
+      async down(key) {
+        keyboardCalls.push({ op: 'down', key });
+      },
+      async up(key) {
+        keyboardCalls.push({ op: 'up', key });
+      },
+      async insertText(text) {
+        keyboardCalls.push({ op: 'insertText', text });
+      }
     },
     async bringToFront() {
       bringToFrontCalls.push(currentUrl);
@@ -83,6 +130,10 @@ function createMockPlaywrightHarness(routeMap) {
     visits,
     bringToFrontCalls,
     launchCalls,
+    mouseCalls,
+    keyboardCalls,
+    screencastCalls,
+    reloadCalls,
     isContextClosed: () => contextClosed,
     page,
     launchBrowserSessionImpl: async (launchOpts = {}) => {
@@ -653,8 +704,39 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
       });
       expect(dupRes.status).toBe(409);
 
-      // Wait for 429 pause, then skip_page via POST /confirm -> job completes cleanly and SSE closes
+      // Wait for 429 pause, test viewport stream/input/reload endpoints, then skip_page via POST /confirm -> job completes cleanly and SSE closes
       await waitForJobStatus(collector, jobId, 'paused_human');
+
+      const badVpInput = await fetch(`${base}/api/yad2/jobs/nonexistent_job/viewport/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [{ type: 'move', x: 10, y: 10 }] })
+      });
+      expect(badVpInput.status).toBe(404);
+
+      const badVpStream = await fetch(`${base}/api/yad2/jobs/nonexistent_job/viewport/stream`);
+      expect(badVpStream.status).toBe(404);
+
+      const vpSsePromise = fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/stream`).then((r) => r.text());
+      await new Promise((r) => setTimeout(r, 30));
+
+      const vpInputRes = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [{ type: 'down', x: 50, y: 80 }] })
+      });
+      expect(vpInputRes.status).toBe(200);
+      const vpInputJson = await vpInputRes.json();
+      expect(vpInputJson.ok).toBe(true);
+      expect(vpInputJson.dispatched).toBe(1);
+
+      const vpReloadRes = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/reload`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({})
+      });
+      expect(vpReloadRes.status).toBe(200);
+      expect(harness.reloadCalls).toHaveLength(1);
 
       const sseFetchPromise = fetch(`${base}${streamUrl}`).then((r) => r.text());
       const skipRes = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/confirm`, {
@@ -668,13 +750,26 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
       expect(sseBody).toContain('event: paused');
       expect(sseBody).toContain('event: resumed');
       expect(sseBody).toContain('event: completed');
+
+      const vpSseBody = await vpSsePromise;
+      expect(vpSseBody).toContain('event: meta');
+      expect(vpSseBody).toContain('event: frame');
+      expect(vpSseBody).toContain('event: closed');
+
+      // Viewport input rejected with 409 once no longer paused_human
+      const postCompleteVpInput = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/input`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ events: [{ type: 'move', x: 10, y: 10 }] })
+      });
+      expect(postCompleteVpInput.status).toBe(409);
     } finally {
       await srv.close();
       db.close();
     }
   });
 
-  it('Defaults to headless=true with automatic visible fallback on human gate, and stops Pass 1 automatically at thresholdPrice', async () => {
+  it('Defaults to headless=true with in-app viewport on human gate (no auto Chrome popup), supports explicit open_local_chrome escape, and stops Pass 1 at thresholdPrice', async () => {
     const dir = makeTempDir();
     const db = createAppDb({ dbPath: path.join(dir, 'headless-thresh.db') });
     const logger = createServerLogger({ logFile: path.join(dir, 'headless-thresh.jsonl') });
@@ -684,7 +779,7 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     expect(DEFAULT_COLLECTOR_CONFIG.headless).toBe(true);
     expect(DEFAULT_COLLECTOR_CONFIG.stopAtThresholdPrice).toBe(true);
 
-    // 1. Headless -> 403 block triggers close + visible relaunch (headless: false), then manual solve completes
+    // 1. Headless -> 403 block keeps same headless Chrome session (no auto relaunch), starts in-app viewport, allows input, supports explicit open_local_chrome, and completes
     let gateCleared = false;
     const gateHarness = createMockPlaywrightHarness(() => {
       if (!gateCleared) {
@@ -715,22 +810,43 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
       sleepImpl: async () => {},
       launchBrowserSessionImpl: gateHarness.launchBrowserSessionImpl,
       captureDomSnapshotImpl: gateHarness.captureDomSnapshotImpl,
+      canLaunchLocalVisibleImpl: () => true,
       notifyHumanImpl: () => {}
     });
     gateCollector.saveConfig({ config: { includePass2: false } });
     expect(gateCollector.getStatus().mode).toBe('playwright-headless-chrome');
 
     const gateJob = gateCollector.startCollect({ searchUrls: [s1] });
-    await waitForJobStatus(gateCollector, gateJob.jobId, 'paused_human');
+    const pausedGate = await waitForJobStatus(gateCollector, gateJob.jobId, 'paused_human');
 
+    expect(gateHarness.launchCalls).toEqual([{ headless: true }]);
+    expect(gateHarness.isContextClosed()).toBe(false);
+    expect(gateHarness.screencastCalls.start).toBe(1);
+    expect(pausedGate.pauseInfo.viewportMode).toBe('in_app');
+    expect(pausedGate.pauseInfo.canEscalateLocalChrome).toBe(true);
+    expect(pausedGate.pauseInfo.viewportStreamUrl).toContain('/viewport/stream');
+
+    const inRes = await gateCollector.sendHumanViewportInput(gateJob.jobId, { type: 'down', x: 120, y: 140 });
+    expect(inRes).toEqual({ ok: true, dispatched: 1 });
+    expect(gateHarness.mouseCalls.some((c) => c.op === 'down')).toBe(true);
+
+    // Explicit manual escape to local visible Chrome window
+    gateCollector.confirmHuman(gateJob.jobId, { action: 'open_local_chrome' });
+    await new Promise((r) => setTimeout(r, 40));
     expect(gateHarness.launchCalls).toEqual([{ headless: true }, { headless: false }]);
     expect(gateHarness.isContextClosed()).toBe(true);
+    expect(gateHarness.screencastCalls.stop).toBe(1);
+    expect(gateCollector.getJob(gateJob.jobId).pauseInfo.viewportMode).toBe('local_window');
 
     gateCleared = true;
     await gateHarness.page.emitMockResponse({ status: 200, resourceType: 'document', contentType: 'text/html' });
     gateCollector.confirmHuman(gateJob.jobId, { action: 'revalidate' });
     const gateDone = await waitForJobTerminal(gateCollector, gateJob.jobId);
     expect(gateDone.status).toBe('completed');
+
+    await expect(
+      gateCollector.sendHumanViewportInput(gateJob.jobId, { type: 'move', x: 10, y: 10 })
+    ).rejects.toMatchObject({ statusCode: 409 });
     await gateCollector.close();
 
     // 2. Price threshold auto-stop: 4-page search stops after Page 2 when tail price reaches 2,690,000, ignoring Page 1 promoted 3.4M card

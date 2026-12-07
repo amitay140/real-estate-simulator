@@ -8,6 +8,9 @@ import {
   createAppServer,
   isLoopbackHostHeader,
   isLoopbackOriginHeader,
+  parseAllowedOrigins,
+  isAllowedHostHeader,
+  isAllowedOriginHeader,
   isDistStale
 } from '../src/server/index.js';
 import { collectDiagnostics } from '../scripts/diagnose.js';
@@ -65,6 +68,81 @@ describe('Phase N1 Server Logger, Single-Port HTTP Server & Diagnostics', () => 
     expect(isLoopbackOriginHeader('http://localhost:8787')).toBe(true);
     expect(isLoopbackOriginHeader('https://evil.example')).toBe(false);
     expect(isLoopbackOriginHeader('null')).toBe(false);
+
+    const parsed = parseAllowedOrigins('https://sim.example.com:8443, http://100.64.0.5:8787, not-a-url');
+    expect(parsed).toEqual([
+      { origin: 'https://sim.example.com:8443', host: 'sim.example.com:8443' },
+      { origin: 'http://100.64.0.5:8787', host: '100.64.0.5:8787' }
+    ]);
+    expect(isAllowedHostHeader('sim.example.com:8443', parsed)).toBe(true);
+    expect(isAllowedHostHeader('evil.example.com:8443', parsed)).toBe(false);
+    expect(isAllowedOriginHeader('https://sim.example.com:8443', parsed)).toBe(true);
+    expect(isAllowedOriginHeader('https://evil.example.com:8443', parsed)).toBe(false);
+  });
+
+  it('createAppServer respects optional allowedOrigins for remote write endpoints while rejecting arbitrary origins', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    const logFile = path.join(dir, 'data/logs/app.jsonl');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<!doctype html><html><body>OK</body></html>', 'utf8');
+
+    const srv = createAppServer({
+      rootDir: dir,
+      distDir,
+      logFile,
+      port: 0,
+      skipBuildCheck: true,
+      allowedOrigins: ['https://sim.example.com:8443']
+    });
+    const info = await srv.start();
+    try {
+      const okRes = await new Promise((resolve, reject) => {
+        const body = JSON.stringify({ entries: [{ level: 'info', module: 'remote', event: 'ok' }] });
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port: info.port,
+          path: '/api/logs',
+          method: 'POST',
+          headers: {
+            Host: 'sim.example.com:8443',
+            Origin: 'https://sim.example.com:8443',
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body)
+          }
+        }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+      expect(okRes).toBe(200);
+
+      const badOriginRes = await new Promise((resolve, reject) => {
+        const body = JSON.stringify({ entries: [{ level: 'info', module: 'remote', event: 'bad' }] });
+        const req = http.request({
+          hostname: '127.0.0.1',
+          port: info.port,
+          path: '/api/logs',
+          method: 'POST',
+          headers: {
+            Host: 'sim.example.com:8443',
+            Origin: 'https://evil.example',
+            'Content-Type': 'application/json',
+            'Content-Length': Buffer.byteLength(body)
+          }
+        }, (res) => {
+          res.resume();
+          resolve(res.statusCode);
+        });
+        req.on('error', reject);
+        req.end(body);
+      });
+      expect(badOriginRes).toBe(403);
+    } finally {
+      await srv.close();
+    }
   });
 
   it('createAppServer handles localhost 302 redirect, loopback CSRF guard, /api/health, /api/logs, static serving & diagnose', async () => {

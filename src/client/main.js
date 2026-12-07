@@ -345,6 +345,15 @@ export function bootstrapClientApp(options = {}) {
     onConfirmYad2Human: apiClient
       ? (jobId, action) => apiClient.confirmYad2Human(jobId, action)
       : undefined,
+    onSubscribeYad2Viewport: apiClient
+      ? (jobId, handlers) => apiClient.subscribeYad2Viewport(jobId, handlers)
+      : undefined,
+    onSendYad2ViewportInput: apiClient
+      ? (jobId, events) => apiClient.sendYad2ViewportInput(jobId, events)
+      : undefined,
+    onReloadYad2Viewport: apiClient
+      ? (jobId) => apiClient.reloadYad2Viewport(jobId)
+      : undefined,
     onCancelYad2Job: apiClient
       ? (jobId) => apiClient.cancelYad2Job(jobId)
       : undefined,
@@ -458,6 +467,10 @@ export function bootstrapClientApp(options = {}) {
 
       if (target && target.id === 'dr-explain-modal') {
         dealRankerUI.closeListingExplain();
+        return;
+      }
+      if (target && target.id === 'dr-human-gate-modal') {
+        dealRankerUI.minimizeHumanGateModal();
         return;
       }
 
@@ -611,6 +624,18 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-skip-human':
           void dealRankerUI.skipHumanGate();
+          break;
+        case 'ranker-open-human-modal':
+          dealRankerUI.openHumanGateModal();
+          break;
+        case 'ranker-minimize-human-modal':
+          dealRankerUI.minimizeHumanGateModal();
+          break;
+        case 'ranker-reload-human-viewport':
+          void dealRankerUI.reloadHumanGateViewport();
+          break;
+        case 'ranker-escalate-human-local':
+          void dealRankerUI.escalateHumanGateToLocalChrome();
           break;
         case 'ranker-retry-failed':
           void dealRankerUI.retryFailedEnrichment();
@@ -811,6 +836,9 @@ export function bootstrapClientApp(options = {}) {
     const explainModal = doc?.getElementById('dr-explain-modal');
     if (explainModal && !explainModal.classList.contains('hidden')) {
       dealRankerUI.closeListingExplain();
+    }
+    if (dealRankerUI.isHumanGateModalOpen?.() && !dealRankerUI.isHumanGateCanvasFocused?.()) {
+      dealRankerUI.minimizeHumanGateModal();
     }
   };
   if (doc && typeof doc.addEventListener === 'function') {

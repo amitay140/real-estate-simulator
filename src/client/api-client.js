@@ -310,6 +310,65 @@ export function createApiClient(options = {}) {
     return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/confirm`, { action });
   }
 
+  function subscribeYad2Viewport(jobId, handlers = {}) {
+    const ES = opts.EventSourceImpl || win?.EventSource;
+    if (typeof ES !== 'function' || !jobId) return null;
+    const streamUrl = `${baseUrl}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/stream`;
+    const es = new ES(streamUrl);
+    let closed = false;
+
+    const parseJson = (ev, eventName) => {
+      try {
+        return ev && ev.data ? JSON.parse(ev.data) : null;
+      } catch (err) {
+        logger?.warn('api-client', `viewport_${eventName}_parse_error`, { error: err?.message || String(err) });
+        return null;
+      }
+    };
+
+    es.addEventListener('meta', (ev) => {
+      const payload = parseJson(ev, 'meta');
+      if (payload) handlers.onMeta?.(payload);
+    });
+    es.addEventListener('frame', (ev) => {
+      const payload = parseJson(ev, 'frame');
+      if (payload) handlers.onFrame?.(payload);
+    });
+    es.addEventListener('url', (ev) => {
+      const payload = parseJson(ev, 'url');
+      if (payload) handlers.onUrl?.(payload);
+    });
+    es.addEventListener('closed', (ev) => {
+      if (closed) return;
+      closed = true;
+      es.close();
+      const payload = parseJson(ev, 'closed');
+      handlers.onClosed?.(payload || { reason: 'closed' });
+    });
+    es.addEventListener('error', (ev) => {
+      if (closed) return;
+      handlers.onError?.(ev);
+    });
+
+    return {
+      close: () => {
+        if (closed) return;
+        closed = true;
+        es.close();
+      }
+    };
+  }
+
+  function sendYad2ViewportInput(jobId, events) {
+    return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/input`, {
+      events: Array.isArray(events) ? events : [events]
+    });
+  }
+
+  function reloadYad2Viewport(jobId) {
+    return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/reload`, {});
+  }
+
   function cancelYad2Job(jobId) {
     return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/cancel`, {});
   }
@@ -428,6 +487,9 @@ export function createApiClient(options = {}) {
     startYad2Collect,
     getYad2Job,
     confirmYad2Human,
+    subscribeYad2Viewport,
+    sendYad2ViewportInput,
+    reloadYad2Viewport,
     cancelYad2Job,
     attachYad2JobStream,
     runYad2Collection,
