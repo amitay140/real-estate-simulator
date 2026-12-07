@@ -1,6 +1,1359 @@
 {
   "schemaVersion": 1,
   "cities": {
+    "28": {
+      "name": "מזכרת בתיה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1333": {
+          "name": "בר לב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "41": {
+      "name": "אליכין",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "990293": {
+          "name": "אליכין",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "154": {
+      "name": "תל מונד",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "221104": {
+          "name": "שכונה 2",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "221109": {
+          "name": "שכונה 8",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "221112": {
+          "name": "שכונה 11",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "168": {
+      "name": "כפר יונה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1496": {
+          "name": "שיכון ב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1661": {
+          "name": "שרונה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1734": {
+          "name": "יפה נוף",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "171": {
+      "name": "פרדסיה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "990624": {
+          "name": "פרדסיה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "182": {
+      "name": "אבן יהודה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "991533": {
+          "name": "שכונת ותיקים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "195": {
+      "name": "קדימה צורן",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "260712": {
+          "name": "נאות שלמה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "260713": {
+          "name": "גבעת מנחם בגין",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "229": {
+      "name": "גני תקווה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "741": {
+          "name": "גבעת סביון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1704": {
+          "name": "מתחם מרכזי",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "249": {
+      "name": "כפר סירקין",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "990821": {
+          "name": "כפר סירקין",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "466": {
+      "name": "בית דגן",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "990418": {
+          "name": "בית דגן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "469": {
+      "name": "קרית עקרון",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "230727": {
+          "name": "נאות הדרים (חבצלת הצעירה)",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "661": {
+      "name": "שער אפרים",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "991020": {
+          "name": "שער אפרים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "681": {
+      "name": "גבעת שמואל",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "357": {
+          "name": "רמת הדר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991424": {
+          "name": "רמת הדקלים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "864": {
+      "name": "בקוע",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "990276": {
+          "name": "בקוע",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "1200": {
+      "name": "מודיעין מכבים רעות",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "90": {
+          "name": "מכבים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "94": {
+          "name": "משואה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "98": {
+          "name": "הנביאים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "99": {
+          "name": "המגינים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "100": {
+          "name": "אבני חן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "672": {
+          "name": "מורשת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "673": {
+          "name": "נופים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "1224": {
+      "name": "כוכב יאיר / צור יגאל",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1102": {
+          "name": "כוכב יאיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "1304": {
+      "name": "שוהם",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "991": {
+          "name": "חמניות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991441": {
+          "name": "הדרים / כ\"א",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "1309": {
+      "name": "אלעד",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "991372": {
+          "name": "אלעד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "2400": {
+      "name": "אור יהודה",
+      "pathSlug": "b52fee7f",
+      "syncedAt": null,
+      "neighborhoods": {
+        "254": {
+          "name": "ההסתדרות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "255": {
+          "name": "קרית גיורא",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "257": {
+          "name": "נווה סביון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "258": {
+          "name": "נווה רבין",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "230725": {
+          "name": "נווה איילון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991422": {
+          "name": "בית בפארק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "2530": {
+      "name": "באר יעקב",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "63": {
+          "name": "רמב\"ם",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1408": {
+          "name": "פארק המושבה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "230716": {
+          "name": "כוכב הצפון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991413": {
+          "name": "צמרות המושבה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "21050028": {
+          "name": "תלמים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "2620": {
+      "name": "קרית אונו",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "247": {
+          "name": "פסגת אונו",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "250": {
+          "name": "הותיקה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "360": {
+          "name": "קיראון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991417": {
+          "name": "המרכז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "2640": {
+      "name": "ראש העין",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1320": {
+          "name": "רמב\"ם",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1325": {
+          "name": "מצפה אפק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1327": {
+          "name": "גבעת טל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1329": {
+          "name": "נווה אפק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1331": {
+          "name": "פסגות אפק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "2650": {
+      "name": "רמת השרון",
+      "pathSlug": "1db42cee",
+      "syncedAt": null,
+      "neighborhoods": {
+        "187": {
+          "name": "גולן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "188": {
+          "name": "אלון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "189": {
+          "name": "הדר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "190": {
+          "name": "נווה רום",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "191": {
+          "name": "נווה מגן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "192": {
+          "name": "נווה רסקו",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "194": {
+          "name": "מורשה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "659": {
+          "name": "נווה גן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "6100": {
+      "name": "בני ברק",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "218": {
+          "name": "יסודות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "219": {
+          "name": "פרדס כץ",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "220": {
+          "name": "נחלת שמעון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "226": {
+          "name": "הפועל המזרחי ד', שיכון ד'",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "227": {
+          "name": "גבעת רוקח",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "370": {
+          "name": "הר שלום",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1480": {
+          "name": "שיכון ההסתדרות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1592": {
+          "name": "שאר העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "992002": {
+          "name": "בני ברק צפון/איילת השחר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "6400": {
+      "name": "הרצליה",
+      "pathSlug": "bf330ba3",
+      "syncedAt": null,
+      "neighborhoods": {
+        "169": {
+          "name": "הרצליה הצעירה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "170": {
+          "name": "הרצליה פיתוח",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1506": {
+          "name": "נווה עמל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1655": {
+          "name": "מרכז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1656": {
+          "name": "הרצליה הירוקה, נווה עובד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991416": {
+          "name": "גליל ים (מתחם הכוכבים)",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "6900": {
+      "name": "כפר סבא",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1283": {
+          "name": "מרכז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1284": {
+          "name": "שיכוני מזרחי",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1285": {
+          "name": "דובדבן הכפר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1289": {
+          "name": "אליעזר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1290": {
+          "name": "מעוז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1291": {
+          "name": "למפרט",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1292": {
+          "name": "קרית ספיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1294": {
+          "name": "ראשונים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1298": {
+          "name": "יוספטל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1302": {
+          "name": "אלי כהן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1303": {
+          "name": "כפר סבא הצעירה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1317": {
+          "name": "ארלוזורוב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1501": {
+          "name": "כפר סבא הירוקה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "7000": {
+      "name": "לוד",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1242": {
+          "name": "נווה נוף, אקדמאים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1243": {
+          "name": "גבעת הזיתים, פסגת לוד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1244": {
+          "name": "אחיסמך",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1252": {
+          "name": "גני אביב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1263": {
+          "name": "שרת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1270": {
+          "name": "בן גוריון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1274": {
+          "name": "רסקו",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1278": {
+          "name": "חב\"ד, נווה אורנים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1710": {
+          "name": "נופי בן שמן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "21030001": {
+          "name": "בעל התניא",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "7200": {
+      "name": "נס ציונה",
+      "pathSlug": "85fd93e3",
+      "syncedAt": null,
+      "neighborhoods": {
+        "1178": {
+          "name": "וואלי, העמק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1181": {
+          "name": "שמורת מליבו",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1185": {
+          "name": "רמת בן צבי",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1186": {
+          "name": "הדרי סמל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1194": {
+          "name": "סביוני נצר סירני",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1198": {
+          "name": "יד אליעזר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1200": {
+          "name": "גני הדר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2207": {
+          "name": "צפון נס ציונה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "7400": {
+      "name": "נתניה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "159": {
+          "name": "נאות שקד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "160": {
+          "name": "רמת אפרים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "161": {
+          "name": "משכנות זבולון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "336": {
+          "name": "נאות הרצל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "337": {
+          "name": "גלי הים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "341": {
+          "name": "קרית השרון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "343": {
+          "name": "עיר ימים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "660": {
+          "name": "נוף הטיילת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "854": {
+          "name": "רמת חן ובן ציון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "855": {
+          "name": "אגמים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1694": {
+          "name": "צפון מזרח מרכז העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1695": {
+          "name": "צפון מערב מרכז העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1696": {
+          "name": "מרכז העיר דרום",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991573": {
+          "name": "קרית המדע",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "7900": {
+      "name": "פתח תקווה",
+      "pathSlug": "7550181d",
+      "syncedAt": null,
+      "neighborhoods": {
+        "216": {
+          "name": "אחדות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "748": {
+          "name": "הדר גנים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "750": {
+          "name": "הדר המושבות החדשה / אם המושבות החדשה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "753": {
+          "name": "כפר גנים א",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "754": {
+          "name": "כפר גנים ב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "755": {
+          "name": "כפר גנים ג",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "756": {
+          "name": "מחנה יהודה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "760": {
+          "name": "נווה עוז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "761": {
+          "name": "נווה גן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "766": {
+          "name": "קרול",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "767": {
+          "name": "קרית אלון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "772": {
+          "name": "קרית מטלון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "773": {
+          "name": "רמת ורבר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2001001": {
+          "name": "המרכז השקט / מרכז העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2001002": {
+          "name": "לב המושבה / מרכז העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "8300": {
+      "name": "ראשון לציון",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "283": {
+          "name": "שיכוני המזרח",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "284": {
+          "name": "קדמת ראשון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "285": {
+          "name": "רמב\"ם",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "287": {
+          "name": "אברמוביץ'",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "288": {
+          "name": "כצנלסון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "289": {
+          "name": "רמז, מערב ותיק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "292": {
+          "name": "נאות שקמה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "293": {
+          "name": "קרית כרמים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "295": {
+          "name": "קרית ראשון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "297": {
+          "name": "נאות אשלים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "326": {
+          "name": "ראשונים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "348": {
+          "name": "שער הים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "349": {
+          "name": "נווה חוף",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "991421": {
+          "name": "נוריות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "8400": {
+      "name": "רחובות",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": "2026-12-07T12:25:30.222Z",
+      "neighborhoods": {
+        "1204": {
+          "name": "רחובות הצעירה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1206": {
+          "name": "קרית משה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1207": {
+          "name": "אפרים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1208": {
+          "name": "רחובות ההולנדית",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1209": {
+          "name": "אבן גבירול",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1211": {
+          "name": "נווה עמית",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1213": {
+          "name": "נווה יהודה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1214": {
+          "name": "מרמורק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1215": {
+          "name": "גבעתי",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1216": {
+          "name": "חבצלת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1217": {
+          "name": "רחובות החדשה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1218": {
+          "name": "אושיות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1219": {
+          "name": "קרית ההגנה",
+          "aliases": [
+            "קריית ההגנה"
+          ],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1220": {
+          "name": "היובל, שרונה",
+          "aliases": [
+            "היובל"
+          ],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1221": {
+          "name": "קרית דוד",
+          "aliases": [
+            "קריית דוד"
+          ],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1222": {
+          "name": "דניה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1223": {
+          "name": "שעריים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1228": {
+          "name": "אבני חן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1234": {
+          "name": "רחובות המדע",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1236": {
+          "name": "מכון ויצמן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1611": {
+          "name": "שאר העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060001": {
+          "name": "א' / צפון מזרח העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060006": {
+          "name": "מיליצ'ן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060007": {
+          "name": "ג' / מרכז מזרח העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060008": {
+          "name": "ד' / מערב מרכז העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060009": {
+          "name": "ב' / צפון מערב העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060010": {
+          "name": "נווה מרמורק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060011": {
+          "name": "סלע",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20060012": {
+          "name": "חצרות המושבה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "20080007": {
+          "name": "פארק הורוביץ",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "8500": {
+      "name": "רמלה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "64": {
+          "name": "קרית האמנים, מצליח",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "80": {
+          "name": "השופטים צפון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "82": {
+          "name": "נווה דוד",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "83": {
+          "name": "נווה מאיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "87": {
+          "name": "גיורא",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "361": {
+          "name": "קרית מנחם בגין",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2001021": {
+          "name": "נאות שמיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
     "8600": {
       "name": "רמת גן",
       "pathSlug": "tel-aviv-area",
@@ -13,6 +1366,153 @@
           ],
           "source": "seed",
           "verifiedAt": "2026-12-07T00:00:00.000Z"
+        }
+      }
+    },
+    "8700": {
+      "name": "רעננה",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "795": {
+          "name": "2008",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "796": {
+          "name": "קזן",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "797": {
+          "name": "מרכז דרום",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "798": {
+          "name": "קרית הפרחים - 2005",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "805": {
+          "name": "קרית אליהו גולומב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "806": {
+          "name": "נווה דוד רמז",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "808": {
+          "name": "נווה זמר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "809": {
+          "name": "נאות שדה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "1504": {
+          "name": "קרית שרת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "9400": {
+      "name": "יהוד מונוסון",
+      "pathSlug": "cc4dd95b",
+      "syncedAt": null,
+      "neighborhoods": {
+        "252": {
+          "name": "נווה מונוסון",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2274": {
+          "name": "קרית ביאליסטוק",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "240301": {
+          "name": "גדות",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "21020001": {
+          "name": "מכב\"י",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "21020005": {
+          "name": "ליבת העיר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        }
+      }
+    },
+    "9700": {
+      "name": "הוד השרון",
+      "pathSlug": "center-and-sharon",
+      "syncedAt": null,
+      "neighborhoods": {
+        "179": {
+          "name": "רמתיים",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "182": {
+          "name": "גיל עמל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "185": {
+          "name": "נווה הדר",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "350": {
+          "name": "רמות מנחם",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "351": {
+          "name": "מגדיאל",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2204": {
+          "name": "גרין פארק החדשה",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
+        },
+        "2001007": {
+          "name": "מתחם 11",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:25:06.901Z"
         }
       }
     }
