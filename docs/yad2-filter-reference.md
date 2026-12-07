@@ -4,15 +4,15 @@ Empirical documentation of Yad2's live Next.js `/realestate/forsale` query param
 
 ## Verified Live Base URL (Ramat Gan — Merkaz HaIr A)
 ```text
-https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&multiCity=8600&multiNeighborhood=1477&propertyCondition=2%2C3%2C5
+https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&minRooms=2.5&maxRooms=4&maxPrice=2700000&maxFloor=4&multiNeighborhood=1477&propertyCondition=2%2C3%2C5
 ```
 
 ## Decoded Query Parameter Dictionary
 | Parameter | Syntax / Example | Meaning | Pinui-Binui Quant Reasoning |
 | :--- | :--- | :--- | :--- |
 | **Path slug** | `/realestate/forsale/tel-aviv-area` | Macro region | Keeps geographic routing clean |
-| `multiCity` | `8600` (comma-separated `%2C`) | **Exact CBS (למ"ס) settlement code** (`8600` = Ramat Gan, `5000` = Tel Aviv) | Matches `over.org.il` settlement codes 1-to-1 |
-| `multiNeighborhood` | `1477` or `1477%2C235` (comma-separated) | Yad2 internal neighborhood IDs (`1477` = *Merkaz HaIr A*, `235` = second Ramat Gan neighborhood) | Restricts sweep to 1–3 target neighborhoods in a single search |
+| `multiCity` | `8600` (comma-separated `%2C`) | **Exact CBS (למ"ס) settlement code** (`8600` = Ramat Gan, `5000` = Tel Aviv). **Use only for whole-city sweeps — do NOT combine with `multiNeighborhood`!** | Matches `over.org.il` settlement codes 1-to-1; combining `multiCity` + `multiNeighborhood` produces an OR union on Yad2 |
+| `multiNeighborhood` | `1477` or `1477%2C235` (comma-separated) | Globally unique Yad2 internal neighborhood IDs (`1477` = *Merkaz HaIr A*, `235` = *HaGefen*). Send **without** `multiCity` when filtering specific neighborhoods | Restricts sweep strictly to target neighborhoods without pulling whole-city ads |
 | `priceOnly` | `1` | Hide listings without an asking price (`עם מחיר בלבד`) | Eliminates unrankable price-hidden ads before capture |
 | `sort` | `price-asc` | Sort results cheapest-first (`מחיר - מהנמוך לגבוה`) | Puts 100% of Grade A/B undervalued candidates into **Pages 1–3** so you skip expensive tail pages |
 | `property` | `1` (comma-separated `%2C`) | `1` = Standard Apartment (`דירה`) | Excludes penthouses, duplexes, garden/roof units & houses that distort Standard-21 PB math |

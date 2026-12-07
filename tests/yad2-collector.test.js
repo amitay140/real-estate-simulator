@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createAppDb } from '../src/server/db.js';
 import { createServerLogger } from '../src/server/logger.js';
 import { createAppServer } from '../src/server/index.js';
-import { createYad2Collector, DEFAULT_COLLECTOR_CONFIG } from '../src/server/yad2-collector.js';
+import { createYad2Collector, DEFAULT_COLLECTOR_CONFIG, sanitizeSavedSearches } from '../src/server/yad2-collector.js';
 
 const tempDirs = [];
 
@@ -1185,6 +1185,149 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
     expect(forceDone.status).toBe('completed');
     expect(forceDone.syncSummary?.alreadySynced).toBe(false);
     expect(autocompleteCalls).toBe(autoBeforeShortCircuit + 1);
+
+    await collector.close();
+    db.close();
+  });
+
+  it('Guards Pass 1 by multiNeighborhood ID + expanded aliases (blocking OR-union leakage from DB & Pass 2) and preserves saved search cityCode', async () => {
+    const savedPreserved = sanitizeSavedSearches([
+      {
+        id: 's_1477',
+        label: 'רמת גן · מרכז העיר א',
+        url: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiNeighborhood=1477&priceOnly=1&sort=price-asc',
+        cityCode: 8600,
+        cityName: 'רמת גן',
+        neighbourhoodFilter: []
+      }
+    ]);
+    expect(savedPreserved[0]).toMatchObject({ cityCode: 8600, cityName: 'רמת גן' });
+
+    const dir = makeTempDir();
+    fs.mkdirSync(path.join(dir, 'config'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'config/yad2-locations.json'), JSON.stringify({
+      schemaVersion: 1,
+      cities: {
+        '8600': {
+          name: 'רמת גן',
+          pathSlug: 'tel-aviv-area',
+          syncedAt: '2026-12-08T00:00:00.000Z',
+          neighborhoods: {
+            '1477': {
+              name: 'שכונת חשמונאים, מרכז העיר א',
+              aliases: ['מרכז העיר א'],
+              source: 'autocomplete',
+              verifiedAt: '2026-12-08T00:00:00.000Z'
+            },
+            '237': {
+              name: 'נגבה',
+              aliases: [],
+              source: 'autocomplete',
+              verifiedAt: '2026-12-08T00:00:00.000Z'
+            }
+          }
+        }
+      }
+    }, null, 2));
+
+    const db = createAppDb({ dbPath: path.join(dir, 'guard_nb.db') });
+    const harness = createMockPlaywrightHarness((url) => {
+      if (url.includes('/realestate/forsale')) {
+        return {
+          status: 200,
+          snapshot: {
+            nextDataText: JSON.stringify({
+              props: {
+                pageProps: {
+                  dehydratedState: {
+                    queries: [{
+                      state: {
+                        data: {
+                          feed: {
+                            private: [
+                              // Matching by ID 1477 -> MUST KEEP
+                              {
+                                token: 'keep_id_1477',
+                                price: 2100000,
+                                address: { city: { id: 8600, text: 'רמת גן' }, neighborhood: { id: 1477, text: 'שכונת חשמונאים, מרכז העיר א' }, street: { text: 'ביאליק' }, house: { number: 12 } },
+                                additionalDetails: { roomsCount: 3, squareMeter: 70 }
+                              },
+                              // Matching via alias text without numeric ID -> MUST KEEP
+                              {
+                                token: 'keep_alias_dom',
+                                price: 2150000,
+                                address: { city: { id: 8600, text: 'רמת גן' }, neighborhood: { text: 'שכונת חשמונאים' }, street: { text: 'הרוא"ה' }, house: { number: 3 } },
+                                additionalDetails: { roomsCount: 3, squareMeter: 68 }
+                              },
+                              // Out-of-neighborhood leak (id 237 / נגבה) from an OR-union URL -> MUST DROP from DB & Pass 2
+                              {
+                                token: 'drop_negba_237',
+                                price: 1950000,
+                                address: { city: { id: 8600, text: 'רמת גן' }, neighborhood: { id: 237, text: 'נגבה' }, street: { text: 'נגבה' }, house: { number: 5 } },
+                                additionalDetails: { roomsCount: 3, squareMeter: 66 }
+                              }
+                            ]
+                          },
+                          pagination: { currentPage: 1, totalPages: 1, totalResults: 3 }
+                        }
+                      }
+                    }]
+                  }
+                }
+              }
+            }),
+            title: 'יד2 דירות למכירה',
+            bodyText: '',
+            feedCards: [],
+            itemAnchors: [],
+            paginationItems: [],
+            hasChallengeWidget: false,
+            hasLoginForm: false
+          }
+        };
+      }
+      // Pass 2 detail pages
+      return {
+        status: 200,
+        snapshot: {
+          nextDataText: JSON.stringify({ props: { pageProps: { dehydratedState: { queries: [] } } } }),
+          title: 'מודעה יד2',
+          bodyText: 'דירה משופצת',
+          descriptionTexts: { testIdDesc: 'תיאור דירה בביאליק' },
+          feedCards: [],
+          itemAnchors: [],
+          paginationItems: [],
+          hasChallengeWidget: false,
+          hasLoginForm: false
+        }
+      };
+    });
+
+    const collector = createYad2Collector({
+      db,
+      rootDir: dir,
+      settleTimeoutMs: 0,
+      sleepImpl: async () => {},
+      autoGitCommit: false,
+      launchBrowserSessionImpl: harness.launchBrowserSessionImpl,
+      captureDomSnapshotImpl: harness.captureDomSnapshotImpl,
+      notifyHumanImpl: () => {}
+    });
+    collector.saveConfig({ config: { includePass2: true, headless: true } });
+
+    // Legacy OR-union URL (multiCity=8600&multiNeighborhood=1477) with EMPTY neighbourhoodFilter must still drop נגבה!
+    const startRes = collector.startCollect({
+      searchTargets: [{
+        url: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc',
+        neighbourhoodFilter: []
+      }]
+    });
+    const done = await waitForJobTerminal(collector, startRes.jobId);
+    expect(done.status).toBe('completed');
+
+    expect(db.getListings().map((l) => l.sourceId).sort()).toEqual(['keep_alias_dom', 'keep_id_1477']);
+    expect(harness.visits.some((u) => u.includes('drop_negba_237'))).toBe(false);
+    expect(harness.visits.some((u) => u.includes('keep_id_1477'))).toBe(true);
 
     await collector.close();
     db.close();

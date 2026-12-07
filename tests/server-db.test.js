@@ -990,7 +990,7 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
     }
   });
 
-  it('DELETE /api/listings supports scoped canonicalIds removal without wiping other cities or searchMeta', async () => {
+  it('DELETE /api/listings supports scoped canonicalIds & searchKeys removal and auto-wipes searchMeta when 0 listings remain', async () => {
     const dir = makeTempDir();
     const distDir = path.join(dir, 'dist');
     fs.mkdirSync(distDir, { recursive: true });
@@ -999,29 +999,36 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
     db.upsertListings([
       { canonicalId: 'yad2:rg_1', sourceId: 'rg_1', city: 'רמת גן', street: 'ביאליק', price: 2100000, sqm: 68, rooms: 3 },
       { canonicalId: 'yad2:rh_1', sourceId: 'rh_1', city: 'רחובות', street: 'הרצל', price: 1850000, sqm: 72, rooms: 3 }
-    ], { 'search_rg': { searchKey: 'search_rg', totalResults: 1 } });
+    ], {
+      'search_rg': { searchKey: 'search_rg', totalResults: 1, capturedPages: [1] },
+      'search_rh': { searchKey: 'search_rh', totalResults: 6, capturedPages: [1, 2] }
+    });
 
     const srv = createAppServer({ db, distDir, skipBuildCheck: true, logFile: path.join(dir, 'app.jsonl'), port: 0, host: '127.0.0.1', rootDir: dir });
     const started = await srv.start();
     const base = started.url;
 
     try {
+      // 1. Scoped delete of Rehovot with its searchKey removes ONLY rh_1 and search_rh while keeping Ramat Gan
       const delScoped = await fetch(`${base}/api/listings`, {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json', Origin: base },
-        body: JSON.stringify({ canonicalIds: ['yad2:rh_1'] })
+        body: JSON.stringify({ canonicalIds: ['yad2:rh_1'], searchKeys: ['search_rh'] })
       });
       expect(delScoped.status).toBe(200);
       const bodyScoped = await delScoped.json();
       expect(bodyScoped.removedCount).toBe(1);
       expect(db.getListings().map((l) => l.canonicalId)).toEqual(['yad2:rg_1']);
       expect(db.getRankerMeta().searchMeta?.search_rg).toBeTruthy();
+      expect(db.getRankerMeta().searchMeta?.search_rh).toBeUndefined();
 
-      const delAll = await fetch(`${base}/api/listings`, {
+      // 2. Scoped delete of the LAST remaining listing auto-wipes all residual searchMeta
+      const delLastScoped = await fetch(`${base}/api/listings`, {
         method: 'DELETE',
-        headers: { Origin: base }
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ canonicalIds: ['yad2:rg_1'] })
       });
-      expect(delAll.status).toBe(200);
+      expect(delLastScoped.status).toBe(200);
       expect(db.getListings()).toEqual([]);
       expect(db.getRankerMeta().searchMeta).toEqual({});
     } finally {

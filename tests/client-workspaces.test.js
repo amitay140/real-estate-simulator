@@ -542,10 +542,10 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
       enableServerLogs: false
     });
 
-    // 1. Search URL must be valid https://www.yad2.co.il/... (not [object Object])
+    // 1. Search URL must be valid https://www.yad2.co.il/... (not [object Object]) and omit multiCity when multiNeighborhood is set
     const activeUrl = app.dealRankerUI.getActiveYad2SearchUrl();
     expect(activeUrl.startsWith('https://www.yad2.co.il/')).toBe(true);
-    expect(activeUrl).toContain('multiCity=8600');
+    expect(activeUrl).not.toContain('multiCity=');
     expect(activeUrl).toContain('multiNeighborhood=1477');
     expect(activeUrl).toContain('propertyCondition=2%2C3%2C5');
 
@@ -1523,6 +1523,98 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     await drUi.syncCityLocations({ forceRefresh: true });
     expect(syncCalls).toHaveLength(2);
     expect(syncCalls[1].forceRefresh).toBe(true);
+
+    drUi.destroy();
+  });
+
+  it('Workspace 3: Progress banner never falls back to stale other-city searchMeta, and scoped Clear prunes matching searchMeta keys cleanly', () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { document: doc } = dom.window;
+    const clearedCalls = [];
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      document: doc,
+      window: dom.window,
+      onClearListings: (opts) => clearedCalls.push(opts || { all: true })
+    });
+    drUi.init();
+
+    const rgUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiNeighborhood=1477&priceOnly=1&sort=price-asc&maxPrice=2700000&minRooms=2.5&maxRooms=4&maxFloor=4&propertyCondition=2%2C3%2C5';
+    const rgKey = Yad2PassiveParser.normalizeSearchKey(rgUrl);
+    const rhUrl = 'https://www.yad2.co.il/realestate/forsale/center-and-sharon?property=1&multiCity=8400&priceOnly=1&sort=price-asc&maxPrice=2700000&minRooms=2.5&maxRooms=3&maxFloor=4&propertyCondition=2%2C3%2C5';
+    const rhKey = Yad2PassiveParser.normalizeSearchKey(rhUrl);
+
+    // Seed Rehovot + Ramat Gan listings and Rehovot 6-page searchMeta while active UI defaults to Ramat Gan (unscanned first!)
+    drUi.hydrate({
+      rankerMeta: {
+        searchCity: 'רמת גן',
+        searchCityCode: 8600,
+        searchNeighbourhoods: ['מרכז העיר א'],
+        lastSearchKey: rhKey,
+        searchMeta: {
+          [rhKey]: {
+            searchKey: rhKey,
+            url: rhUrl,
+            totalResults: 159,
+            totalPages: 6,
+            capturedPages: [1, 2, 3, 4, 5, 6],
+            updatedAt: '2026-12-07T12:27:39.540Z'
+          }
+        },
+        cityBenchmarks: { 'רמת גן': 42000, 'רחובות': 28000 }
+      },
+      yad2Collector: {
+        locations: {
+          schemaVersion: 1,
+          cities: {
+            '8600': {
+              name: 'רמת גן',
+              pathSlug: 'tel-aviv-area',
+              syncedAt: '2026-12-08T00:00:00.000Z',
+              neighborhoods: { '1477': { name: 'מרכז העיר א', aliases: [], source: 'autocomplete', verifiedAt: '2026-12-08T00:00:00.000Z' } }
+            }
+          },
+          catalog: { '8600': { 'מרכז העיר א': 1477 } }
+        }
+      },
+      listings: [
+        { canonicalId: 'yad2:rg1', sourceId: 'rg1', city: 'רמת גן', neighbourhood: 'מרכז העיר א', street: 'ביאליק', houseNumber: '1', price: 2000000, sqm: 70, rooms: 3 },
+        { canonicalId: 'yad2:rh1', sourceId: 'rh1', city: 'רחובות', neighbourhood: 'שעריים', street: 'הרצל', houseNumber: '5', price: 1800000, sqm: 70, rooms: 3 }
+      ]
+    });
+
+    // Active picker is Ramat Gan (not yet scanned) -> MUST show 0 pages, never Rehovot's "6 עמודים · 159 תוצאות"!
+    const progBefore = doc.getElementById('dr-search-progress')?.innerHTML || '';
+    expect(progBefore).toContain('נסרקו 0 עמודים');
+    expect(progBefore).not.toContain('159 תוצאות');
+    expect(progBefore).not.toContain('(נסרק)');
+
+    // Now simulate scanning Ramat Gan page 1
+    drUi.importRawListings([], 'collector', {
+      [rgKey]: {
+        searchKey: rgKey,
+        url: rgUrl,
+        totalResults: 23,
+        totalPages: 1,
+        capturedPages: [1],
+        updatedAt: '2026-12-08T00:15:00.000Z'
+      }
+    });
+    expect(doc.getElementById('dr-search-progress')?.innerHTML).toContain('נסרקו 1 עמודים');
+    expect(doc.getElementById('dr-search-progress')?.innerHTML).toContain('עמ׳ 1 (נסרק)');
+
+    // Scoped clear on active Ramat Gan scope removes rgKey from searchMeta & resets banner while preserving rhKey (since rh1 still remains!)
+    drUi.setViewScope('active');
+    drUi.clearAllListings();
+    expect(clearedCalls[0]).toEqual({ canonicalIds: ['yad2:rg1'], searchKeys: [rgKey] });
+    expect(drUi.getState().searchMeta[rgKey]).toBeUndefined();
+    expect(drUi.getState().searchMeta[rhKey]).toBeTruthy();
+    expect(doc.getElementById('dr-search-progress')?.innerHTML).toContain('נסרקו 0 עמודים');
+    expect(doc.getElementById('dr-search-progress')?.innerHTML).not.toContain('(נסרק)');
 
     drUi.destroy();
   });

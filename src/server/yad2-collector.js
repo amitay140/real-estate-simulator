@@ -34,7 +34,7 @@ import {
   extractLocationsFromAutocompletePayloads,
   listCityNeighborhoodEntries
 } from '../core/yad2-locations.js';
-import { normalizeListing } from '../core/deal-ranker.js';
+import { expandSelectedNeighbourhoodTerms, normalizeListing } from '../core/deal-ranker.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createHumanGateViewport } from './human-gate-viewport.js';
 
@@ -156,12 +156,16 @@ export function sanitizeSavedSearches(rawSearches, options = {}) {
 
     const label = (typeof item === 'object' && item?.label ? String(item.label).trim() : '') || `חיפוש יד2 #${out.length + 1}`;
     const id = (typeof item === 'object' && item?.id ? String(item.id).trim() : '') || `srch_${out.length + 1}`;
+    const rawCityCode = typeof item === 'object' && item?.cityCode !== undefined ? Math.round(Number(item.cityCode) || 0) : 0;
+    const rawCityName = typeof item === 'object' && item?.cityName ? String(item.cityName).trim().slice(0, 80) : '';
     out.push({
       id,
       label,
       url,
       enabled: typeof item === 'object' && item?.enabled !== undefined ? Boolean(item.enabled) : true,
       neighbourhoodFilter: sanitizeNeighbourhoodFilter(typeof item === 'object' ? item?.neighbourhoodFilter : null),
+      ...(rawCityCode > 0 ? { cityCode: rawCityCode } : {}),
+      ...(rawCityName ? { cityName: rawCityName } : {}),
       addedAt: (typeof item === 'object' && item?.addedAt) || new Date().toISOString()
     });
   }
@@ -305,6 +309,103 @@ async function defaultCaptureDomSnapshot(page) {
       hasChallengeWidget,
       hasLoginForm
     };
+  });
+}
+
+/**
+ * Extracts positive numeric Yad2 neighborhood IDs from parsed query parameters.
+ * @param {Record<string, any>|null|undefined} parsedParams
+ * @returns {Set<number>}
+ */
+function parseUrlNeighborhoodIds(parsedParams) {
+  const nbRaw = String(parsedParams?.multiNeighborhood ?? parsedParams?.neighborhood ?? '').trim();
+  /** @type {Set<number>} */
+  const ids = new Set();
+  if (!nbRaw) return ids;
+  const parts = nbRaw.split(/,|%2C/i);
+  for (let i = 0; i < parts.length; i++) {
+    const n = Math.round(Number(parts[i].trim()) || 0);
+    if (n > 0) ids.add(n);
+  }
+  return ids;
+}
+
+/**
+ * Infers single CBS city code from URL query params or catalog neighborhood ownership.
+ * @param {Record<string, any>|null|undefined} parsedParams
+ * @param {Record<string, any>} locationsCities
+ * @returns {number}
+ */
+function inferCityCodeFromUrlOrLocations(parsedParams, locationsCities) {
+  const rawCity = String(parsedParams?.multiCity ?? parsedParams?.city ?? '').trim();
+  if (rawCity) {
+    const parts = rawCity.split(/,|%2C/i).map((s) => Math.round(Number(s.trim()) || 0)).filter((n) => n > 0);
+    if (parts.length === 1) return parts[0];
+  }
+  const nbIds = parseUrlNeighborhoodIds(parsedParams);
+  if (nbIds.size === 0 || !locationsCities || typeof locationsCities !== 'object') return 0;
+  for (const nbId of nbIds) {
+    const idKey = String(nbId);
+    for (const [cCode, cityObj] of Object.entries(locationsCities)) {
+      if (cityObj?.neighborhoods?.[idKey]) {
+        const codeNum = Math.round(Number(cCode) || 0);
+        if (codeNum > 0) return codeNum;
+      }
+    }
+  }
+  return 0;
+}
+
+function findNeighborhoodEntry(locationsCities, targetCityCode, nbId) {
+  if (!locationsCities || typeof locationsCities !== 'object') return null;
+  const idKey = String(nbId);
+  const cityKey = targetCityCode > 0 ? String(targetCityCode) : '';
+  if (cityKey && locationsCities[cityKey]?.neighborhoods?.[idKey]) {
+    return locationsCities[cityKey].neighborhoods[idKey];
+  }
+  for (const cityObj of Object.values(locationsCities)) {
+    if (cityObj?.neighborhoods?.[idKey]) {
+      return cityObj.neighborhoods[idKey];
+    }
+  }
+  return null;
+}
+
+function filterPass1ListingsByArea(listings, { urlNbIds, nbFilter, targetCityCode, locationsCities }) {
+  const list = Array.isArray(listings) ? listings : [];
+  const hasIds = urlNbIds instanceof Set && urlNbIds.size > 0;
+  const filters = Array.isArray(nbFilter) ? nbFilter : [];
+  if (!hasIds && filters.length === 0) return list;
+
+  /** @type {Set<string>} */
+  const allowedTerms = new Set(
+    expandSelectedNeighbourhoodTerms(filters, targetCityCode, locationsCities || {})
+  );
+  if (hasIds) {
+    for (const nbId of urlNbIds) {
+      const entry = findNeighborhoodEntry(locationsCities, targetCityCode, nbId);
+      if (entry && typeof entry === 'object') {
+        if (entry.name) allowedTerms.add(String(entry.name).trim());
+        if (Array.isArray(entry.aliases)) {
+          for (let i = 0; i < entry.aliases.length; i++) {
+            const alias = String(entry.aliases[i] || '').trim();
+            if (alias) allowedTerms.add(alias);
+          }
+        }
+      }
+    }
+  }
+  const termList = Array.from(allowedTerms).filter(Boolean);
+
+  return list.filter((l) => {
+    const listingNbId = Math.round(Number(l?.neighbourhoodId) || 0);
+    if (hasIds && listingNbId > 0) {
+      return urlNbIds.has(listingNbId);
+    }
+    if (termList.length > 0) {
+      return matchesNeighbourhoodFilter(l?.neighbourhood, termList);
+    }
+    return true;
   });
 }
 
@@ -1721,14 +1822,20 @@ export function createYad2Collector(options = {}) {
           }
 
           const { extracted } = gateRes;
-          const keptListings = nbFilter.length > 0
-            ? extracted.listings.filter((l) => matchesNeighbourhoodFilter(l.neighbourhood, nbFilter))
-            : extracted.listings;
+          const urlNbIds = parseUrlNeighborhoodIds(parsedBase?.params);
+          const targetMeta = job.searchTargets?.[sIdx];
+          const cfgCities = locationStore.getConfig().cities || {};
+          const targetCityCode = Number(targetMeta?.cityCode) || inferCityCodeFromUrlOrLocations(parsedBase?.params, cfgCities) || 0;
+          const keptListings = filterPass1ListingsByArea(extracted.listings, {
+            urlNbIds,
+            nbFilter,
+            targetCityCode,
+            locationsCities: cfgCities
+          });
           try {
-            const cityCodes = String(parsedBase?.params?.multiCity ?? '').split(/,|%2C/i).filter(Boolean);
             const fallbackSlug = extractPathSlugFromUrl(targetPageUrl || baseSearchUrl);
             const pairs = extractNeighbourhoodIdPairs(extracted.listings, {
-              fallbackCityCode: cityCodes.length === 1 ? Number(cityCodes[0]) : null,
+              fallbackCityCode: targetCityCode || null,
               searchUrl: baseSearchUrl
             }).map((p) => ({ ...p, pathSlug: fallbackSlug }));
             mergeNeighbourhoodCatalog(pairs);
@@ -2038,12 +2145,13 @@ export function createYad2Collector(options = {}) {
     const runConfig = rOpts.config ? sanitizeCollectorConfig(rOpts.config, baseCfg) : baseCfg;
 
     const saved = getSavedSearches();
+    const locCities = locationStore.getConfig().cities || {};
     let candidateTargets = [];
     if (Array.isArray(rOpts.searchTargets) && rOpts.searchTargets.length > 0) {
       candidateTargets = rOpts.searchTargets.map((t) => {
         const url = String(t?.url || '').trim();
         const parsed = parseSearchUrlParams(url);
-        const inferredCity = Number(t?.cityCode) || Number(parsed?.params?.multiCity) || 0;
+        const inferredCity = Number(t?.cityCode) || inferCityCodeFromUrlOrLocations(parsed?.params, locCities) || 0;
         return {
           url,
           neighbourhoodFilter: sanitizeNeighbourhoodFilter(t?.neighbourhoodFilter),
@@ -2056,7 +2164,7 @@ export function createYad2Collector(options = {}) {
         .map((u) => {
           const url = String(u || '').trim();
           const parsed = parseSearchUrlParams(url);
-          const inferredCity = Number(parsed?.params?.multiCity) || 0;
+          const inferredCity = inferCityCodeFromUrlOrLocations(parsed?.params, locCities) || 0;
           return {
             url,
             neighbourhoodFilter: [],
@@ -2070,12 +2178,12 @@ export function createYad2Collector(options = {}) {
         .filter((s) => s.enabled !== false)
         .map((s) => {
           const parsed = parseSearchUrlParams(s.url);
-          const inferredCity = Number(parsed?.params?.multiCity) || 0;
+          const inferredCity = Number(s.cityCode) || inferCityCodeFromUrlOrLocations(parsed?.params, locCities) || 0;
           return {
             url: s.url,
             neighbourhoodFilter: s.neighbourhoodFilter || [],
             cityCode: Number.isFinite(inferredCity) && inferredCity > 0 ? Math.round(inferredCity) : 0,
-            cityName: ''
+            cityName: String(s.cityName || '').trim()
           };
         });
     }

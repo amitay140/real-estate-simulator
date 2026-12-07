@@ -563,14 +563,18 @@ export function createAppServer(options = {}) {
 
       if (method === 'DELETE' && pathname === '/api/listings') {
         const body = await readJsonBody(req);
-        const delRes = Array.isArray(body?.canonicalIds)
-          ? db.clearListings({ canonicalIds: body.canonicalIds })
+        const isScoped = Boolean(body && (Array.isArray(body.canonicalIds) || Array.isArray(body.searchKeys)));
+        const delRes = isScoped
+          ? db.clearListings({
+              canonicalIds: Array.isArray(body.canonicalIds) ? body.canonicalIds : [],
+              searchKeys: Array.isArray(body.searchKeys) ? body.searchKeys : []
+            })
           : db.clearListings();
         logger.info('server', 'listings_cleared', {
-          ...delRes,
-          scoped: Array.isArray(body?.canonicalIds)
+          removedCount: delRes.removedCount,
+          scoped: isScoped
         });
-        sendJson(res, 200, { ok: true, removedCount: delRes.removedCount });
+        sendJson(res, 200, { ok: true, removedCount: delRes.removedCount, searchMeta: delRes.searchMeta || {} });
         return;
       }
 

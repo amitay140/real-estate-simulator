@@ -183,6 +183,7 @@ export function createAppDb(options = {}) {
 
   const stmtDeleteAllListings = db.prepare('DELETE FROM listings');
   const stmtDeleteListingById = db.prepare('DELETE FROM listings WHERE canonical_id = ?');
+  const stmtCountListings = db.prepare('SELECT COUNT(*) AS cnt FROM listings');
 
   const stmtGetParcel = db.prepare('SELECT addr_key, parcel_key, cached_at, payload_json FROM parcel_cache WHERE addr_key = ?');
   const stmtSetParcel = db.prepare(`
@@ -433,20 +434,56 @@ export function createAppDb(options = {}) {
   }
 
   /**
-   * Clears either all listings or a targeted subset by canonical ID.
-   * @param {{ canonicalIds?: string[] } | null} [options]
+   * Clears either all listings or a targeted subset by canonical ID (plus optional matching searchMeta keys).
+   * @param {{ canonicalIds?: string[], searchKeys?: string[] } | null} [options]
    */
   function clearListings(options = null) {
-    if (options && Array.isArray(options.canonicalIds)) {
-      const ids = options.canonicalIds.map((id) => String(id || '').trim()).filter(Boolean);
-      if (ids.length === 0) return { removedCount: 0 };
+    if (options && (Array.isArray(options.canonicalIds) || Array.isArray(options.searchKeys))) {
+      const ids = Array.isArray(options.canonicalIds)
+        ? options.canonicalIds.map((id) => String(id || '').trim()).filter(Boolean)
+        : [];
+      const searchKeys = Array.isArray(options.searchKeys)
+        ? options.searchKeys.map((k) => String(k || '').trim()).filter(Boolean)
+        : [];
+      if (ids.length === 0 && searchKeys.length === 0) {
+        const currentMeta = getAppState('ranker_meta') || {};
+        return { removedCount: 0, searchMeta: currentMeta.searchMeta || {} };
+      }
       return runTransaction(() => {
         let removedCount = 0;
         for (let i = 0; i < ids.length; i++) {
           const r = stmtDeleteListingById.run(ids[i]);
           removedCount += Number(r.changes || 0);
         }
-        return { removedCount };
+        const remainingCount = Number(stmtCountListings.get()?.cnt || 0);
+        const currentMeta = getAppState('ranker_meta') || {};
+        const prevSearchMeta = currentMeta.searchMeta && typeof currentMeta.searchMeta === 'object'
+          ? currentMeta.searchMeta
+          : {};
+        let nextSearchMeta = prevSearchMeta;
+        let metaChanged = false;
+
+        if (remainingCount === 0) {
+          if (Object.keys(prevSearchMeta).length > 0) {
+            nextSearchMeta = {};
+            metaChanged = true;
+          }
+        } else if (searchKeys.length > 0) {
+          const cloned = { ...prevSearchMeta };
+          for (let i = 0; i < searchKeys.length; i++) {
+            if (searchKeys[i] in cloned) {
+              delete cloned[searchKeys[i]];
+              metaChanged = true;
+            }
+          }
+          if (metaChanged) nextSearchMeta = cloned;
+        }
+
+        if (metaChanged) {
+          const now = new Date().toISOString();
+          stmtSetAppState.run('ranker_meta', JSON.stringify({ ...currentMeta, searchMeta: nextSearchMeta }), now);
+        }
+        return { removedCount, searchMeta: nextSearchMeta };
       });
     }
     return runTransaction(() => {
@@ -456,7 +493,7 @@ export function createAppDb(options = {}) {
         const now = new Date().toISOString();
         stmtSetAppState.run('ranker_meta', JSON.stringify({ ...currentMeta, searchMeta: {} }), now);
       }
-      return { removedCount: Number(res.changes || 0) };
+      return { removedCount: Number(res.changes || 0), searchMeta: {} };
     });
   }
 

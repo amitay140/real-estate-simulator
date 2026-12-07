@@ -244,7 +244,8 @@ export function extractPathSlugFromUrl(pageUrl) {
 }
 
 /**
- * Builds a Yad2 for-sale search URL for a city (CBS code), optional Yad2 neighbourhood IDs, and optional regional pathSlug.
+ * Builds a Yad2 for-sale search URL for a city (CBS code) OR specific Yad2 neighbourhood IDs, plus optional regional pathSlug.
+ * Note: Yad2's multi-select search unions `multiCity` + `multiNeighborhood` (OR), so `multiCity` is omitted when `neighbourhoodIds` are present.
  * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string>, pathSlug?: string }} [opts]
  */
 export function buildAreaSearchUrl(opts = {}) {
@@ -256,9 +257,10 @@ export function buildAreaSearchUrl(opts = {}) {
   const slug = (rawSlug && rawSlug !== 'item' && rawSlug !== 'map' && /^[a-z0-9-]+$/.test(rawSlug))
     ? `/${rawSlug}`
     : '';
-  let url = `https://www.yad2.co.il/realestate/forsale${slug}?property=1&multiCity=${code}`;
-  if (ids.length > 0) url += `&multiNeighborhood=${ids.join('%2C')}`;
-  return url + '&priceOnly=1&sort=price-asc';
+  const locationParam = ids.length > 0
+    ? `multiNeighborhood=${ids.join('%2C')}`
+    : `multiCity=${code}`;
+  return `https://www.yad2.co.il/realestate/forsale${slug}?property=1&${locationParam}&priceOnly=1&sort=price-asc`;
 }
 
 /**
@@ -313,10 +315,10 @@ export function extractNeighbourhoodIdPairs(listings, opts = {}) {
   }
 
   const info = opts?.searchUrl ? parseSearchUrlParams(opts.searchUrl) : null;
-  const nbIds = String(info?.params?.multiNeighborhood ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
-  const cities = String(info?.params?.multiCity ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
-  if (nbIds.length === 1 && cities.length === 1) {
-    const code = toPositiveIntOrNull(cities[0]);
+  const nbIds = String(info?.params?.multiNeighborhood ?? info?.params?.neighborhood ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
+  const cities = String(info?.params?.multiCity ?? info?.params?.city ?? '').split(/,|%2C/i).map((s) => s.trim()).filter(Boolean);
+  const inferredCode = cities.length === 1 ? toPositiveIntOrNull(cities[0]) : fallback;
+  if (nbIds.length === 1 && inferredCode) {
     const id = toPositiveIntOrNull(nbIds[0]);
     const firsts = new Set();
     let firstRaw = '';
@@ -327,7 +329,7 @@ export function extractNeighbourhoodIdPairs(listings, opts = {}) {
       firsts.add(normalizeNeighbourhoodName(first));
       if (!firstRaw) firstRaw = first;
     }
-    if (code && id && firsts.size === 1 && firstRaw) add(code, firstRaw, id);
+    if (inferredCode && id && firsts.size === 1 && firstRaw) add(inferredCode, firstRaw, id);
   }
   return Array.from(out.values());
 }

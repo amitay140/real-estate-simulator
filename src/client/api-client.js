@@ -69,8 +69,12 @@ export function createApiClient(options = {}) {
   }
 
   function clearListings(clearOpts = null) {
-    if (clearOpts && Array.isArray(clearOpts.canonicalIds)) {
-      return requestJson('DELETE', '/api/listings', { canonicalIds: clearOpts.canonicalIds });
+    if (clearOpts && (Array.isArray(clearOpts.canonicalIds) || Array.isArray(clearOpts.searchKeys))) {
+      /** @type {{ canonicalIds?: string[], searchKeys?: string[] }} */
+      const payload = {};
+      if (Array.isArray(clearOpts.canonicalIds)) payload.canonicalIds = clearOpts.canonicalIds;
+      if (Array.isArray(clearOpts.searchKeys)) payload.searchKeys = clearOpts.searchKeys;
+      return requestJson('DELETE', '/api/listings', payload);
     }
     return requestJson('DELETE', '/api/listings');
   }

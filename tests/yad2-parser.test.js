@@ -442,8 +442,9 @@ describe('Yad2Parser — area search helpers', () => {
   });
 
   it('builds area URL and resolves IDs from catalog with city-wide fallback', () => {
-    expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 8600, neighbourhoodIds: [1477, 235] }))
-      .toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc');
+    const nbUrl = Yad2Parser.buildAreaSearchUrl({ cityCode: 8600, neighbourhoodIds: [1477, 235] });
+    expect(nbUrl).toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc');
+    expect(nbUrl).not.toContain('multiCity=');
     expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 5000 })).toContain('multiCity=5000&priceOnly=1');
     const catalog = { 8600: { 'מרכז העיר א': 1477, 'הגפן': 235 } };
     expect(Yad2Parser.resolveAreaSearch({ cityCode: 8600, selectedNames: [], catalog }))
@@ -465,5 +466,9 @@ describe('Yad2Parser — area search helpers', () => {
     expect(Yad2Parser.extractNeighbourhoodIdPairs(
       [{ neighbourhood: 'מרכז העיר א' }, { neighbourhood: 'הגפן' }], { searchUrl: url }
     )).toEqual([]);
+    expect(Yad2Parser.extractNeighbourhoodIdPairs(
+      [{ neighbourhood: 'מרכז העיר א' }],
+      { searchUrl: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?multiNeighborhood=1477', fallbackCityCode: 8600 }
+    )).toEqual([{ cityCode: 8600, name: 'מרכז העיר א', yad2Id: 1477 }]);
   });
 });

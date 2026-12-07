@@ -9,7 +9,7 @@ import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
 import { createHumanGateModal } from '../human-gate-modal.js';
 import { getCitySyncStatus, getCityUnmappedOverNames } from '../../core/yad2-locations.js';
 
-const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
+const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
 
 /** Known Yad2 neighbourhood IDs (city CBS code -> name -> Yad2 ID); extended automatically from scans. */
 const SEED_NEIGHBOURHOOD_CATALOG = { '8600': { 'מרכז העיר א': 1477 } };
@@ -782,19 +782,119 @@ export function createDealRankerUI(deps = {}) {
     emitMetaChanged();
   }
 
+  function resolveCityCodeByNeighborhoodId(nbId) {
+    const idNum = Math.round(Number(nbId) || 0);
+    if (!idNum) return 0;
+    const idKey = String(idNum);
+    for (const [cCode, cityObj] of Object.entries(rankerState.locationsCities || {})) {
+      if (cityObj?.neighborhoods?.[idKey]) return Number(cCode) || 0;
+    }
+    for (const [cCode, nbMap] of Object.entries(rankerState.neighbourhoodCatalog || {})) {
+      if (!nbMap || typeof nbMap !== 'object') continue;
+      if (Object.values(nbMap).some((v) => Number(v) === idNum)) return Number(cCode) || 0;
+    }
+    return 0;
+  }
+
+  function resolveCityCodeByCityName(cityName) {
+    const clean = String(cityName || '').trim();
+    if (!clean) return 0;
+    const canon = canonicalCityName(clean) || clean;
+    for (const [name, c] of Object.entries(rankerState.cityCodes || {})) {
+      if ((canonicalCityName(name) || name) === canon) return Number(c) || 0;
+    }
+    for (const [cCode, cityObj] of Object.entries(rankerState.locationsCities || {})) {
+      const objName = String(cityObj?.name || '').trim();
+      if (objName && (canonicalCityName(objName) || objName) === canon) return Number(cCode) || 0;
+    }
+    return 0;
+  }
+
+  function parseEntryCityAndNbIds(entryUrl) {
+    const parsed = yad2Parser?.parseSearchUrlParams ? yad2Parser.parseSearchUrlParams(entryUrl) : null;
+    const cityIds = String(parsed?.params?.multiCity ?? parsed?.params?.city ?? '')
+      .split(/,|%2C/i)
+      .map((s) => Math.round(Number(s.trim()) || 0))
+      .filter((n) => n > 0);
+    const nbIds = String(parsed?.params?.multiNeighborhood ?? parsed?.params?.neighborhood ?? '')
+      .split(/,|%2C/i)
+      .map((s) => Math.round(Number(s.trim()) || 0))
+      .filter((n) => n > 0);
+    return { cityIds, nbIds };
+  }
+
+  function collectSearchMetaKeysForScope(scopeSpec) {
+    const metaMap = rankerState.searchMeta || {};
+    const keys = Object.keys(metaMap);
+    if (keys.length === 0 || !scopeSpec || scopeSpec.mode === 'all') return [];
+
+    /** @type {Set<string>} */
+    const matched = new Set();
+    if (scopeSpec.mode === 'active') {
+      const activeUrl = getActiveYad2SearchUrl();
+      const activeKey = (activeUrl && yad2Parser?.normalizeSearchKey)
+        ? yad2Parser.normalizeSearchKey(activeUrl)
+        : '';
+      if (activeKey && activeKey in metaMap) matched.add(activeKey);
+
+      const scopeCityCode = Number(scopeSpec.cityCode) || resolveCityCodeByCityName(scopeSpec.city);
+      const selectedNbs = Array.isArray(scopeSpec.selectedNeighbourhoods) ? scopeSpec.selectedNeighbourhoods : [];
+      if (selectedNbs.length === 0 && scopeCityCode > 0) {
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          const entryUrl = metaMap[k]?.url || k;
+          const { cityIds, nbIds } = parseEntryCityAndNbIds(entryUrl);
+          if (cityIds.includes(scopeCityCode) || nbIds.some((id) => resolveCityCodeByNeighborhoodId(id) === scopeCityCode)) {
+            matched.add(k);
+          }
+        }
+      } else if (selectedNbs.length > 0 && scopeCityCode > 0 && yad2Parser?.resolveAreaSearch) {
+        const resolved = yad2Parser.resolveAreaSearch({
+          cityCode: scopeCityCode,
+          selectedNames: selectedNbs,
+          catalog: rankerState.neighbourhoodCatalog
+        });
+        const selectedIdSet = new Set((resolved?.neighbourhoodIds || []).map(Number).filter((n) => n > 0));
+        if (selectedIdSet.size > 0) {
+          for (let i = 0; i < keys.length; i++) {
+            const k = keys[i];
+            const entryUrl = metaMap[k]?.url || k;
+            const { nbIds } = parseEntryCityAndNbIds(entryUrl);
+            if (nbIds.some((id) => selectedIdSet.has(id))) {
+              matched.add(k);
+            }
+          }
+        }
+      }
+      return Array.from(matched);
+    }
+
+    if (scopeSpec.mode === 'city') {
+      const scopeCityCode = resolveCityCodeByCityName(scopeSpec.city);
+      if (scopeCityCode > 0) {
+        for (let i = 0; i < keys.length; i++) {
+          const k = keys[i];
+          const entryUrl = metaMap[k]?.url || k;
+          const { cityIds, nbIds } = parseEntryCityAndNbIds(entryUrl);
+          if (cityIds.includes(scopeCityCode) || nbIds.some((id) => resolveCityCodeByNeighborhoodId(id) === scopeCityCode)) {
+            matched.add(k);
+          }
+        }
+      }
+    }
+    return Array.from(matched);
+  }
+
   function resolveActiveSearchMeta(activeUrl) {
     const metaMap = rankerState.searchMeta || {};
     const activeKey = (activeUrl && yad2Parser?.normalizeSearchKey)
       ? yad2Parser.normalizeSearchKey(activeUrl)
       : '';
     if (activeKey && metaMap[activeKey]) return metaMap[activeKey];
-    if (rankerState.lastSearchKey && metaMap[rankerState.lastSearchKey]) {
+    if (rankerState.searchSource === 'last_captured' && rankerState.lastSearchKey && metaMap[rankerState.lastSearchKey]) {
       return metaMap[rankerState.lastSearchKey];
     }
-    const entries = Object.values(metaMap).filter(Boolean);
-    if (entries.length === 0) return null;
-    entries.sort((a, b) => (Date.parse(b.updatedAt || '') || 0) - (Date.parse(a.updatedAt || '') || 0));
-    return entries[0];
+    return null;
   }
 
   function updateYad2SearchHref() {
@@ -1320,19 +1420,42 @@ export function createDealRankerUI(deps = {}) {
     if (rankerState.viewScope !== 'all') {
       const scopedRaw = getScopedRawListings();
       const idsToRemove = scopedRaw.map((l) => l && l.canonicalId).filter(Boolean);
-      if (idsToRemove.length === 0) {
+      const searchKeysToRemove = collectSearchMetaKeysForScope(scopeSpec);
+      if (idsToRemove.length === 0 && searchKeysToRemove.length === 0) {
         setStatus('warn', `אין מודעות באזור "${escHtml(scopeSpec.label)}" לניקוי.`);
         return;
       }
       const idSet = new Set(idsToRemove);
       rankerState.listings = rankerState.listings.filter((l) => l && !idSet.has(l.canonicalId));
+      if (rankerState.listings.length === 0) {
+        rankerState.searchMeta = {};
+        rankerState.lastSearchKey = '';
+      } else if (searchKeysToRemove.length > 0 && rankerState.searchMeta) {
+        const nextMeta = { ...rankerState.searchMeta };
+        for (let i = 0; i < searchKeysToRemove.length; i++) {
+          delete nextMeta[searchKeysToRemove[i]];
+        }
+        rankerState.searchMeta = nextMeta;
+        if (searchKeysToRemove.includes(rankerState.lastSearchKey)) {
+          rankerState.lastSearchKey = '';
+        }
+      }
       if (typeof deps.onClearListings === 'function') {
-        deps.onClearListings({ canonicalIds: idsToRemove });
+        /** @type {{ canonicalIds: string[], searchKeys?: string[] }} */
+        const clearPayload = { canonicalIds: idsToRemove };
+        if (searchKeysToRemove.length > 0) {
+          clearPayload.searchKeys = searchKeysToRemove;
+        }
+        deps.onClearListings(clearPayload);
       }
       rescoreAndRender();
       renderSearchProgress();
       updateCollectorBadge();
-      setStatus('info', `נוקו ${idsToRemove.length} מודעות מאזור "${escHtml(scopeSpec.label)}".`);
+      if (idsToRemove.length > 0) {
+        setStatus('info', `נוקו ${idsToRemove.length} מודעות מאזור "${escHtml(scopeSpec.label)}".`);
+      } else {
+        setStatus('info', `אופס סימון הסריקה באזור "${escHtml(scopeSpec.label)}".`);
+      }
       return;
     }
 
@@ -2378,7 +2501,14 @@ export function createDealRankerUI(deps = {}) {
     if (!s) return;
 
     const parsed = yad2Parser?.parseSearchUrlParams ? yad2Parser.parseSearchUrlParams(s.url) : null;
-    const rawCode = Number(s.cityCode) || Number(parsed?.params?.multiCity || parsed?.params?.city) || 0;
+    let rawCode = Number(s.cityCode) || Number(parsed?.params?.multiCity || parsed?.params?.city) || 0;
+    if (!rawCode) {
+      const firstNbId = String(parsed?.params?.multiNeighborhood || parsed?.params?.neighborhood || '')
+        .split(/,|%2C/i)
+        .map((x) => Number(x.trim()))
+        .find((n) => n > 0);
+      if (firstNbId) rawCode = resolveCityCodeByNeighborhoodId(firstNbId);
+    }
     const inferredCity = String(s.cityName || '').trim() || resolveCityNameByCode(rawCode);
 
     let nextNbs = Array.isArray(s.neighbourhoodFilter) ? s.neighbourhoodFilter.slice() : [];
@@ -2479,7 +2609,14 @@ export function createDealRankerUI(deps = {}) {
       return sKey !== key;
     });
     const parsedCustom = yad2Parser?.parseSearchUrlParams ? yad2Parser.parseSearchUrlParams(raw) : null;
-    const customCityCode = Number(parsedCustom?.params?.multiCity || parsedCustom?.params?.city) || 0;
+    let customCityCode = Number(parsedCustom?.params?.multiCity || parsedCustom?.params?.city) || 0;
+    if (!customCityCode) {
+      const firstNbId = String(parsedCustom?.params?.multiNeighborhood || parsedCustom?.params?.neighborhood || '')
+        .split(/,|%2C/i)
+        .map((x) => Number(x.trim()))
+        .find((n) => n > 0);
+      if (firstNbId) customCityCode = resolveCityCodeByNeighborhoodId(firstNbId);
+    }
     const customCityName = resolveCityNameByCode(customCityCode);
     next.push({
       id: nextSavedSearchId(),
