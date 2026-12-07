@@ -105,9 +105,15 @@
     },
     "195": {
       "name": "קדימה צורן",
-      "pathSlug": "center-and-sharon",
+      "pathSlug": "8f4d95c9",
       "syncedAt": null,
       "neighborhoods": {
+        "260711": {
+          "name": "השיכון החדש",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:26:38.740Z"
+        },
         "260712": {
           "name": "נאות שלמה",
           "aliases": [],
@@ -321,7 +327,7 @@
     },
     "2400": {
       "name": "אור יהודה",
-      "pathSlug": "b52fee7f",
+      "pathSlug": "88f4347d",
       "syncedAt": null,
       "neighborhoods": {
         "254": {
@@ -432,7 +438,7 @@
     },
     "2640": {
       "name": "ראש העין",
-      "pathSlug": "center-and-sharon",
+      "pathSlug": "b2a1ec38",
       "syncedAt": null,
       "neighborhoods": {
         "1320": {
@@ -469,7 +475,7 @@
     },
     "2650": {
       "name": "רמת השרון",
-      "pathSlug": "1db42cee",
+      "pathSlug": "b2208ca3",
       "syncedAt": null,
       "neighborhoods": {
         "187": {
@@ -585,7 +591,7 @@
     },
     "6400": {
       "name": "הרצליה",
-      "pathSlug": "bf330ba3",
+      "pathSlug": "95b43e4b",
       "syncedAt": null,
       "neighborhoods": {
         "169": {
@@ -713,7 +719,7 @@
     },
     "7000": {
       "name": "לוד",
-      "pathSlug": "center-and-sharon",
+      "pathSlug": "163435ab",
       "syncedAt": null,
       "neighborhoods": {
         "1242": {
@@ -835,7 +841,7 @@
     },
     "7400": {
       "name": "נתניה",
-      "pathSlug": "center-and-sharon",
+      "pathSlug": "005a70d8",
       "syncedAt": null,
       "neighborhoods": {
         "159": {
@@ -916,6 +922,12 @@
           "source": "listing",
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
+        "241206": {
+          "name": "חוף הזהב-חבצלת",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:26:38.740Z"
+        },
         "991573": {
           "name": "קרית המדע",
           "aliases": [],
@@ -926,7 +938,7 @@
     },
     "7900": {
       "name": "פתח תקווה",
-      "pathSlug": "7550181d",
+      "pathSlug": "16628",
       "syncedAt": null,
       "neighborhoods": {
         "216": {
@@ -1023,7 +1035,7 @@
     },
     "8300": {
       "name": "ראשון לציון",
-      "pathSlug": "center-and-sharon",
+      "pathSlug": "dca795c9",
       "syncedAt": null,
       "neighborhoods": {
         "283": {
@@ -1104,6 +1116,12 @@
           "source": "listing",
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
+        "2202": {
+          "name": "פארק העסקים האלף",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:26:38.740Z"
+        },
         "991421": {
           "name": "נוריות",
           "aliases": [],
@@ -1115,7 +1133,7 @@
     "8400": {
       "name": "רחובות",
       "pathSlug": "center-and-sharon",
-      "syncedAt": "2026-12-07T12:25:30.222Z",
+      "syncedAt": "2026-12-07T12:27:11.532Z",
       "neighborhoods": {
         "1204": {
           "name": "רחובות הצעירה",
@@ -1255,6 +1273,12 @@
           "source": "listing",
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
+        "20060003": {
+          "name": "מקוב",
+          "aliases": [],
+          "source": "listing",
+          "verifiedAt": "2026-12-07T12:26:38.740Z"
+        },
         "20060006": {
           "name": "מיליצ'ן",
           "aliases": [],
@@ -1263,13 +1287,20 @@
         },
         "20060007": {
           "name": "ג' / מרכז מזרח העיר",
-          "aliases": [],
+          "aliases": [
+            "אייזנבר\\ אהרוני",
+            "בנימין\\ נורדאו",
+            "החלוץ\\ העבודה"
+          ],
           "source": "listing",
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
         "20060008": {
           "name": "ד' / מערב מרכז העיר",
-          "aliases": [],
+          "aliases": [
+            "וייסבורג\\ שקולניק",
+            "מילר\\ מלצר"
+          ],
           "source": "listing",
           "verifiedAt": "2026-12-07T12:25:06.901Z"
         },
