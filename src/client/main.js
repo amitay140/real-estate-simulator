@@ -408,6 +408,7 @@ export function bootstrapClientApp(options = {}) {
     yad2Parser: yad2,
     appLogger: logger,
     document: doc,
+    ...(options.storageImpl !== undefined ? { storageImpl: options.storageImpl } : {}),
     getRankerState: () => dealRankerUI?.getState?.() || {},
     switchWorkspace: simulatorUI.switchWorkspace,
     onRoutePush: (patch = {}, navOpts = {}) => {
@@ -690,6 +691,9 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'guide-clear-search':
           guideUI.setSearchQuery('');
+          break;
+        case 'guide-scroll-glossary':
+          guideUI.scrollToGlossary();
           break;
         case 'guide-jump-workspace': {
           userNavigatedDuringBoot = true;

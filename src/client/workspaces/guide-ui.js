@@ -101,15 +101,16 @@ function renderCheckIconSvg(checked) {
 
 /**
  * Builds the LTR-safe SVG Dual Curve comparing Statutory Certainty vs. Market Price Ask across the 7 PB stages.
+ * Separates close-proximity markers horizontally (diff <= 6) and guarantees >=18px label gutters.
  * @param {any[]} stages
  * @param {number | 'all'} selectedStep
  */
 function renderCertaintyVsPriceSvg(stages, selectedStep) {
   const width = 760;
-  const height = 228;
+  const height = 236;
   const padL = 56;
-  const padR = 36;
-  const padT = 26;
+  const padR = 44;
+  const padT = 34;
   const padB = 42;
   const plotW = width - padL - padR;
   const plotH = height - padT - padB;
@@ -120,7 +121,7 @@ function renderCertaintyVsPriceSvg(stages, selectedStep) {
   const gridLines = [0, 25, 50, 75, 100].map((v) => {
     const y = yFor(v);
     return `
-      <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="#22252f" stroke-width="1" stroke-dasharray="${v === 0 ? '' : '3 4'}"/>
+      <line x1="${padL}" y1="${y}" x2="${width - padR}" y2="${y}" stroke="${v === 0 ? '#2d3242' : '#22252f'}" stroke-width="1" stroke-dasharray="${v === 0 ? '' : '3 4'}"/>
       <text x="${padL - 8}" y="${y + 4}" text-anchor="end" fill="#64748b" font-size="10.5" font-family="monospace">${v}%</text>
     `;
   }).join('');
@@ -132,30 +133,65 @@ function renderCertaintyVsPriceSvg(stages, selectedStep) {
     <rect x="${x3.toFixed(1)}" y="${padT}" width="${(x4 - x3).toFixed(1)}" height="${plotH}" fill="rgba(16,185,129,0.10)" stroke="rgba(16,185,129,0.35)" stroke-dasharray="4 3" rx="6"/>
   `;
 
-  const certPts = stages.map((s, idx) => `${xFor(idx).toFixed(1)},${yFor(s.certaintyPct).toFixed(1)}`).join(' ');
-  const pricePts = stages.map((s, idx) => `${xFor(idx).toFixed(1)},${yFor(s.marketPriceCitedPct).toFixed(1)}`).join(' ');
+  const computedPts = stages.map((s, idx) => {
+    const xBase = xFor(idx);
+    const diff = Math.abs((Number(s.certaintyPct) || 0) - (Number(s.marketPriceCitedPct) || 0));
+    const isClose = diff <= 6;
+    const cxCert = isClose ? xBase - 7 : xBase;
+    const cxPrice = isClose ? xBase + 7 : xBase;
+    return {
+      s,
+      idx,
+      xBase,
+      isClose,
+      cxCert,
+      cxPrice,
+      cyCert: yFor(s.certaintyPct),
+      cyPrice: yFor(s.marketPriceCitedPct)
+    };
+  });
+
+  const certPts = computedPts.map((pt) => `${pt.cxCert.toFixed(1)},${pt.cyCert.toFixed(1)}`).join(' ');
+  const pricePts = computedPts.map((pt) => `${pt.cxPrice.toFixed(1)},${pt.cyPrice.toFixed(1)}`).join(' ');
 
   const spreadLine = (() => {
-    const s4 = stages[3];
-    if (!s4) return '';
-    const sx = xFor(3);
-    const yCert = yFor(s4.certaintyPct);
-    const yPrice = yFor(s4.marketPriceCitedPct);
-    return `<line x1="${sx}" y1="${yCert}" x2="${sx}" y2="${yPrice}" stroke="#34d399" stroke-width="2" stroke-dasharray="3 2"/>`;
+    const pt4 = computedPts[3];
+    if (!pt4) return '';
+    return `<line x1="${pt4.xBase.toFixed(1)}" y1="${pt4.cyCert.toFixed(1)}" x2="${pt4.xBase.toFixed(1)}" y2="${pt4.cyPrice.toFixed(1)}" stroke="#34d399" stroke-width="2" stroke-dasharray="3 2"/>`;
   })();
 
-  const pointsAndLabels = stages.map((s, idx) => {
-    const cx = xFor(idx);
-    const cyCert = yFor(s.certaintyPct);
-    const cyPrice = yFor(s.marketPriceCitedPct);
-    const isActive = selectedStep === s.step;
-    const xLabel = `0${s.step}`;
+  const circlesSvg = computedPts.map((pt) => {
+    const isActive = selectedStep === pt.s.step;
+    const r = isActive ? 6 : 4.5;
     return `
-      <circle cx="${cx.toFixed(1)}" cy="${cyCert.toFixed(1)}" r="${isActive ? 6.5 : 4.5}" fill="#10b981" stroke="#0d0e12" stroke-width="2"/>
-      <circle cx="${cx.toFixed(1)}" cy="${cyPrice.toFixed(1)}" r="${isActive ? 6.5 : 4.5}" fill="#f59e0b" stroke="#0d0e12" stroke-width="2"/>
-      <text x="${cx.toFixed(1)}" y="${Math.max(14, cyCert - 10).toFixed(1)}" text-anchor="middle" fill="#6ee7b7" font-size="10" font-family="monospace">${s.certaintyPct}%</text>
-      <text x="${cx.toFixed(1)}" y="${Math.min(padT + plotH - 4, cyPrice + 15).toFixed(1)}" text-anchor="middle" fill="#fcd34d" font-size="10" font-family="monospace">${s.marketPriceCitedPct}%</text>
-      <text x="${cx.toFixed(1)}" y="${height - 14}" text-anchor="middle" fill="${isActive ? '#ffffff' : '#94a3b8'}" font-weight="${isActive ? '700' : '500'}" font-size="11" font-family="monospace">${xLabel}</text>
+      <circle data-stage="${pt.s.step}" data-series="certainty" cx="${pt.cxCert.toFixed(1)}" cy="${pt.cyCert.toFixed(1)}" r="${r}" fill="#10b981" stroke="#0d0e12" stroke-width="2"/>
+      <circle data-stage="${pt.s.step}" data-series="price" cx="${pt.cxPrice.toFixed(1)}" cy="${pt.cyPrice.toFixed(1)}" r="${r}" fill="#f59e0b" stroke="#0d0e12" stroke-width="2"/>
+    `;
+  }).join('');
+
+  const labelsSvg = computedPts.map((pt) => {
+    const { s, xBase, isClose, cxCert, cxPrice, cyCert, cyPrice } = pt;
+    const isActive = selectedStep === s.step;
+    const xLabel = isActive && s.step === 4 ? '04*' : `0${s.step}`;
+    let pctLabels = '';
+
+    if (s.certaintyPct === 100 && s.marketPriceCitedPct === 100) {
+      pctLabels = `<text x="${xBase.toFixed(1)}" y="18" text-anchor="middle" fill="#e2e8f0" font-size="10" font-weight="700" font-family="monospace">100% / 100%</text>`;
+    } else if (isClose && s.certaintyPct < 40) {
+      pctLabels = `
+        <text x="${(xBase - 15).toFixed(1)}" y="${Math.max(16, cyCert - 13).toFixed(1)}" text-anchor="middle" fill="#6ee7b7" font-size="10" font-family="monospace">${s.certaintyPct}%</text>
+        <text x="${(xBase + 17).toFixed(1)}" y="${Math.max(16, cyPrice - 10).toFixed(1)}" text-anchor="middle" fill="#fcd34d" font-size="10" font-family="monospace">${s.marketPriceCitedPct}%</text>
+      `;
+    } else {
+      pctLabels = `
+        <text x="${cxCert.toFixed(1)}" y="${Math.max(16, cyCert - 12).toFixed(1)}" text-anchor="middle" fill="#6ee7b7" font-size="10" font-family="monospace">${s.certaintyPct}%</text>
+        <text x="${cxPrice.toFixed(1)}" y="${Math.min(padT + plotH - 4, cyPrice + 18).toFixed(1)}" text-anchor="middle" fill="#fcd34d" font-size="10" font-family="monospace">${s.marketPriceCitedPct}%</text>
+      `;
+    }
+
+    return `
+      ${pctLabels}
+      <text x="${xBase.toFixed(1)}" y="${height - 14}" text-anchor="middle" fill="${isActive ? '#ffffff' : '#94a3b8'}" font-weight="${isActive ? '700' : '500'}" font-size="11" font-family="monospace">${xLabel}</text>
     `;
   }).join('');
 
@@ -170,13 +206,14 @@ function renderCertaintyVsPriceSvg(stages, selectedStep) {
         </div>
       </div>
       <div class="w-full overflow-x-auto">
-        <svg direction="ltr" style="direction: ltr" viewBox="0 0 ${width} ${height}" class="w-full min-w-[540px] h-52 block" role="img" aria-label="Certainty vs Asking Price Curve">
+        <svg direction="ltr" style="direction: ltr" viewBox="0 0 ${width} ${height}" class="w-full min-w-[540px] h-56 block" role="img" aria-label="Certainty vs Asking Price Curve">
           ${gridLines}
           ${goldenBand}
           ${spreadLine}
           <polyline fill="none" stroke="#10b981" stroke-width="2.5" points="${certPts}"/>
           <polyline fill="none" stroke="#f59e0b" stroke-width="2.5" stroke-dasharray="6 3" points="${pricePts}"/>
-          ${pointsAndLabels}
+          ${circlesSvg}
+          ${labelsSvg}
         </svg>
       </div>
     </div>
@@ -184,16 +221,17 @@ function renderCertaintyVsPriceSvg(stages, selectedStep) {
 }
 
 /**
- * Builds LTR-safe SVG Concentric Spatial Valuation Rings (150m / 300m / 500m / 750m StatArea + T_taint quarantine).
+ * Builds LTR-safe SVG Concentric Spatial Valuation Rings matching two-step adaptive expansion.
  * @param {number} activeRadiusM
  */
 function renderSpatialRingsSvg(activeRadiusM = 300) {
   const rPreset = [150, 300, 500].includes(Number(activeRadiusM)) ? Number(activeRadiusM) : 300;
+  const expandedStep1 = Math.min(650, Math.round(rPreset * 1.8333));
   return `
     <div class="bg-[#0a0b0f] border border-[#22252f] rounded-xl p-3 space-y-2.5">
       <div class="flex flex-wrap items-center justify-between gap-2">
-        <div class="font-semibold text-white">דיאגרמת טבעות מרחביות (הרדיוס הפעיל: ${rPreset} מ׳)</div>
-        <span class="text-[11px] text-slate-400 tnum">הרחבה אוטומטית עד 750 מ׳ כאשר N_eff &lt; 8</span>
+        <div class="font-semibold text-white">דיאגרמת טבעות מרחביות (רדיוס פעיל: ${rPreset} מ׳)</div>
+        <span class="text-[11px] text-slate-400 tnum">חלון 42 ח׳ · שלב א׳: <code>${expandedStep1}</code> מ׳ · שלב ב׳: עד <code>750</code> מ׳ רק באותו <code>StatArea</code></span>
       </div>
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-center">
         <div class="lg:col-span-6 flex justify-center">
@@ -224,31 +262,277 @@ function renderSpatialRingsSvg(activeRadiusM = 300) {
             <circle cx="170" cy="120" r="7" fill="#6366f1" stroke="#ffffff" stroke-width="2"/>
 
             <!-- Radius labels placed cleanly in upper/lower axes -->
-            <text x="170" y="23" text-anchor="middle" fill="#64748b" font-size="9.5" font-family="monospace">750m StatArea fallback</text>
-            <text x="170" y="45" text-anchor="middle" fill="${rPreset === 500 ? '#67e8f9' : '#64748b'}" font-size="9.5" font-family="monospace">500m</text>
-            <text x="170" y="69" text-anchor="middle" fill="${rPreset === 300 ? '#67e8f9' : '#94a3b8'}" font-size="9.5" font-family="monospace">300m</text>
+            <text x="170" y="23" text-anchor="middle" fill="#64748b" font-size="9.2" font-family="monospace">750m same StatArea (w=0.25)</text>
+            <text x="170" y="45" text-anchor="middle" fill="${rPreset === 500 ? '#67e8f9' : '#64748b'}" font-size="9.5" font-family="monospace">500m (exp 650m)</text>
+            <text x="170" y="69" text-anchor="middle" fill="${rPreset === 300 ? '#67e8f9' : '#94a3b8'}" font-size="9.5" font-family="monospace">300m (exp 550m)</text>
             <text x="170" y="95" text-anchor="middle" fill="#c7d2fe" font-size="9.5" font-family="monospace">150m</text>
             <text x="170" y="138" text-anchor="middle" fill="#ffffff" font-size="10" font-weight="700" font-family="monospace">TARGET</text>
           </svg>
         </div>
         <div class="lg:col-span-6 space-y-2 text-[11.5px]">
           <div class="p-2.5 rounded-lg bg-[#13151c] border border-[#22252f]">
-            <div class="font-semibold text-indigo-300 mb-0.5">1. משקל מיקרו-מיקום מרכזי (<code>λ_loc</code>)</div>
-            <div class="text-slate-300">משווה עסקאות עבר באותה חלקה (משקל 1.0) ואותו רחוב עד 150 מ׳ (משקל 0.7) עד 16 שנה אחורה, <strong>לפני</strong> חלון הזיהום, עם כיווץ Empirical Bayes (<code>k=5</code>, תחום <code>±20%</code>).</div>
+            <div class="font-semibold text-indigo-300 mb-0.5">1. מקדם מיקרו-מיקום וחדשות (<code>λ_loc</code> ו-<code>λ_new</code>)</div>
+            <div class="text-slate-300">משווה עסקאות עבר באותה חלקה (משקל <code>1.0</code>) ואותו רחוב עד <code>150 מ׳</code> (משקל <code>0.7</code>) עד <code>16 ש׳</code> אחורה <strong>לפני</strong> חלון הזיהום, בכיווץ Empirical Bayes (<code>k=5</code>, תחום <code>±20%</code>). לדירות חדשות הכיווץ מרוסן: <code>λ_new = 1 + 0.65(λ_loc - 1)</code>.</div>
           </div>
           <div class="p-2.5 rounded-lg bg-[#13151c] border border-emerald-500/30">
-            <div class="font-semibold text-emerald-300 mb-0.5">2. נקודות ירוקות: עסקאות ישן טהורות (<code>pure_old</code>)</div>
-            <div class="text-slate-300">עסקאות בבניינים עד 1980 שמחוץ לחלון הפינוי-בינוי, משוקללות בגאוסי מרחק × דעיכת זמן (חצי-חיים 15 ח׳) × דמיון חדרים.</div>
+            <div class="font-semibold text-emerald-300 mb-0.5">2. טבעת מורחבת רב-שלבית (42 חודשים)</div>
+            <div class="text-slate-300">שוקל עסקאות מ-<code>42</code> ח׳ האחרונים בגאוסי מרחק × דעיכת זמן (חצי-חיים <code>15 ח׳</code>) × דמיון חדרים. כש-<code>N_eff &lt; 8</code> (ישן) או <code>&lt; 5</code> (חדש עם היסט <code>+0.75 חד׳</code>) הטבעת מתרחבת ל-<code>min(650, R×1.833)</code> + עד <code>750 מ׳</code> רק באותו אזור סטטיסטי (<code>w=0.25</code>).</div>
           </div>
           <div class="p-2.5 rounded-lg bg-[#13151c] border border-amber-500/30">
             <div class="font-semibold text-amber-300 mb-0.5">3. סימון X כתום: עסקאות מבודדות (<code>pb_tainted</code>)</div>
-            <div class="text-slate-300">נזרקות מהחציון ה"ישן" כי כבר מגלמות ציפיות פ"ב: 36 ח׳ לפני מתן תוקף לתב"ע, 24 ח׳ לפני הכרזה/קומבינציה, או 6 שנים לפוליגון ללא תאריך.</div>
+            <div class="text-slate-300">נזרקות מהחציון ה"ישן" כי כבר מגלמות ציפיות פ"ב: <code>36 ח׳</code> לפני מתן תוקף לתב"ע, <code>24 ח׳</code> לפני הכרזה/קומבינציה, או <code>6 ש׳</code> לפוליגון ללא תאריך.</div>
           </div>
         </div>
       </div>
     </div>
   `;
 }
+
+/**
+ * Renders an LTR-safe real SVG State Machine diagram for the 7-stage Pinui-Binui lifecycle + Stall branches.
+ * @param {any[]} stages
+ * @param {number | 'all'} selectedStep
+ */
+function renderPbStateMachineSvg(stages, selectedStep) {
+  const shortLabels = [
+    'חתימות',
+    'הכרזה/תב"ע',
+    'הפקדה',
+    'חלון הזהב',
+    'ביצוע שלבי',
+    'פינוי/בנייה',
+    'טופס 4'
+  ];
+
+  let connectors = '';
+  let boxes = '';
+  let labels = '';
+
+  for (let i = 0; i < 7; i++) {
+    const x = 14 + i * 107;
+    const isActive = selectedStep === i + 1;
+    const isGolden = i === 3;
+    const stroke = isActive ? '#34d399' : (isGolden ? '#10b981' : (i === 6 ? '#64748b' : '#4f46e5'));
+    const fill = isActive
+      ? 'rgba(16, 185, 129, 0.18)'
+      : (isGolden ? 'rgba(16, 185, 129, 0.08)' : '#13151c');
+    const sw = isActive ? 2.2 : 1.4;
+
+    if (i < 6) {
+      connectors += `<line x1="${x + 88}" y1="54" x2="${x + 104}" y2="54" stroke="#64748b" stroke-width="1.8" marker-end="url(#pb-sm-arr-slate)"/>`;
+    }
+
+    boxes += `<rect x="${x}" y="22" width="88" height="62" rx="9" fill="${fill}" stroke="${stroke}" stroke-width="${sw}"/>`;
+    labels += `
+      <text x="${x + 44}" y="44" text-anchor="middle" fill="${isGolden || isActive ? '#6ee7b7' : '#a5b4fc'}" font-size="11" font-weight="700" font-family="monospace">0${i + 1}</text>
+      <text x="${x + 44}" y="66" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="600" direction="rtl" unicode-bidi="embed">${shortLabels[i]}</text>
+    `;
+  }
+
+  return `
+    <div class="bg-[#0a0b0f] border border-[#22252f] rounded-xl p-3 space-y-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <span class="font-semibold text-white">מפת מעברים ויזואלית (State Machine): תנאי מעבר וענפי עצירה</span>
+        <span class="text-slate-400">מעבר 01&#8594;07 דורש עמידה באבן הדרך; כשל מנתב לענפי הסיכון למטה</span>
+      </div>
+      <div class="w-full overflow-x-auto">
+        <svg direction="ltr" style="direction: ltr" viewBox="0 0 760 212" class="w-full min-w-[560px] h-52 block" role="img" aria-label="Pinui Binui 7-Stage State Machine">
+          <defs>
+            <marker id="pb-sm-arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+            <marker id="pb-sm-arr-rose" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f43f5e"/>
+            </marker>
+            <marker id="pb-sm-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+            </marker>
+            <marker id="pb-sm-arr-cyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#06b6d4"/>
+            </marker>
+          </defs>
+          <!-- SHAPES FIRST -->
+          <rect x="331" y="14" width="96" height="78" rx="12" fill="rgba(16,185,129,0.06)" stroke="rgba(16,185,129,0.35)" stroke-dasharray="4 3"/>
+          ${connectors}
+          ${boxes}
+          <!-- Drop arrows to stall/risk branches -->
+          <line x1="129" y1="84" x2="129" y2="134" stroke="#f43f5e" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#pb-sm-arr-rose)"/>
+          <line x1="379" y1="92" x2="379" y2="134" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#pb-sm-arr-amber)"/>
+          <line x1="631" y1="84" x2="631" y2="134" stroke="#06b6d4" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#pb-sm-arr-cyan)"/>
+          <!-- Stall Branch Boxes -->
+          <rect x="14" y="138" width="230" height="58" rx="9" fill="rgba(244,63,94,0.08)" stroke="#f43f5e" stroke-width="1.3" stroke-dasharray="5 3"/>
+          <rect x="265" y="138" width="230" height="58" rx="9" fill="rgba(245,158,11,0.08)" stroke="#f59e0b" stroke-width="1.3" stroke-dasharray="5 3"/>
+          <rect x="516" y="138" width="230" height="58" rx="9" fill="rgba(6,182,212,0.08)" stroke="#06b6d4" stroke-width="1.3" stroke-dasharray="5 3"/>
+          <!-- TEXT LAST -->
+          <text x="379" y="10" text-anchor="middle" fill="#6ee7b7" font-size="9.5" font-weight="700" font-family="monospace">TARGET ENTRY WINDOW</text>
+          ${labels}
+          <text x="129" y="160" text-anchor="middle" fill="#fda4af" font-size="10.5" font-weight="700" font-family="monospace">STALL: STAGES 01-03</text>
+          <text x="129" y="180" text-anchor="middle" fill="#e5e7eb" font-size="10.5" direction="rtl" unicode-bidi="embed">חתימות · קשיש 70+ · כשל תקן 21</text>
+
+          <text x="380" y="160" text-anchor="middle" fill="#fcd34d" font-size="10.5" font-weight="700" font-family="monospace">CAP / REJECT: STAGES 04-05</text>
+          <text x="380" y="180" text-anchor="middle" fill="#e5e7eb" font-size="10.5" direction="rtl" unicode-bidi="embed">גילום >55% · מוגן/מושע · Mixed-Era</text>
+
+          <text x="631" y="160" text-anchor="middle" fill="#67e8f9" font-size="10.5" font-weight="700" font-family="monospace">TIME &amp; TAX: STAGES 06-07</text>
+          <text x="631" y="180" text-anchor="middle" fill="#e5e7eb" font-size="10.5" direction="rtl" unicode-bidi="embed">שחיקת IRR · מיסוי 49כ / 49ב(2)</text>
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Renders an LTR-safe SVG State Machine for the Yad2 Collector (Search -> Pass 1 -> Gate -> Pass 2 -> SQLite + Human Gate).
+ * @param {string} ceilingShort
+ */
+function renderCollectorStateMachineSvg(ceilingShort) {
+  return `
+    <div class="bg-[#0a0b0f] border border-[#22252f] rounded-xl p-3">
+      <div class="w-full overflow-x-auto">
+        <svg direction="ltr" style="direction: ltr" viewBox="0 0 760 218" class="w-full min-w-[560px] h-52 block" role="img" aria-label="Yad2 Collector State Machine">
+          <defs>
+            <marker id="col-arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+            <marker id="col-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+            </marker>
+            <marker id="col-arr-amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+            </marker>
+          </defs>
+          <!-- SHAPES FIRST -->
+          <rect x="16" y="26" width="136" height="64" rx="10" fill="#13151c" stroke="#6366f1" stroke-width="1.5"/>
+          <rect x="182" y="26" width="144" height="64" rx="10" fill="#13151c" stroke="#06b6d4" stroke-width="1.5"/>
+          <polygon points="404,20 456,58 404,96 352,58" fill="#181b24" stroke="#10b981" stroke-width="1.8"/>
+          <rect x="486" y="26" width="128" height="64" rx="10" fill="rgba(16,185,129,0.10)" stroke="#10b981" stroke-width="1.6"/>
+          <rect x="642" y="26" width="102" height="64" rx="10" fill="#13151c" stroke="#818cf8" stroke-width="1.5"/>
+          <rect x="182" y="140" width="388" height="58" rx="10" fill="rgba(245,158,11,0.09)" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="5 3"/>
+
+          <!-- Arrows -->
+          <line x1="152" y1="58" x2="178" y2="58" stroke="#64748b" stroke-width="2" marker-end="url(#col-arr-slate)"/>
+          <line x1="326" y1="58" x2="349" y2="58" stroke="#10b981" stroke-width="2" marker-end="url(#col-arr-green)"/>
+          <line x1="456" y1="58" x2="482" y2="58" stroke="#10b981" stroke-width="2" marker-end="url(#col-arr-green)"/>
+          <line x1="614" y1="58" x2="638" y2="58" stroke="#64748b" stroke-width="2" marker-end="url(#col-arr-slate)"/>
+
+          <!-- Bidirectional Human Gate branch -->
+          <line x1="404" y1="96" x2="404" y2="136" stroke="#f59e0b" stroke-width="1.8" stroke-dasharray="4 3" marker-end="url(#col-arr-amber)"/>
+          <line x1="254" y1="140" x2="254" y2="94" stroke="#f59e0b" stroke-width="1.6" stroke-dasharray="4 3" marker-end="url(#col-arr-amber)"/>
+
+          <!-- TEXT LAST -->
+          <text x="84" y="49" text-anchor="middle" fill="#a5b4fc" font-size="10.5" font-weight="700" font-family="monospace">1. SEARCH QUEUE</text>
+          <text x="84" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10.5" font-family="monospace">price-asc · 8-20s</text>
+
+          <text x="254" y="49" text-anchor="middle" fill="#67e8f9" font-size="10.5" font-weight="700" font-family="monospace">2. PASS 1: FEED</text>
+          <text x="254" y="70" text-anchor="middle" fill="#fde68a" font-size="10.5" direction="rtl" unicode-bidi="embed">עצירה ב-${escHtml(ceilingShort)}</text>
+
+          <text x="404" y="55" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700" font-family="monospace">GATE OK?</text>
+          <text x="404" y="70" text-anchor="middle" fill="#cbd5e1" font-size="9.5" direction="rtl" unicode-bidi="embed">עמוד תקין?</text>
+
+          <text x="550" y="49" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700" font-family="monospace">3. PASS 2: DELTA</text>
+          <text x="550" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10.5" direction="rtl" unicode-bidi="embed">חדשות / ירידות בלבד</text>
+
+          <text x="693" y="49" text-anchor="middle" fill="#c7d2fe" font-size="10.5" font-weight="700" font-family="monospace">4. SQLite</text>
+          <text x="693" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10" font-family="monospace">snapshots + agy</text>
+
+          <text x="413" y="121" text-anchor="start" fill="#fcd34d" font-size="9.5" font-family="monospace">403 / 429 / CAPTCHA</text>
+          <text x="262" y="121" text-anchor="start" fill="#6ee7b7" font-size="9.5" direction="rtl" unicode-bidi="embed">אישור ידני</text>
+
+          <text x="376" y="162" text-anchor="middle" fill="#fcd34d" font-size="10.5" font-weight="700" font-family="monospace">5. HUMAN-IN-THE-LOOP PAUSE (ZERO EVASION)</text>
+          <text x="376" y="182" text-anchor="middle" fill="#e5e7eb" font-size="11" direction="rtl" unicode-bidi="embed">מעבר לחלון Chrome גלוי -&gt; פתיחה ידנית של החסימה -&gt; המשך</text>
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
+/**
+ * Renders an LTR-safe SVG Decision Flowchart for GIS Complex Stage Classification (Stages 1-4).
+ */
+function renderComplexClassifierSvg() {
+  return `
+    <div class="bg-[#0a0b0f] border border-[#22252f] rounded-xl p-3">
+      <div class="w-full overflow-x-auto">
+        <svg direction="ltr" style="direction: ltr" viewBox="0 0 760 226" class="w-full min-w-[560px] h-56 block" role="img" aria-label="GIS Complex Classifier Flowchart">
+          <defs>
+            <marker id="cx-arr-slate" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#64748b"/>
+            </marker>
+            <marker id="cx-arr-green" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+              <path d="M 0 1 L 10 5 L 0 9 z" fill="#10b981"/>
+            </marker>
+          </defs>
+          <!-- SHAPES FIRST -->
+          <!-- Inputs -->
+          <rect x="14" y="34" width="152" height="54" rx="9" fill="#13151c" stroke="#6366f1" stroke-width="1.4"/>
+          <rect x="14" y="122" width="152" height="54" rx="9" fill="#13151c" stroke="#06b6d4" stroke-width="1.4"/>
+          <!-- Merge & Clean -->
+          <rect x="196" y="77" width="108" height="56" rx="9" fill="#13151c" stroke="#34d399" stroke-width="1.4"/>
+          <!-- Decision 1: Permits == 0? -->
+          <polygon points="388,73 436,105 388,137 340,105" fill="#181b24" stroke="#818cf8" stroke-width="1.6"/>
+          <!-- Decision 2: Approved Taba? -->
+          <polygon points="514,34 560,62 514,90 468,62" fill="#181b24" stroke="#10b981" stroke-width="1.6"/>
+          <!-- Decision 3: All Units Permitted? -->
+          <polygon points="514,136 560,164 514,192 468,164" fill="#181b24" stroke="#f59e0b" stroke-width="1.6"/>
+
+          <!-- 4 Output Stage Boxes -->
+          <rect x="598" y="14" width="148" height="44" rx="8" fill="rgba(16,185,129,0.14)" stroke="#10b981" stroke-width="1.8"/>
+          <rect x="598" y="68" width="148" height="44" rx="8" fill="rgba(99,102,241,0.12)" stroke="#6366f1" stroke-width="1.5"/>
+          <rect x="598" y="122" width="148" height="44" rx="8" fill="rgba(245,158,11,0.12)" stroke="#f59e0b" stroke-width="1.5"/>
+          <rect x="598" y="176" width="148" height="40" rx="8" fill="#171a23" stroke="#475569" stroke-width="1.3"/>
+
+          <!-- Connectors -->
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="166,61 182,61 182,95 194,95" marker-end="url(#cx-arr-slate)"/>
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="166,149 182,149 182,115 194,115" marker-end="url(#cx-arr-slate)"/>
+          <line x1="304" y1="105" x2="337" y2="105" stroke="#64748b" stroke-width="1.8" marker-end="url(#cx-arr-slate)"/>
+
+          <polyline fill="none" stroke="#10b981" stroke-width="1.7" points="388,73 388,62 464,62" marker-end="url(#cx-arr-green)"/>
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="388,137 388,164 464,164" marker-end="url(#cx-arr-slate)"/>
+
+          <polyline fill="none" stroke="#10b981" stroke-width="1.7" points="560,52 578,52 578,36 594,36" marker-end="url(#cx-arr-green)"/>
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="560,72 578,72 578,90 594,90" marker-end="url(#cx-arr-slate)"/>
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="560,154 578,154 578,144 594,144" marker-end="url(#cx-arr-slate)"/>
+          <polyline fill="none" stroke="#64748b" stroke-width="1.7" points="560,174 578,174 578,196 594,196" marker-end="url(#cx-arr-slate)"/>
+
+          <!-- TEXT LAST -->
+          <text x="90" y="55" text-anchor="middle" fill="#a5b4fc" font-size="10" font-weight="700" font-family="monospace">GIS POLYGONS</text>
+          <text x="90" y="74" text-anchor="middle" fill="#e5e7eb" font-size="10" direction="rtl" unicode-bidi="embed">גבולות ותאריך תוקף</text>
+
+          <text x="90" y="143" text-anchor="middle" fill="#67e8f9" font-size="10" font-weight="700" font-family="monospace">TABULAR DATA</text>
+          <text x="90" y="162" text-anchor="middle" fill="#e5e7eb" font-size="10" font-family="monospace">isShiftedRow clean</text>
+
+          <text x="250" y="99" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700" font-family="monospace">MERGE</text>
+          <text x="250" y="118" text-anchor="middle" fill="#e5e7eb" font-size="9.5" direction="rtl" unicode-bidi="embed">איחוד והתאמת יח"ד</text>
+
+          <text x="388" y="102" text-anchor="middle" fill="#c7d2fe" font-size="9.5" font-weight="700" font-family="monospace">PERMITS</text>
+          <text x="388" y="116" text-anchor="middle" fill="#e5e7eb" font-size="9.5" font-family="monospace">== 0 ?</text>
+
+          <text x="514" y="59" text-anchor="middle" fill="#6ee7b7" font-size="9.2" font-weight="700" font-family="monospace">APPROVED</text>
+          <text x="514" y="72" text-anchor="middle" fill="#e5e7eb" font-size="9.2" font-family="monospace">TABA?</text>
+
+          <text x="514" y="161" text-anchor="middle" fill="#fcd34d" font-size="9.2" font-weight="700" font-family="monospace">ALL</text>
+          <text x="514" y="174" text-anchor="middle" fill="#e5e7eb" font-size="9.2" font-family="monospace">PERMITTED?</text>
+
+          <text x="415" y="55" text-anchor="middle" fill="#6ee7b7" font-size="9" font-family="monospace">= 0</text>
+          <text x="415" y="157" text-anchor="middle" fill="#fcd34d" font-size="9" font-family="monospace">&gt; 0</text>
+
+          <text x="672" y="32" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700" direction="rtl" unicode-bidi="embed">1. לפני היתר (חלון זהב)</text>
+          <text x="672" y="48" text-anchor="middle" fill="#a7f3d0" font-size="9" font-family="monospace">approved_pre_permit</text>
+
+          <text x="672" y="86" text-anchor="middle" fill="#c7d2fe" font-size="10" font-weight="700" direction="rtl" unicode-bidi="embed">3. בהליך תכנוני</text>
+          <text x="672" y="102" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">in_planning</text>
+
+          <text x="672" y="140" text-anchor="middle" fill="#fcd34d" font-size="10" font-weight="700" direction="rtl" unicode-bidi="embed">2. ביצוע שלבי</text>
+          <text x="672" y="156" text-anchor="middle" fill="#94a3b8" font-size="9" font-family="monospace">phased_execution</text>
+
+          <text x="672" y="193" text-anchor="middle" fill="#cbd5e1" font-size="9.5" font-weight="600" direction="rtl" unicode-bidi="embed">4. אחרי רישוי (מוסתר)</text>
+          <text x="672" y="208" text-anchor="middle" fill="#64748b" font-size="8.5" font-family="monospace">completed_or_permitted</text>
+        </svg>
+      </div>
+    </div>
+  `;
+}
+
+const CHECKLIST_STORAGE_KEY = 're_sim_guide_checklist_v1';
 
 /**
  * @param {object} [deps]
@@ -260,6 +544,10 @@ export function createGuideUI(deps = {}) {
   const yad2Parser = deps.yad2Parser;
   const appLogger = deps.appLogger;
   const doc = deps.document || globalThis.document;
+  const hasExplicitStorage = Object.prototype.hasOwnProperty.call(deps, 'storageImpl');
+  const storageImpl = hasExplicitStorage
+    ? deps.storageImpl
+    : (doc?.defaultView?.localStorage || null);
   const getRankerState = typeof deps.getRankerState === 'function' ? deps.getRankerState : (() => ({}));
 
   if (appStore && typeof appStore.registerWorkspace === 'function') {
@@ -281,6 +569,46 @@ export function createGuideUI(deps = {}) {
   function log(level, event, meta) {
     if (appLogger && typeof appLogger.log === 'function') {
       appLogger.log(level, 'guide-ui', event, meta);
+    }
+  }
+
+  function getValidChecklistIds() {
+    const valid = new Set();
+    const gates = Array.isArray(guideContent.DUE_DILIGENCE_GATES) ? guideContent.DUE_DILIGENCE_GATES : [];
+    for (let i = 0; i < gates.length; i++) {
+      const items = Array.isArray(gates[i]?.items) ? gates[i].items : [];
+      for (let j = 0; j < items.length; j++) {
+        if (items[j]?.id) valid.add(items[j].id);
+      }
+    }
+    return valid;
+  }
+
+  function loadChecklistState() {
+    if (!storageImpl || typeof storageImpl.getItem !== 'function') return;
+    try {
+      const raw = storageImpl.getItem(CHECKLIST_STORAGE_KEY);
+      if (!raw) return;
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return;
+      const validIds = getValidChecklistIds();
+      uiState.checkedIds = new Set(parsed.filter((id) => typeof id === 'string' && validIds.has(id)));
+    } catch (err) {
+      log('warn', 'guide_checklist_storage_error', { op: 'load', error: err?.message || String(err) });
+    }
+  }
+
+  function saveChecklistState() {
+    if (!storageImpl || typeof storageImpl.setItem !== 'function') return;
+    try {
+      const arr = Array.from(uiState.checkedIds);
+      if (arr.length === 0 && typeof storageImpl.removeItem === 'function') {
+        storageImpl.removeItem(CHECKLIST_STORAGE_KEY);
+      } else {
+        storageImpl.setItem(CHECKLIST_STORAGE_KEY, JSON.stringify(arr));
+      }
+    } catch (err) {
+      log('warn', 'guide_checklist_storage_error', { op: 'save', error: err?.message || String(err) });
     }
   }
 
@@ -375,7 +703,80 @@ export function createGuideUI(deps = {}) {
     const stIrrBarW = Math.max(6, Math.min(100, Math.round((Math.max(0, snap.stockIrrPct) / maxIrr) * 100)));
     const taxSingle = snap.taxProfile !== 'investor';
 
+    const purchaseTaxBracketsHtml = taxSingle
+      ? `
+        <div class="grid grid-cols-5 gap-1 text-center text-[10px]">
+          <div class="p-1.5 rounded bg-emerald-500/15 border border-emerald-500/35 text-emerald-200">
+            <div class="font-bold">0%</div>
+            <div class="text-slate-400">עד 1.98M</div>
+          </div>
+          <div class="p-1.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200">
+            <div class="font-bold">3.5%</div>
+            <div class="text-slate-400">עד 2.35M</div>
+          </div>
+          <div class="p-1.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200">
+            <div class="font-bold">5%</div>
+            <div class="text-slate-400">עד 6.06M</div>
+          </div>
+          <div class="p-1.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">
+            <div class="font-bold">8%</div>
+            <div class="text-slate-400">עד 20.18M</div>
+          </div>
+          <div class="p-1.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200">
+            <div class="font-bold">10%</div>
+            <div class="text-slate-400">מעל 20.18M</div>
+          </div>
+        </div>
+      `
+      : `
+        <div class="grid grid-cols-2 gap-2 text-center text-[10.5px]">
+          <div class="p-2 rounded bg-rose-500/15 border border-rose-500/40 text-rose-200">
+            <div class="font-bold text-sm">8%</div>
+            <div class="text-slate-300">עד ₪6,055,070</div>
+          </div>
+          <div class="p-2 rounded bg-rose-500/20 border border-rose-500/50 text-rose-200">
+            <div class="font-bold text-sm">10%</div>
+            <div class="text-slate-300">מעל ₪6,055,070</div>
+          </div>
+        </div>
+      `;
+
     return `
+      <!-- VIZ 1B: 60-Second Cold-Return Cheat Sheet -->
+      <div class="terminal-card rounded-xl p-4 space-y-2.5 border border-emerald-500/25">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2">
+          <div>
+            <h2 class="text-sm font-bold text-white">תזכורת ב-60 שניות: 5 חוקי הברזל לחזרה אחרי הפסקה</h2>
+            <p class="text-[11px] text-slate-400 mt-0.5">קוראים את 5 השורות האלה תוך דקה לפני שפותחים מודעה ביד2 או כרטיס מתחם.</p>
+          </div>
+          <button type="button" data-action="guide-scroll-glossary" class="px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-indigo-500/40 text-indigo-200 text-[11px] font-semibold transition">
+            קפוץ למילון מושגים ↓
+          </button>
+        </div>
+        <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-[11px]">
+          <div class="bg-[#0a0b0f] border border-emerald-500/35 rounded-lg p-2.5">
+            <div class="font-bold text-emerald-300">1. שלב 4 לפני הכל</div>
+            <div class="text-slate-300 mt-0.5">תב"ע מאושרת בתוקף + <code>0</code> היתרים: ודאות נעולה לפני שהמחיר קופץ.</div>
+          </div>
+          <div class="bg-[#0a0b0f] border border-amber-500/35 rounded-lg p-2.5">
+            <div class="font-bold text-amber-200">2. גילום פ"ב &lt;= 55%</div>
+            <div class="text-slate-300 mt-0.5">מעל 55% מפער ההשבחה כבר במחיר המבוקש — עוצר בציון B.</div>
+          </div>
+          <div class="bg-[#0a0b0f] border border-cyan-500/35 rounded-lg p-2.5">
+            <div class="font-bold text-cyan-200">3. מבחן No-PB IRR</div>
+            <div class="text-slate-300 mt-0.5">מודד חזרה לרצפת ישן טהורה (עד <code>-15%</code>/ש׳) אם הפ"ב לא יקרה.</div>
+          </div>
+          <div class="bg-[#0a0b0f] border border-indigo-500/35 rounded-lg p-2.5">
+            <div class="font-bold text-indigo-200">4. שטח וגיל מאומתים</div>
+            <div class="text-slate-300 mt-0.5">בניין <code>&lt;=1980</code> ללא Mixed-Era, ושטח יד2 נטו מול חציון החלקה.</div>
+          </div>
+          <div class="bg-[#0a0b0f] border border-rose-500/35 rounded-lg p-2.5">
+            <div class="font-bold text-rose-300">5. ניצחון ב-0% שוק</div>
+            <div class="text-slate-300 mt-0.5">הדירה חייבת להכות מניות ב-DCA בלי להניח שהמחירים תמיד יעלו.</div>
+          </div>
+        </div>
+      </div>
+
       <!-- VIZ 2: 4-Tab Closed Loop Workflow -->
       <div class="terminal-card rounded-xl p-4 space-y-3">
         <div class="flex flex-wrap items-center justify-between gap-2 border-b border-[#22252f] pb-2.5">
@@ -512,28 +913,7 @@ export function createGuideUI(deps = {}) {
               <span class="font-semibold text-white">מדרגות מס רכישה (2024–2026) · פרופיל פעיל: <strong class="text-indigo-300">${taxSingle ? 'דירה יחידה' : 'משקיע (דירה נוספת)'}</strong></span>
               <span class="font-bold text-amber-300">מס רכישה משוער: ${fmtILS(snap.purchaseTaxIls)}</span>
             </div>
-            <div class="grid grid-cols-5 gap-1 text-center text-[10px]">
-              <div class="p-1.5 rounded ${taxSingle ? 'bg-emerald-500/15 border border-emerald-500/35 text-emerald-200' : 'bg-rose-500/15 border border-rose-500/35 text-rose-200'}">
-                <div class="font-bold">${taxSingle ? '0%' : '8%'}</div>
-                <div class="text-slate-400">עד 1.98M</div>
-              </div>
-              <div class="p-1.5 rounded ${taxSingle ? 'bg-indigo-500/15 border border-indigo-500/35 text-indigo-200' : 'bg-rose-500/15 border border-rose-500/35 text-rose-200'}">
-                <div class="font-bold">${taxSingle ? '3.5%' : '8%'}</div>
-                <div class="text-slate-400">עד 2.35M</div>
-              </div>
-              <div class="p-1.5 rounded bg-indigo-500/15 border border-indigo-500/35 text-indigo-200">
-                <div class="font-bold">${taxSingle ? '5%' : '8%'}</div>
-                <div class="text-slate-400">עד 6.06M</div>
-              </div>
-              <div class="p-1.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200">
-                <div class="font-bold">${taxSingle ? '8%' : '10%'}</div>
-                <div class="text-slate-400">עד 20.18M</div>
-              </div>
-              <div class="p-1.5 rounded bg-rose-500/15 border border-rose-500/35 text-rose-200">
-                <div class="font-bold">10%</div>
-                <div class="text-slate-400">מעל 20.18M</div>
-              </div>
-            </div>
+            ${purchaseTaxBracketsHtml}
             <div class="text-[11px] text-slate-400">חיכוך יציאה באקזיט: עלות מכירה 2% (תיווך + עו"ד) + עמלת יציאה + מס שבח (${snap.reCapGainsTax}%).</div>
           </div>
         </div>
@@ -663,6 +1043,8 @@ export function createGuideUI(deps = {}) {
           </button>
         </div>
 
+        ${renderPbStateMachineSvg(stages, isAll ? 'all' : activeStage.step)}
+
         <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
           ${stateNodesHtml}
         </div>
@@ -678,6 +1060,28 @@ export function createGuideUI(deps = {}) {
       <div class="terminal-card rounded-xl p-4">
         ${renderCertaintyVsPriceSvg(stages, isAll ? 'all' : activeStage.step)}
       </div>
+
+      <!-- VIZ 6B: Single-Building (Tama 38/2 / Shaked) vs Multi-Building Complex (24+ units) Risk Comparison -->
+      ${guideContent.PB_VS_SINGLE_BUILDING_COMPARISON ? `
+        <div id="guide-pb-vs-single" class="terminal-card rounded-xl p-4 space-y-3">
+          <div class="border-b border-[#22252f] pb-2">
+            <h2 class="text-sm font-bold text-white">${escHtml(guideContent.PB_VS_SINGLE_BUILDING_COMPARISON.titleHe)}</h2>
+            <p class="text-[11.5px] text-emerald-200/90 mt-1 leading-relaxed">${escHtml(guideContent.PB_VS_SINGLE_BUILDING_COMPARISON.verdictHe)}</p>
+          </div>
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
+            ${guideContent.PB_VS_SINGLE_BUILDING_COMPARISON.axes.map((ax) => `
+              <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-3 space-y-1.5">
+                <div class="flex flex-wrap items-center justify-between gap-1.5">
+                  <strong class="text-white text-[12px]">${escHtml(ax.axisHe)}</strong>
+                  <span class="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[10px]">סיכון גבוה יותר: ${escHtml(ax.higherRisk)}</span>
+                </div>
+                <div class="text-slate-300"><strong class="text-indigo-300">בניין בודד:</strong> ${escHtml(ax.singleBuildingHe)}</div>
+                <div class="text-slate-300"><strong class="text-emerald-300">מתחם פ"ב (24+):</strong> ${escHtml(ax.complexHe)}</div>
+              </div>
+            `).join('')}
+          </div>
+        </div>
+      ` : ''}
 
       <!-- VIZ 7: Standard-21 Unit Multiplier Feasibility Gauge + 4-Gate Due Diligence Checklist -->
       <div class="grid grid-cols-1 lg:grid-cols-12 gap-4">
@@ -765,6 +1169,7 @@ export function createGuideUI(deps = {}) {
             פתח סורק יד2 ←
           </button>
         </div>
+        ${renderCollectorStateMachineSvg(fmtShortILS(snap.effectiveCeilingIls))}
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[11px]">
           <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5 space-y-1">
             <span class="text-[10px] font-bold text-indigo-300">מצב 1 · חיפוש ממוין</span>
@@ -774,7 +1179,7 @@ export function createGuideUI(deps = {}) {
           <div class="bg-[#0a0b0f] border border-cyan-500/35 rounded-lg p-2.5 space-y-1">
             <span class="text-[10px] font-bold text-cyan-200">מצב 2 · Pass 1 (דפי תוצאות)</span>
             <div class="font-semibold text-white">סינון + עצירה בתקרת מחיר</div>
-            <div class="text-slate-400">זורק מודעות קבלן (יד1) ובאנרים ממומנים, ועוצר אוטומטית ברגע ש-3 המודעות האחרונות חוצות <code>${fmtShortILS(snap.effectiveCeilingIls)}</code>.</div>
+            <div class="text-slate-400">זורק מודעות קבלן (יד1) ובאנרים ממומנים, ועוצר אוטומטית ברגע ש<strong>לפחות אחת מ-3 המודעות האחרונות</strong> (<code>Math.max</code>) מגיעה לתקרת <code>${fmtShortILS(snap.effectiveCeilingIls)}</code>.</div>
           </div>
           <div class="bg-[#0a0b0f] border border-emerald-500/35 rounded-lg p-2.5 space-y-1">
             <span class="text-[10px] font-bold text-emerald-300">מצב 3 · Pass 2 (דלתא בלבד)</span>
@@ -883,9 +1288,9 @@ export function createGuideUI(deps = {}) {
           </div>
           <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5 text-[11px] text-slate-300 space-y-1">
             <div class="font-bold text-indigo-200">איך <code>agy</code> (4 עובדים) + הצלבת GIS עובדים יחד:</div>
-            <div>• <strong>מודעות חיוביות לשלילה:</strong> ביטויים כמו <code>"ללא דייר מוגן"</code> אינם סופגים קנס דגל אדום; רק חיובי אמיתי (<code>דייר מוגן / מושע / כונס</code>) מוריד ל-Tier 2 וציון C.</div>
+            <div>• <strong>דגלים אדומים ללא כוזבים:</strong> ביטויים שלילים כמו <code>"ללא דייר מוגן"</code> אינם סופגים קנס; רק חיובי מובהק (<code>דייר מוגן / דמי מפתח / זכות מגורים לכל החיים / בעלות חלקית במושע</code>) מוריד ל-Tier 2 וציון C (מכירת <code>כונס</code> נבדקת ידנית ואינה נפסלת אוטומטית).</div>
             <div>• <strong>אלפא שקטה מול סתירה:</strong> מודעה ב-GIS שהמוכר שתק עליה = הזדמנות נסתרת; מודעה שטוענת "מאושר" מחוץ ל-GIS = אזהרת <code>mismatch</code>.</div>
-            <div>• <strong>הגנת שטח מנופח:</strong> פער <code>>= +25%</code> מהמ"ר ברשות המסים לאותם חדרים נחתך שמרנית (<code>חציון × 1.15</code>).</div>
+            <div>• <strong>הגנת שטח מנופח (דו-שלבית):</strong> פער <code>>= +25%</code> ממ"ר החלקה נחתך ל-<code>חציון × 1.15</code>; בהיעדר נתוני חלקה, <code><=3 חד׳ >=95 מ"ר</code> או <code><=3.5 חד׳ >=105 מ"ר</code> נחתך ל-<code>חדרים × 24 מ"ר</code>.</div>
           </div>
         </div>
 
@@ -910,6 +1315,11 @@ export function createGuideUI(deps = {}) {
           </div>
           <div class="bg-[#0a0b0f] border border-emerald-500/30 rounded-lg p-2.5 text-[11px] text-slate-300">
             <strong class="text-emerald-300">פסק דין מנהלים (Top-3):</strong> בוחר אוטומטית את 3 המועמדות החזקות ביותר מ-Tier 0–1 בלבד (נקיות מדגלים חמורים, מחיר חשוד וכפילויות) וממליץ על הצעד המעשי הבא לכל אחת.
+          </div>
+          <div class="bg-[#0a0b0f] border border-cyan-500/30 rounded-lg p-2.5 text-[11px] text-slate-300 space-y-1">
+            <div class="font-bold text-cyan-200">חיתום שמרני והנחות ברירת מחדל במנוע (<code>deal-ranker.js</code>):</div>
+            <div>• <strong>מבחן <code>No-PB IRR</code> כהתכנסות לרצפה:</strong> במודל המרחבי, אם המחיר המבוקש גבוה מרצפת הישן (<code>pureOldFloorValue</code>), המנוע מדמה <strong>ירידת שווי שנתית עד הרצפה</strong> לאורך שנות ההמתנה (עד <code>-15%</code> בשנה).</div>
+            <div>• <strong>בניין ביניים והנחות קנייה:</strong> בניין <code>1981–2014</code> מקבל מיד <code>noPb = true</code>; עלויות קנייה משוערות הן <code>מס רכישה + ₪35,000</code>, ותשואת השכירות כברירת מחדל היא <code>3.1%</code> ברוטו.</div>
           </div>
         </div>
       </div>
@@ -982,6 +1392,8 @@ export function createGuideUI(deps = {}) {
             <div class="text-slate-300">מריץ <code>pointInPolygon</code> על כל מודעות טאב 3 ומציג בתוך הכרטיס מודעות פעילות שנופלות ממש בתוך הפוליגון.</div>
           </div>
         </div>
+
+        ${renderComplexClassifierSvg()}
 
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           ${complexStages.map((cs) => {
@@ -1144,12 +1556,25 @@ export function createGuideUI(deps = {}) {
     } else {
       uiState.checkedIds.add(checkId);
     }
+    saveChecklistState();
     render();
   }
 
   function resetChecklist() {
     uiState.checkedIds.clear();
+    saveChecklistState();
     render();
+  }
+
+  function scrollToGlossary() {
+    const sec = getEl('guide-glossary-section');
+    if (sec && typeof sec.scrollIntoView === 'function') {
+      sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    const inp = getEl('guide-search-input');
+    if (inp && typeof inp.focus === 'function') {
+      inp.focus();
+    }
   }
 
   function setSearchQuery(q) {
@@ -1188,6 +1613,7 @@ export function createGuideUI(deps = {}) {
   }
 
   function init() {
+    loadChecklistState();
     bindStoreListeners();
     render();
   }
@@ -1207,6 +1633,7 @@ export function createGuideUI(deps = {}) {
     selectPbStage,
     toggleChecklistItem,
     resetChecklist,
+    scrollToGlossary,
     setSearchQuery,
     getRouteSnapshot,
     applyRouteState,
