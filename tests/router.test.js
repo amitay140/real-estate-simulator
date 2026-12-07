@@ -28,6 +28,15 @@ describe('Router — Route Parsing, Serialization, Title & History Controller', 
     const ranker = parseRoute('/ranker?filter=gis&drawer=llm');
     expect(ranker.workspace).toBe('ranker');
     expect(ranker.rankerFilter).toBe('gis');
+    expect(ranker.rankerScope).toBe('active');
+
+    const scopedAll = parseRoute('/ranker?scope=all');
+    expect(scopedAll.rankerScope).toBe('all');
+
+    const scopedCity = parseRoute('/ranker?scope=city%3A%D7%A8%D7%97%D7%95%D7%91%D7%95%D7%AA');
+    expect(scopedCity.rankerScope).toBe('city:רחובות');
+    expect(serializeRoute({ workspace: 'ranker', rankerScope: 'active' })).toBe('/ranker');
+    expect(serializeRoute({ workspace: 'ranker', rankerScope: 'all' })).toBe('/ranker?scope=all');
     expect(ranker.rankerDrawer).toBe('llm');
 
     const badParams = parseRoute('/ranker?filter=invalid_filter&drawer=capital');

@@ -52,7 +52,7 @@ function cleanStr(v) {
 export function sanitizePathSlug(rawSlug) {
   const s = cleanStr(rawSlug).replace(/^\/+|\/+$/g, '');
   if (!s || s === 'item' || s === 'map') return '';
-  return /^[a-z0-9-]+$/i.test(s) ? s.toLowerCase() : '';
+  return /^[a-z]{3,}(?:-[a-z]+)*$/i.test(s) ? s.toLowerCase() : '';
 }
 
 /**
@@ -442,7 +442,7 @@ export function extractLocationsFromAutocompletePayloads(payloads, options = {})
       return;
     }
 
-    const nodeSlug = sanitizePathSlug(node.areaSlug ?? node.pathSlug ?? node.regionSlug ?? node.slug) || ctxSlug;
+    const nodeSlug = sanitizePathSlug(node.areaSlug ?? node.pathSlug ?? node.regionSlug) || ctxSlug;
     let curCityCode = ctxCityCode;
     let curCityName = ctxCityName;
 

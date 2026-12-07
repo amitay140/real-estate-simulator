@@ -296,10 +296,10 @@ export function bootstrapClientApp(options = {}) {
         }
       : undefined,
     onClearListings: apiClient
-      ? async () => {
+      ? async (clearOpts) => {
           listingsMutationSeq++;
           try {
-            await apiClient.clearListings();
+            await apiClient.clearListings(clearOpts);
           } catch (err) {
             logger.warn('main', 'clear_listings_failed', { error: err?.message || String(err) });
           }
@@ -315,9 +315,9 @@ export function bootstrapClientApp(options = {}) {
         }
       : undefined,
     onVerifyRequested: apiClient
-      ? async ({ retryFailed, forceAll, canonicalIds, onProgress, onItem }) => {
+      ? async ({ retryFailed, forceAll, canonicalIds, city, onProgress, onItem }) => {
           listingsMutationSeq++;
-          const fallbackCity = doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
+          const fallbackCity = city || doc?.getElementById('dr-city')?.value?.trim() || 'רמת גן';
           return apiClient.verifyListings({ retryFailed, forceAll, canonicalIds, city: fallbackCity, onProgress, onItem });
         }
       : undefined,
@@ -617,6 +617,12 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-set-filter':
           dealRankerUI.setFilter(actionEl.dataset.filter || 'all');
+          break;
+        case 'ranker-set-scope':
+          dealRankerUI.setViewScope(actionEl.dataset.scope || 'active');
+          break;
+        case 'ranker-focus-saved-search':
+          void dealRankerUI.focusSavedSearch(actionEl.dataset.searchId || '');
           break;
         case 'ranker-set-val-mode':
           dealRankerUI.setValuationMode(actionEl.dataset.valMode || 'spatial');

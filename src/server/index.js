@@ -498,8 +498,14 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'DELETE' && pathname === '/api/listings') {
-        const delRes = db.clearListings();
-        logger.info('server', 'listings_cleared', delRes);
+        const body = await readJsonBody(req);
+        const delRes = Array.isArray(body?.canonicalIds)
+          ? db.clearListings({ canonicalIds: body.canonicalIds })
+          : db.clearListings();
+        logger.info('server', 'listings_cleared', {
+          ...delRes,
+          scoped: Array.isArray(body?.canonicalIds)
+        });
         sendJson(res, 200, { ok: true, removedCount: delRes.removedCount });
         return;
       }
@@ -528,6 +534,7 @@ export function createAppServer(options = {}) {
           runSimulation,
           calcIsraeliPurchaseTax,
           neighborhoodNewPpsqm: Number(meta.neighborhoodNewPpsqm) || 42000,
+          cityBenchmarks: (meta.cityBenchmarks && typeof meta.cityBenchmarks === 'object') ? meta.cityBenchmarks : undefined,
           extraInteriorSqm: Number(meta.extraSqm) || 12,
           conservativeAppreciation: meta.conservativeZero === false ? (Number(adv.appreciation) || 2.0) : 0,
           valuationMode: (qMode === 'naive' || qMode === 'spatial') ? qMode : (meta.valuationMode === 'naive' ? 'naive' : 'spatial'),

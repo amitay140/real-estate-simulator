@@ -1195,4 +1195,59 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     drUi.destroy();
   });
+
+  it('Workspace 3: Separates listings by active area scope by default, switches city/all pills, and runs scoped clear safely', () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const clearedCalls = [];
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      document: dom.window.document,
+      window: dom.window,
+      onClearListings: (opts) => clearedCalls.push(opts || { all: true })
+    });
+    drUi.init();
+    drUi.hydrate({
+      rankerMeta: {
+        searchCity: 'רמת גן',
+        searchCityCode: 8600,
+        searchNeighbourhoods: ['מרכז העיר א'],
+        cityBenchmarks: { 'רמת גן': 42000, 'רחובות': 28000 }
+      },
+      listings: [
+        { canonicalId: 'yad2:rg1', sourceId: 'rg1', city: 'רמת גן', neighbourhood: 'מרכז העיר א', street: 'ביאליק', houseNumber: '10', price: 2100000, sqm: 68, rooms: 3 },
+        { canonicalId: 'yad2:rg2', sourceId: 'rg2', city: 'רמת גן', neighbourhood: 'הגפן', street: 'אבא הלל', houseNumber: '20', price: 2200000, sqm: 70, rooms: 3 },
+        { canonicalId: 'yad2:rh1', sourceId: 'rh1', city: 'רחובות', neighbourhood: 'שעריים', street: 'הרצל', houseNumber: '5', price: 1850000, sqm: 72, rooms: 3 },
+        { canonicalId: 'yad2:rh2', sourceId: 'rh2', city: 'רחובות', neighbourhood: 'מכון ויצמן', street: 'ויצמן', houseNumber: '8', price: 1950000, sqm: 74, rooms: 3 }
+      ]
+    });
+
+    const doc = dom.window.document;
+    // Default active scope: Ramat Gan + מרכז העיר א -> only rg1
+    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('1');
+    expect(doc.getElementById('dr-table-body')?.textContent).toContain('ביאליק');
+    expect(doc.getElementById('dr-table-body')?.textContent).not.toContain('הרצל');
+
+    // Switch to Rehovot pill -> 2 Rehovot ads + dynamic clear button label
+    drUi.setViewScope('city:רחובות');
+    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('2');
+    expect(doc.getElementById('dr-table-body')?.textContent).toContain('הרצל');
+    expect(doc.getElementById('dr-table-body')?.textContent).not.toContain('ביאליק');
+    expect(doc.getElementById('dr-btn-clear-listings')?.textContent).toContain('רחובות (2)');
+
+    // Switch to All -> all 4 ads across both cities
+    drUi.setViewScope('all');
+    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('4');
+
+    // Scoped clear on Rehovot deletes ONLY rh1 & rh2, keeping Ramat Gan untouched
+    drUi.setViewScope('city:רחובות');
+    drUi.clearAllListings();
+    expect(clearedCalls).toEqual([{ canonicalIds: ['yad2:rh1', 'yad2:rh2'] }]);
+    expect(drUi.getState().listings.map((l) => l.canonicalId)).toEqual(['yad2:rg1', 'yad2:rg2']);
+
+    drUi.destroy();
+  });
 });

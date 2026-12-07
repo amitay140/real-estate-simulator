@@ -68,7 +68,10 @@ export function createApiClient(options = {}) {
     return requestJson('POST', '/api/listings/upsert', { listings, searchMeta });
   }
 
-  function clearListings() {
+  function clearListings(clearOpts = null) {
+    if (clearOpts && Array.isArray(clearOpts.canonicalIds)) {
+      return requestJson('DELETE', '/api/listings', { canonicalIds: clearOpts.canonicalIds });
+    }
     return requestJson('DELETE', '/api/listings');
   }
 

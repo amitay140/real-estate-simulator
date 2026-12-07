@@ -512,4 +512,54 @@ describe('DealRanker — Address Parsing, Snapshots, Gov Enrichment, Cache Adapt
     expect(mixed.hasSevereRedFlag).toBe(true);
     expect(mixed.matchedFlags).toEqual(['דמי מפתח']);
   });
+
+  it('Area-scope filtering expands location aliases, retains blank-neighborhood same-city ads, counts cities, and scores per cityBenchmarks', () => {
+    const locationsCities = {
+      '8600': {
+        name: 'רמת גן',
+        neighborhoods: {
+          '1477': { name: 'מרכז העיר א', aliases: ["מרכז העיר א'", 'חשמונאים'] },
+          '235': { name: 'הגפן', aliases: [] }
+        }
+      }
+    };
+    const listings = [
+      { sourceId: 'rg_syn', city: 'רמת גן', neighbourhood: 'חשמונאים', price: 2100000, sqm: 70, rooms: 3 },
+      { sourceId: 'rg_blank', city: 'רמת גן', neighbourhood: '', price: 2200000, sqm: 70, rooms: 3 },
+      { sourceId: 'rg_other', city: 'רמת גן', neighbourhood: 'נווה יהושע', price: 2050000, sqm: 68, rooms: 3 },
+      { sourceId: 'rh_1', city: 'רחובות', neighbourhood: 'שעריים', price: 1850000, sqm: 75, rooms: 3 }
+    ];
+
+    const expanded = DealRanker.expandSelectedNeighbourhoodTerms(['מרכז העיר א'], 8600, locationsCities);
+    expect(expanded).toContain('חשמונאים');
+
+    const activeScoped = DealRanker.filterListingsByAreaScope(listings, {
+      mode: 'active',
+      city: 'רמת גן',
+      cityCode: 8600,
+      selectedNeighbourhoods: ['מרכז העיר א'],
+      locationsCities
+    });
+    expect(activeScoped.map((x) => x.sourceId)).toEqual(['rg_syn', 'rg_blank']);
+
+    const cityScoped = DealRanker.filterListingsByAreaScope(listings, { mode: 'city', city: 'רחובות' });
+    expect(cityScoped.map((x) => x.sourceId)).toEqual(['rh_1']);
+
+    const allScoped = DealRanker.filterListingsByAreaScope(listings, { mode: 'all' });
+    expect(allScoped).toHaveLength(4);
+
+    expect(DealRanker.summarizeListingCityCounts(listings)).toEqual([
+      { city: 'רמת גן', count: 3 },
+      { city: 'רחובות', count: 1 }
+    ]);
+
+    const scored = DealRanker.scoreAndRankListings(listings, {
+      neighborhoodNewPpsqm: 42000,
+      cityBenchmarks: { 'רמת גן': 42000, 'רחובות': 28000 }
+    });
+    const rgScored = scored.find((x) => x.sourceId === 'rg_syn');
+    const rhScored = scored.find((x) => x.sourceId === 'rh_1');
+    expect(rgScored?.score?.usedNewPpsqm).toBe(42000);
+    expect(rhScored?.score?.usedNewPpsqm).toBe(28000);
+  });
 });

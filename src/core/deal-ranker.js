@@ -9,6 +9,7 @@
 import defaultLogger from './app-logger.js';
 import { calcIsraeliPurchaseTax } from './sim-engine.js';
 import { computeDescriptionHash, evaluateCredibility, stripNegatedRiskPhrases } from './llm-ad-parser.js';
+import { matchesNeighbourhoodFilter, normalizeNeighbourhoodName } from './yad2-parser.js';
 import { resolveCityCatalogEntry } from './market-engine.js';
 import {
   buildListingExplanation,
@@ -1375,6 +1376,7 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
   const cfg = {
     runSimulation: null,
     neighborhoodNewPpsqm: 0,
+    cityBenchmarks: /** @type {Record<string, number>|null} */ (null),
     extraInteriorSqm: 12,
     offPlanDiscountPct: 0,
     waitHorizons: DEFAULT_WAIT_HORIZONS,
@@ -1398,7 +1400,16 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
   const compRadiusMeters = Math.max(100, Math.min(800, Number(cfg.compRadiusMeters) || 300));
   const horizons = { ...DEFAULT_WAIT_HORIZONS, ...(cfg.waitHorizons || {}) };
   const discountMult = 1 - (Number(cfg.offPlanDiscountPct) || 0) / 100;
-  const fallbackNewPpsqm = (Number(cfg.neighborhoodNewPpsqm) || 0) * discountMult;
+  const cityBenchmarksByCanon = new Map();
+  if (cfg.cityBenchmarks && typeof cfg.cityBenchmarks === 'object') {
+    for (const [rawCityKey, rawPpsqm] of Object.entries(cfg.cityBenchmarks)) {
+      const val = Number(rawPpsqm);
+      if (!Number.isFinite(val) || val <= 0) continue;
+      const canonKey = resolveCanonicalCity(rawCityKey) || trimStr(rawCityKey);
+      if (canonKey) cityBenchmarksByCanon.set(canonKey, val);
+    }
+  }
+  const defaultNewPpsqm = Number(cfg.neighborhoodNewPpsqm) || 0;
   const list = Array.isArray(enrichedListings) ? enrichedListings : [];
 
   const dupBestBySig = new Map();
@@ -1439,9 +1450,13 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
       : null;
     const activeValuationMode = spatialResolved?.ok ? 'spatial' : 'naive';
 
+    const itemCanonCity = resolveListingCanonicalCity(item);
+    const cityFallbackNew = (itemCanonCity && cityBenchmarksByCanon.get(itemCanonCity)) || defaultNewPpsqm;
+    const itemFallbackNewPpsqm = cityFallbackNew * discountMult;
+
     const naiveNewPpsqm = (gov.neighborhoodNewPpsqm && gov.neighborhoodNewPpsqm > 0)
       ? gov.neighborhoodNewPpsqm
-      : (Number(cfg.neighborhoodNewPpsqm) || 0);
+      : cityFallbackNew;
     const rawNewPpsqm = activeValuationMode === 'spatial'
       ? ((spatialResolved.newLocPpsqm && spatialResolved.newLocPpsqm > 0)
         ? spatialResolved.newLocPpsqm
@@ -1451,7 +1466,7 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
 
     const naiveOldPpsqm = (gov.neighborhoodOldPpsqm && gov.neighborhoodOldPpsqm > 0)
       ? gov.neighborhoodOldPpsqm
-      : ((gov.parcelMedianPpsqm && gov.parcelMedianPpsqm > 0) ? gov.parcelMedianPpsqm : (fallbackNewPpsqm > 0 ? fallbackNewPpsqm * 0.78 : 28000));
+      : ((gov.parcelMedianPpsqm && gov.parcelMedianPpsqm > 0) ? gov.parcelMedianPpsqm : (itemFallbackNewPpsqm > 0 ? itemFallbackNewPpsqm * 0.78 : 28000));
     const refOldPpsqm = (activeValuationMode === 'spatial' && spatialResolved.pureOldLocPpsqm && spatialResolved.pureOldLocPpsqm > 0)
       ? spatialResolved.pureOldLocPpsqm
       : naiveOldPpsqm;
@@ -1842,6 +1857,111 @@ export function buildExecutiveVerdict(scoredListings, options = {}) {
   };
 }
 
+/**
+ * Expands selected neighborhood names with their canonical Yad2 names & aliases
+ * from `config/yad2-locations.json` so area filtering matches across naming variants.
+ * @param {string[]} selectedNames
+ * @param {number|string|null|undefined} cityCode
+ * @param {Record<string, any>} [locationsCities]
+ * @returns {string[]}
+ */
+export function expandSelectedNeighbourhoodTerms(selectedNames, cityCode, locationsCities = {}) {
+  const base = (Array.isArray(selectedNames) ? selectedNames : []).map(trimStr).filter(Boolean);
+  if (base.length === 0) return [];
+  const out = new Set(base);
+  const selectedNorms = base.map(normalizeNeighbourhoodName).filter(Boolean);
+  const codeKey = String(Number(cityCode) || '');
+  const richNbs = codeKey && locationsCities && typeof locationsCities === 'object'
+    ? locationsCities[codeKey]?.neighborhoods
+    : null;
+  if (richNbs && typeof richNbs === 'object') {
+    for (const nb of Object.values(richNbs)) {
+      if (!nb || typeof nb !== 'object') continue;
+      const nbTerms = [nb.name, ...(Array.isArray(nb.aliases) ? nb.aliases : [])].map(trimStr).filter(Boolean);
+      const nbNorms = nbTerms.map(normalizeNeighbourhoodName).filter(Boolean);
+      const matched = selectedNorms.some((sn) => nbNorms.some((nn) => nn === sn));
+      if (matched) {
+        for (let i = 0; i < nbTerms.length; i++) out.add(nbTerms[i]);
+      }
+    }
+  }
+  return Array.from(out);
+}
+
+/**
+ * @param {any} item
+ * @returns {string}
+ */
+function resolveListingCanonicalCity(item) {
+  const rawCity = trimStr(item?.city);
+  if (rawCity) return resolveCanonicalCity(rawCity) || rawCity;
+  const disp = trimStr(item?.displayAddress || item?.address);
+  if (disp && disp.includes(',')) {
+    const tail = trimStr(disp.split(',').pop());
+    if (tail) return resolveCanonicalCity(tail) || tail;
+  }
+  return '';
+}
+
+/**
+ * Filters listings to the active area scope (`all`, `city`, or `active` city + neighborhoods).
+ * @param {any[]} listings
+ * @param {{ mode?: 'active'|'all'|'city', city?: string, cityCode?: number|string, selectedNeighbourhoods?: string[], locationsCities?: Record<string, any> }} [scopeInput]
+ * @param {{ includeBlankNeighbourhood?: boolean, includeBlankCity?: boolean }} [options]
+ * @returns {any[]}
+ */
+export function filterListingsByAreaScope(listings, scopeInput = {}, options = {}) {
+  const list = Array.isArray(listings) ? listings : [];
+  const scope = scopeInput || {};
+  const mode = scope.mode === 'all' ? 'all' : (scope.mode === 'city' ? 'city' : 'active');
+  if (mode === 'all') return list.slice();
+
+  const targetRaw = trimStr(scope.city);
+  const targetCanon = resolveCanonicalCity(targetRaw) || targetRaw;
+  if (!targetCanon) return list.slice();
+
+  const includeBlankNb = options?.includeBlankNeighbourhood !== false;
+  const includeBlankCity = options?.includeBlankCity !== false;
+  const selectedNbs = mode === 'active'
+    ? expandSelectedNeighbourhoodTerms(scope.selectedNeighbourhoods || [], scope.cityCode, scope.locationsCities)
+    : [];
+
+  return list.filter((item) => {
+    if (!item || typeof item !== 'object') return false;
+    const itemCanon = resolveListingCanonicalCity(item);
+    if (!itemCanon) {
+      if (!includeBlankCity) return false;
+    } else if (itemCanon !== targetCanon) {
+      return false;
+    }
+    if (selectedNbs.length === 0) return true;
+    const itemNb = trimStr(item.neighbourhood);
+    if (!itemNb) return includeBlankNb;
+    return matchesNeighbourhoodFilter(itemNb, selectedNbs);
+  });
+}
+
+/**
+ * Counts listings per canonical city, sorted by count descending then Hebrew name.
+ * @param {any[]} listings
+ * @returns {Array<{ city: string, count: number }>}
+ */
+export function summarizeListingCityCounts(listings) {
+  const list = Array.isArray(listings) ? listings : [];
+  /** @type {Map<string, number>} */
+  const counts = new Map();
+  for (let i = 0; i < list.length; i++) {
+    const item = list[i];
+    if (!item || typeof item !== 'object') continue;
+    const canon = resolveListingCanonicalCity(item);
+    if (!canon) continue;
+    counts.set(canon, (counts.get(canon) || 0) + 1);
+  }
+  return Array.from(counts.entries())
+    .map(([city, count]) => ({ city, count }))
+    .sort((a, b) => (b.count - a.count) || a.city.localeCompare(b.city, 'he'));
+}
+
 const DealRanker = {
   DEFAULT_WAIT_HORIZONS,
   PARCEL_CACHE_STORAGE_KEY,
@@ -1850,6 +1970,9 @@ const DealRanker = {
   CITY_BBOXES,
   resolveCanonicalCity,
   getCanonicalCityBbox,
+  expandSelectedNeighbourhoodTerms,
+  filterListingsByAreaScope,
+  summarizeListingCityCounts,
   compactDealsForCache,
   clearParcelCache,
   getParcelCacheStats,

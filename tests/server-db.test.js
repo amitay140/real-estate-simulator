@@ -989,4 +989,44 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       db.close();
     }
   });
+
+  it('DELETE /api/listings supports scoped canonicalIds removal without wiping other cities or searchMeta', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+    const db = createAppDb({ dbPath: path.join(dir, 'scoped-del.db') });
+    db.upsertListings([
+      { canonicalId: 'yad2:rg_1', sourceId: 'rg_1', city: 'רמת גן', street: 'ביאליק', price: 2100000, sqm: 68, rooms: 3 },
+      { canonicalId: 'yad2:rh_1', sourceId: 'rh_1', city: 'רחובות', street: 'הרצל', price: 1850000, sqm: 72, rooms: 3 }
+    ], { 'search_rg': { searchKey: 'search_rg', totalResults: 1 } });
+
+    const srv = createAppServer({ db, distDir, skipBuildCheck: true, logFile: path.join(dir, 'app.jsonl'), port: 0, host: '127.0.0.1', rootDir: dir });
+    const started = await srv.start();
+    const base = started.url;
+
+    try {
+      const delScoped = await fetch(`${base}/api/listings`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ canonicalIds: ['yad2:rh_1'] })
+      });
+      expect(delScoped.status).toBe(200);
+      const bodyScoped = await delScoped.json();
+      expect(bodyScoped.removedCount).toBe(1);
+      expect(db.getListings().map((l) => l.canonicalId)).toEqual(['yad2:rg_1']);
+      expect(db.getRankerMeta().searchMeta?.search_rg).toBeTruthy();
+
+      const delAll = await fetch(`${base}/api/listings`, {
+        method: 'DELETE',
+        headers: { Origin: base }
+      });
+      expect(delAll.status).toBe(200);
+      expect(db.getListings()).toEqual([]);
+      expect(db.getRankerMeta().searchMeta).toEqual({});
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
 });

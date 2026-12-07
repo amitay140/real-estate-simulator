@@ -182,6 +182,7 @@ export function createAppDb(options = {}) {
   `);
 
   const stmtDeleteAllListings = db.prepare('DELETE FROM listings');
+  const stmtDeleteListingById = db.prepare('DELETE FROM listings WHERE canonical_id = ?');
 
   const stmtGetParcel = db.prepare('SELECT addr_key, parcel_key, cached_at, payload_json FROM parcel_cache WHERE addr_key = ?');
   const stmtSetParcel = db.prepare(`
@@ -431,7 +432,23 @@ export function createAppDb(options = {}) {
     return Number(res.changes || 0) > 0;
   }
 
-  function clearListings() {
+  /**
+   * Clears either all listings or a targeted subset by canonical ID.
+   * @param {{ canonicalIds?: string[] } | null} [options]
+   */
+  function clearListings(options = null) {
+    if (options && Array.isArray(options.canonicalIds)) {
+      const ids = options.canonicalIds.map((id) => String(id || '').trim()).filter(Boolean);
+      if (ids.length === 0) return { removedCount: 0 };
+      return runTransaction(() => {
+        let removedCount = 0;
+        for (let i = 0; i < ids.length; i++) {
+          const r = stmtDeleteListingById.run(ids[i]);
+          removedCount += Number(r.changes || 0);
+        }
+        return { removedCount };
+      });
+    }
     return runTransaction(() => {
       const res = stmtDeleteAllListings.run();
       const currentMeta = getAppState('ranker_meta') || {};

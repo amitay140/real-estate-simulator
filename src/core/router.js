@@ -121,6 +121,10 @@ export function parseRoute(urlInput) {
 
   const rawFilter = cleanTrim(sp.get('filter'));
   const rankerFilter = VALID_RANKER_FILTERS.includes(rawFilter) ? rawFilter : 'all';
+  const rawScope = cleanTrim(sp.get('scope'));
+  const rankerScope = workspace === 'ranker' && (rawScope === 'all' || (rawScope.startsWith('city:') && rawScope.length > 5))
+    ? rawScope
+    : 'active';
   const rankerDrawer = workspace === 'ranker' && VALID_RANKER_DRAWERS.includes(rawDrawer) ? rawDrawer : null;
 
   const complexCity = workspace === 'complexes' ? cleanTrim(sp.get('city')) : '';
@@ -150,6 +154,7 @@ export function parseRoute(urlInput) {
     inspStreet,
     inspNumber,
     rankerFilter,
+    rankerScope,
     rankerDrawer,
     complexCity,
     complexStage,
@@ -200,6 +205,9 @@ export function serializeRoute(route, preservedSearch = '') {
     }
   } else if (workspace === 'ranker') {
     basePath = '/ranker';
+    if (r.rankerScope && (r.rankerScope === 'all' || (typeof r.rankerScope === 'string' && r.rankerScope.startsWith('city:') && r.rankerScope.length > 5))) {
+      sp.set('scope', r.rankerScope);
+    }
     if (r.rankerFilter && VALID_RANKER_FILTERS.includes(r.rankerFilter) && r.rankerFilter !== 'all') {
       sp.set('filter', r.rankerFilter);
     }

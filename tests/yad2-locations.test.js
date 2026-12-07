@@ -79,6 +79,8 @@ describe('Yad2Locations — Pure Catalog, Autocomplete Extraction, PathSlug & Al
 
     expect(Yad2Parser.extractPathSlugFromUrl('https://www.yad2.co.il/realestate/forsale/tel-aviv-area?multiCity=8600')).toBe('tel-aviv-area');
     expect(Yad2Parser.extractPathSlugFromUrl('https://www.yad2.co.il/realestate/item/abc123')).toBe('');
+    expect(Yad2Locations.sanitizePathSlug('cc4dd95b')).toBe('');
+    expect(Yad2Locations.sanitizePathSlug('tel-aviv-area')).toBe('tel-aviv-area');
     expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 6300, neighbourhoodIds: [501], pathSlug: 'tel-aviv-area' }))
       .toBe('https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiCity=6300&multiNeighborhood=501&priceOnly=1&sort=price-asc');
   });
