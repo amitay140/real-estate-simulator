@@ -10,7 +10,21 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    emptyOutDir: true
+    emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          const norm = id.replace(/\\/g, '/');
+          if (norm.includes('/node_modules/chart.js') || norm.includes('/node_modules/@kurkle')) {
+            return 'vendor-chart';
+          }
+          if (norm.includes('/src/core/')) {
+            return 'core';
+          }
+          return undefined;
+        }
+      }
+    }
   },
   test: {
     include: ['tests/**/*.test.js'],

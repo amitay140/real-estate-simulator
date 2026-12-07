@@ -4,12 +4,31 @@
  * Pure ES Module without inline event handlers or localStorage assumptions.
  */
 
-import { Chart, registerables } from 'chart.js';
+import {
+  CategoryScale,
+  Chart,
+  Filler,
+  Legend,
+  LinearScale,
+  LineController,
+  LineElement,
+  PointElement,
+  Tooltip
+} from 'chart.js';
 
 let chartRegistered = false;
 function ensureChartRegistered() {
   if (!chartRegistered && typeof Chart?.register === 'function') {
-    Chart.register(...registerables);
+    Chart.register(
+      LineController,
+      LineElement,
+      PointElement,
+      CategoryScale,
+      LinearScale,
+      Legend,
+      Tooltip,
+      Filler
+    );
     chartRegistered = true;
   }
 }
