@@ -179,6 +179,26 @@ export function getParcelCacheStats(storageOverride, nowMs) {
   return { total: keys.length, active, expired, maxEntries: PARCEL_CACHE_MAX_ENTRIES, ttlDays: 30 };
 }
 
+function normalizeSourceSearchKeys(rawKeys) {
+  const arr = Array.isArray(rawKeys) ? rawKeys : [];
+  /** @type {string[]} */
+  const out = [];
+  for (let i = 0; i < arr.length; i++) {
+    const k = trimStr(arr[i]);
+    if (k && !out.includes(k)) out.push(k);
+  }
+  return out;
+}
+
+/**
+ * Returns true if the listing already has a Pass 2 detail capture (either `pass2FetchedAt` or a non-trivial description).
+ * @param {any} item
+ * @returns {boolean}
+ */
+export function hasPass2Capture(item) {
+  return Boolean(item && (trimStr(item.pass2FetchedAt) || trimStr(item.description).length >= 5));
+}
+
 function toNum(v) {
   if (v === null || v === undefined || v === '') return 0;
   if (typeof v === 'number') return Number.isFinite(v) ? v : 0;
@@ -320,6 +340,17 @@ export function normalizeListing(raw, options = {}) {
     descriptionHash,
     capturedAt,
     monthlyRentEstimate: toNum(raw.monthlyRent || raw.estimatedRent) || null,
+    pass2FetchedAt: trimStr(raw.pass2FetchedAt) || null,
+    lastCheckedAt: trimStr(raw.lastCheckedAt) || capturedAt,
+    listingStatus: raw.listingStatus === 'delisted' ? 'delisted' : 'active',
+    delistedAt: raw.listingStatus === 'delisted' ? (trimStr(raw.delistedAt) || nowIso) : (trimStr(raw.delistedAt) || null),
+    delistedReason: trimStr(raw.delistedReason),
+    missedFullSweeps: Math.max(0, Math.round(Number(raw.missedFullSweeps) || 0)),
+    sourceSearchKeys: normalizeSourceSearchKeys(raw.sourceSearchKeys),
+    starred: Boolean(raw.starred),
+    feedBucket: trimStr(raw.feedBucket) || 'unknown',
+    isBoosted: Boolean(raw.isBoosted),
+    yad2UpdatedAt: trimStr(raw.yad2UpdatedAt),
     llm: raw.llm || null,
     gov: raw.gov || undefined
   };
@@ -368,7 +399,18 @@ function computeSnapshotMetrics(record) {
     priceDeltaPct,
     hasPriceDrop: priceDeltaIls <= -1000,
     daysOnMarket,
-    descriptionChanged
+    descriptionChanged,
+    pass2FetchedAt: record.pass2FetchedAt || null,
+    lastCheckedAt: record.lastCheckedAt || record.lastSeenAt || record.capturedAt || null,
+    listingStatus: record.listingStatus === 'delisted' ? 'delisted' : 'active',
+    delistedAt: record.delistedAt || null,
+    delistedReason: record.delistedReason || '',
+    missedFullSweeps: Math.max(0, Math.round(Number(record.missedFullSweeps) || 0)),
+    sourceSearchKeys: normalizeSourceSearchKeys(record.sourceSearchKeys),
+    starred: Boolean(record.starred),
+    feedBucket: record.feedBucket || 'unknown',
+    isBoosted: Boolean(record.isBoosted),
+    yad2UpdatedAt: record.yad2UpdatedAt || ''
   };
 }
 
@@ -401,8 +443,12 @@ export function mergeListingSnapshots(existingListings, incomingRawListings, opt
 
   const incoming = Array.isArray(incomingRawListings) ? incomingRawListings : [];
   for (let i = 0; i < incoming.length; i++) {
-    const norm = normalizeListing(incoming[i], opts);
+    const rawIn = incoming[i];
+    const norm = normalizeListing(rawIn, opts);
     if (!norm) continue;
+    const hasExplicitStarred = Boolean(rawIn && typeof rawIn === 'object' && Object.prototype.hasOwnProperty.call(rawIn, 'starred'));
+    const hasExplicitBoosted = Boolean(rawIn && typeof rawIn === 'object' && Object.prototype.hasOwnProperty.call(rawIn, 'isBoosted'));
+    const isIncomingDelisted = Boolean(rawIn && typeof rawIn === 'object' && rawIn.listingStatus === 'delisted');
 
     const snap = {
       capturedAt: norm.capturedAt,
@@ -430,11 +476,12 @@ export function mergeListingSnapshots(existingListings, incomingRawListings, opt
       const isDifferentDay = Number.isFinite(prevTs) && Number.isFinite(nextTs) && Math.abs(nextTs - prevTs) >= 86400000;
 
       const effectiveDesc = snap.description || existing.description || '';
-      const changed =
+      const changed = !isIncomingDelisted && (
         snap.price !== lastSnap.price ||
         snap.sqm !== lastSnap.sqm ||
         snap.rooms !== lastSnap.rooms ||
-        (snap.description && snap.description !== lastSnap.description);
+        (snap.description && snap.description !== lastSnap.description)
+      );
 
       if (changed || isDifferentDay || opts.alwaysRecordSnapshot) {
         existing.snapshots.push({
@@ -457,6 +504,52 @@ export function mergeListingSnapshots(existingListings, incomingRawListings, opt
       if (norm.neighbourhood && !existing.neighbourhood) existing.neighbourhood = norm.neighbourhood;
       if (norm.llm) existing.llm = norm.llm;
       if (norm.gov && !existing.gov) existing.gov = norm.gov;
+
+      existing.sourceSearchKeys = normalizeSourceSearchKeys([
+        ...(Array.isArray(existing.sourceSearchKeys) ? existing.sourceSearchKeys : []),
+        ...(Array.isArray(norm.sourceSearchKeys) ? norm.sourceSearchKeys : [])
+      ]);
+
+      if (norm.pass2FetchedAt) {
+        const curP2 = Date.parse(existing.pass2FetchedAt || '') || 0;
+        const incP2 = Date.parse(norm.pass2FetchedAt) || 0;
+        if (!existing.pass2FetchedAt || incP2 >= curP2) {
+          existing.pass2FetchedAt = norm.pass2FetchedAt;
+        }
+      }
+      if (hasExplicitStarred) {
+        existing.starred = Boolean(rawIn.starred);
+      } else {
+        existing.starred = Boolean(existing.starred);
+      }
+      if (norm.feedBucket && norm.feedBucket !== 'unknown') {
+        existing.feedBucket = norm.feedBucket;
+      }
+      if (hasExplicitBoosted) {
+        existing.isBoosted = Boolean(rawIn.isBoosted);
+      }
+      if (norm.yad2UpdatedAt) {
+        existing.yad2UpdatedAt = norm.yad2UpdatedAt;
+      }
+
+      const prevCheckedTs = Date.parse(existing.lastCheckedAt || existing.lastSeenAt || existing.capturedAt || '') || 0;
+      const nextCheckedTs = Date.parse(norm.lastCheckedAt || norm.capturedAt || '') || 0;
+      if (nextCheckedTs >= prevCheckedTs) {
+        existing.lastCheckedAt = norm.lastCheckedAt || norm.capturedAt;
+      } else if (!existing.lastCheckedAt) {
+        existing.lastCheckedAt = existing.lastSeenAt || existing.capturedAt || norm.capturedAt;
+      }
+
+      if (isIncomingDelisted) {
+        existing.listingStatus = 'delisted';
+        existing.delistedAt = norm.delistedAt || existing.delistedAt || norm.capturedAt;
+        existing.delistedReason = norm.delistedReason || existing.delistedReason || 'yad2_removed';
+      } else {
+        existing.listingStatus = 'active';
+        existing.delistedAt = null;
+        existing.delistedReason = '';
+        existing.missedFullSweeps = 0;
+      }
 
       const curFirst = Date.parse(existing.firstSeenAt) || Infinity;
       const curLast = Date.parse(existing.lastSeenAt) || 0;
@@ -1432,10 +1525,14 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     const gov = item.gov ? { ...item.gov } : { ageClass: 'unknown', gisStatus: 'unknown', askingVsCompsPct: null };
     const reasons = [];
     const dataQualityWarnings = [];
+    const isDelisted = item.listingStatus === 'delisted';
     let disqualified = false;
     let disqualifyReason = '';
 
-    if (!item.price || item.price < 500000 || !item.sqm || item.sqm < 20) {
+    if (isDelisted) {
+      disqualified = true;
+      disqualifyReason = 'המודעה הוסרה מיד2';
+    } else if (!item.price || item.price < 500000 || !item.sqm || item.sqm < 20) {
       disqualified = true;
       disqualifyReason = 'חסר מחיר או שטח תקין';
     } else if (gov.ageClass === 'already_new_or_renewed') {
@@ -1711,6 +1808,7 @@ export function scoreAndRankListings(enrichedListings, config = {}) {
     return {
       ...item,
       gov,
+      isDelisted,
       disqualified,
       disqualifyReason,
       isSuspiciousPrice,
@@ -1962,6 +2060,243 @@ export function summarizeListingCityCounts(listings) {
     .sort((a, b) => (b.count - a.count) || a.city.localeCompare(b.city, 'he'));
 }
 
+/**
+ * Value-prioritized Pass 2 triage ranker.
+ * Orders new / price-changed / backfill candidates best-value-first using normalized asking ₪/m² vs. local comps,
+ * while skipping renewed/delisted items and obvious overpriced tail ads.
+ * @param {Array<{ canonicalId?: string, url?: string, reason?: string, listing?: any, prevPrice?: number }>} candidates
+ * @param {object} [options]
+ */
+export function prioritizePass2Candidates(candidates, options = {}) {
+  const list = Array.isArray(candidates) ? candidates : [];
+  const opts = options || {};
+  const defaultNewPpsqm = Number(opts.defaultNewPpsqm) > 0 ? Number(opts.defaultNewPpsqm) : 42000;
+  const skipOverpricedRatio = opts.skipOverpricedRatio !== undefined
+    ? Math.max(0, Number(opts.skipOverpricedRatio) || 0)
+    : 1.15;
+  const nbBenchmarks = (opts.neighborhoodBenchmarks && typeof opts.neighborhoodBenchmarks === 'object')
+    ? opts.neighborhoodBenchmarks
+    : {};
+  const cityBenchByCanon = new Map();
+  if (opts.cityBenchmarks && typeof opts.cityBenchmarks === 'object') {
+    for (const [rawKey, rawVal] of Object.entries(opts.cityBenchmarks)) {
+      const val = Number(rawVal);
+      if (!Number.isFinite(val) || val <= 0) continue;
+      const canon = resolveCanonicalCity(rawKey) || trimStr(rawKey);
+      if (canon) cityBenchByCanon.set(canon, val);
+    }
+  }
+
+  /** @type {any[]} */
+  const queue = [];
+  /** @type {any[]} */
+  const skippedOverpriced = [];
+  /** @type {any[]} */
+  const skippedDisqualified = [];
+
+  for (let i = 0; i < list.length; i++) {
+    const cand = list[i];
+    if (!cand || !cand.listing) continue;
+    const l = cand.listing;
+    const reason = trimStr(cand.reason) || 'new';
+    const g = l.gov || {};
+    const ageClass = g.ageClass;
+
+    if (l.listingStatus === 'delisted' || ageClass === 'already_new_or_renewed') {
+      skippedDisqualified.push({
+        ...cand,
+        skipReason: l.listingStatus === 'delisted' ? 'delisted' : 'already_new_or_renewed'
+      });
+      continue;
+    }
+
+    const canonCity = resolveListingCanonicalCity(l);
+    const nbKey = l.city && l.neighbourhood ? `${l.city}|${l.neighbourhood}` : '';
+    const nbBenchOld = nbKey && nbBenchmarks[nbKey]?.oldPpsqm ? Number(nbBenchmarks[nbKey].oldPpsqm) : 0;
+    const cityFallbackOld = ((canonCity && cityBenchByCanon.get(canonCity)) || defaultNewPpsqm) * 0.78;
+    const refOldPpsqm = Number(g.spatial?.pureOldLocPpsqm) > 0
+      ? Number(g.spatial.pureOldLocPpsqm)
+      : (Number(g.neighborhoodOldPpsqm) > 0
+        ? Number(g.neighborhoodOldPpsqm)
+        : (Number(g.parcelMedianPpsqm) > 0
+          ? Number(g.parcelMedianPpsqm)
+          : (nbBenchOld > 0 ? nbBenchOld : cityFallbackOld)));
+
+    const price = Number(l.price) || 0;
+    const sqm = Number(l.sqm) || 0;
+    const askingPpsqm = price > 0 && sqm >= 20 ? (price / sqm) : 0;
+    const priceRatio = (askingPpsqm > 0 && refOldPpsqm > 0) ? (askingPpsqm / refOldPpsqm) : 1.0;
+
+    const gisSt = g.gisStatus;
+    const isGisBacked = gisSt === 'approved' || gisSt === 'declared_in_progress' || gisSt === 'combination_signal';
+    const isStarred = Boolean(l.starred);
+
+    if (
+      skipOverpricedRatio > 0 &&
+      askingPpsqm > 0 &&
+      priceRatio > skipOverpricedRatio &&
+      reason !== 'price_changed' &&
+      !isStarred &&
+      !isGisBacked
+    ) {
+      skippedOverpriced.push({
+        ...cand,
+        askingPpsqm: Math.round(askingPpsqm),
+        refOldPpsqm: Math.round(refOldPpsqm),
+        priceRatio: Number(priceRatio.toFixed(3))
+      });
+      continue;
+    }
+
+    const clampedRatio = Math.min(1.5, Math.max(0.45, priceRatio));
+    let triageScore = (1.25 - clampedRatio) * 100;
+    if (isGisBacked) triageScore += 35;
+    if (isStarred) triageScore += 25;
+    const prevPrice = Number(cand.prevPrice) || 0;
+    if (reason === 'price_changed') {
+      triageScore += (prevPrice > 0 && price > 0 && price < prevPrice) ? 30 : 20;
+    }
+    if (sqm >= 65) triageScore += 10;
+    if (l.hasExactAddress) triageScore += 8;
+    if (reason === 'backfill_missing_pass2') triageScore -= 5;
+
+    queue.push({
+      ...cand,
+      canonicalId: cand.canonicalId || l.canonicalId,
+      url: cand.url || l.url,
+      reason,
+      askingPpsqm: Math.round(askingPpsqm),
+      refOldPpsqm: Math.round(refOldPpsqm),
+      priceRatio: Number(priceRatio.toFixed(3)),
+      triageScore: Number(triageScore.toFixed(2))
+    });
+  }
+
+  queue.sort((a, b) => {
+    if (b.triageScore !== a.triageScore) return b.triageScore - a.triageScore;
+    if (a.priceRatio !== b.priceRatio) return a.priceRatio - b.priceRatio;
+    return (a.askingPpsqm || Infinity) - (b.askingPpsqm || Infinity);
+  });
+
+  return {
+    queue,
+    skippedOverpriced,
+    skippedDisqualified
+  };
+}
+
+/**
+ * Selects stale near-top listings (Watchlist cohort: starred, Grade A/B, Grade C >= -3% IRR spread,
+ * or GIS near-misses <= +15% vs comps) for targeted direct refresh & delisting checks.
+ * @param {any[]} scoredListings
+ * @param {object} [options]
+ */
+export function selectWatchlistRefreshCandidates(scoredListings, options = {}) {
+  const list = Array.isArray(scoredListings) ? scoredListings : [];
+  const opts = options || {};
+  const nowMs = typeof opts.nowMs === 'number' && Number.isFinite(opts.nowMs) ? opts.nowMs : Date.now();
+  const staleDays = Math.max(0, Number(opts.staleDays ?? 4));
+  const staleMs = staleDays * 86400000;
+  const maxCandidates = Math.max(0, Math.round(Number(opts.maxCandidates ?? 15)));
+  const forceAllFresh = Boolean(opts.forceAllFresh);
+  const minIrrSpreadPct = opts.minIrrSpreadPct !== undefined ? Number(opts.minIrrSpreadPct) : -3.0;
+  const maxGisCompsOverPct = opts.maxGisCompsOverPct !== undefined ? Number(opts.maxGisCompsOverPct) : 15.0;
+  const excludeIds = opts.excludeIds instanceof Set
+    ? opts.excludeIds
+    : new Set(Array.isArray(opts.excludeIds) ? opts.excludeIds : []);
+  const searchKeyList = opts.searchKeys instanceof Set
+    ? Array.from(opts.searchKeys)
+    : (Array.isArray(opts.searchKeys) ? opts.searchKeys : []);
+  const searchKeySet = new Set(searchKeyList.map(trimStr).filter(Boolean));
+  const fallbackScopeSpecs = Array.isArray(opts.fallbackScopeSpecs) ? opts.fallbackScopeSpecs : [];
+
+  if (maxCandidates === 0) return [];
+
+  let scoped = list;
+  if (opts.scopeSpec) {
+    scoped = filterListingsByAreaScope(list, opts.scopeSpec, { includeBlankNeighbourhood: true });
+  }
+  if (searchKeySet.size > 0) {
+    scoped = scoped.filter((item) => {
+      const keys = normalizeSourceSearchKeys(item?.sourceSearchKeys);
+      if (keys.length > 0) {
+        return keys.some((k) => searchKeySet.has(k));
+      }
+      if (fallbackScopeSpecs.length > 0) {
+        return fallbackScopeSpecs.some((sp) => filterListingsByAreaScope([item], sp, { includeBlankNeighbourhood: true }).length > 0);
+      }
+      return true;
+    });
+  }
+
+  /** @type {any[]} */
+  const matched = [];
+  for (let i = 0; i < scoped.length; i++) {
+    const item = scoped[i];
+    if (!item || !item.canonicalId) continue;
+    if (item.disqualified || item.listingStatus === 'delisted') continue;
+    if (excludeIds.has(item.canonicalId)) continue;
+    const url = trimStr(item.url);
+    if (!url || !/\/item\//.test(url)) continue;
+
+    const checkedIso = item.lastCheckedAt || item.lastSeenAt || item.capturedAt || '';
+    const checkedTs = Date.parse(checkedIso);
+    const ageMs = Number.isFinite(checkedTs) ? Math.max(0, nowMs - checkedTs) : Infinity;
+    if (!forceAllFresh && ageMs < staleMs) continue;
+    const daysSinceChecked = Number.isFinite(ageMs) ? Math.round((ageMs / 86400000) * 10) / 10 : 999;
+
+    const s = item.score || {};
+    const grade = s.dealGrade || '';
+    const irrSpreadPct = s.irrSpreadPct !== null && s.irrSpreadPct !== undefined ? Number(s.irrSpreadPct) : null;
+    const askingVsCompsPct = s.askingVsCompsPct !== null && s.askingVsCompsPct !== undefined
+      ? Number(s.askingVsCompsPct)
+      : (item.gov?.askingVsCompsPct !== null && item.gov?.askingVsCompsPct !== undefined ? Number(item.gov.askingVsCompsPct) : null);
+
+    let cohortTag = null;
+    let cohortRank = 99;
+    if (item.starred) {
+      cohortTag = 'starred';
+      cohortRank = 0;
+    } else if (grade === 'A') {
+      cohortTag = 'grade_a';
+      cohortRank = 1;
+    } else if (grade === 'B') {
+      cohortTag = 'grade_b';
+      cohortRank = 2;
+    } else if (s.isGisBacked && askingVsCompsPct !== null && askingVsCompsPct <= maxGisCompsOverPct) {
+      cohortTag = 'gis_near_miss';
+      cohortRank = 3;
+    } else if (grade === 'C' && irrSpreadPct !== null && irrSpreadPct >= minIrrSpreadPct) {
+      cohortTag = 'near_top_c';
+      cohortRank = 4;
+    }
+
+    if (!cohortTag) continue;
+
+    matched.push({
+      canonicalId: item.canonicalId,
+      url,
+      reason: 'watchlist_refresh',
+      cohortTag,
+      cohortRank,
+      dealGrade: grade || '—',
+      irrSpreadPct,
+      daysSinceChecked,
+      checkedTs: Number.isFinite(checkedTs) ? checkedTs : 0
+    });
+  }
+
+  matched.sort((a, b) => {
+    if (a.cohortRank !== b.cohortRank) return a.cohortRank - b.cohortRank;
+    const sa = a.irrSpreadPct !== null ? a.irrSpreadPct : -999;
+    const sb = b.irrSpreadPct !== null ? b.irrSpreadPct : -999;
+    if (Math.abs(sb - sa) > 0.05) return sb - sa;
+    return a.checkedTs - b.checkedTs;
+  });
+
+  return matched.slice(0, maxCandidates).map(({ cohortRank, checkedTs, ...rest }) => rest);
+}
+
 const DealRanker = {
   DEFAULT_WAIT_HORIZONS,
   PARCEL_CACHE_STORAGE_KEY,
@@ -1979,6 +2314,7 @@ const DealRanker = {
   parseIsraeliAddress,
   extractYad2ItemId,
   normalizeListing,
+  hasPass2Capture,
   mergeListingSnapshots,
   extractNeighborhoodCandidates,
   prefetchNeighborhoodBenchmarks,
@@ -1987,6 +2323,8 @@ const DealRanker = {
   detectSevereRedFlags,
   isSilentGisAlphaListing,
   scoreAndRankListings,
+  prioritizePass2Candidates,
+  selectWatchlistRefreshCandidates,
   buildExecutiveVerdict,
   buildListingExplanation,
   renderStandaloneExplainHtml

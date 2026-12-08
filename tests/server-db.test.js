@@ -1036,4 +1036,104 @@ describe('Phase N2 SQLite Persistence, Enrich Service & Proxy API', () => {
       db.close();
     }
   });
+
+  it('SQLite lifecycle helpers: setListingStarred, markListingDelisted & 2-miss applyFullSweepAbsence preserve gov/llm and expose HTTP endpoints', async () => {
+    const dir = makeTempDir();
+    const distDir = path.join(dir, 'dist');
+    fs.mkdirSync(distDir, { recursive: true });
+    fs.writeFileSync(path.join(distDir, 'index.html'), '<html></html>', 'utf8');
+
+    const db = createAppDb({ dbPath: path.join(dir, 'lifecycle.db') });
+    db.upsertListings([
+      {
+        canonicalId: 'yad2:lc_1',
+        sourceId: 'lc_1',
+        url: 'https://www.yad2.co.il/realestate/item/lc_1',
+        city: 'רמת גן',
+        street: 'ביאליק',
+        houseNumber: '10',
+        price: 2100000,
+        rooms: 3,
+        sqm: 70,
+        sourceSearchKeys: ['search_k1']
+      },
+      {
+        canonicalId: 'yad2:lc_2',
+        sourceId: 'lc_2',
+        url: 'https://www.yad2.co.il/realestate/item/lc_2',
+        city: 'רמת גן',
+        street: 'הרואה',
+        houseNumber: '15',
+        price: 2200000,
+        rooms: 3,
+        sqm: 72,
+        sourceSearchKeys: ['search_k1']
+      }
+    ]);
+    db.mergeListingGov('yad2:lc_1', { status: 'verified', gisStatus: 'approved', gush: '6204', helka: '10' });
+    db.mergeListingLlm('yad2:lc_1', { pb_stage_claimed: 'approved', red_flags: [] });
+
+    // 1. Star toggle preserves gov & llm
+    const starredRes = db.setListingStarred('yad2:lc_1', true);
+    expect(starredRes?.starred).toBe(true);
+    expect(starredRes?.gov?.gisStatus).toBe('approved');
+    expect(starredRes?.llm?.pb_stage_claimed).toBe('approved');
+
+    // 2. applyFullSweepAbsence: 1st miss leaves lc_2 active (missedFullSweeps=1); 2nd miss delists lc_2
+    const abs1 = db.applyFullSweepAbsence('search_k1', new Set(['yad2:lc_1']), '2026-12-08T10:00:00Z');
+    expect(abs1).toEqual({ missedCount: 1, delistedIds: [] });
+    expect(db.getListingById('yad2:lc_2')).toMatchObject({ listingStatus: 'active', missedFullSweeps: 1 });
+
+    const abs2 = db.applyFullSweepAbsence('search_k1', new Set(['yad2:lc_1']), '2026-12-09T10:00:00Z');
+    expect(abs2).toEqual({ missedCount: 1, delistedIds: ['yad2:lc_2'] });
+    expect(db.getListingById('yad2:lc_2')).toMatchObject({
+      listingStatus: 'delisted',
+      delistedReason: 'missing_from_full_sweep',
+      missedFullSweeps: 2
+    });
+
+    // 3. markListingDelisted marks manually without clobbering gov
+    const delisted1 = db.markListingDelisted('yad2:lc_1', { delistedAt: '2026-12-10T10:00:00Z', reason: 'yad2_removed' });
+    expect(delisted1?.listingStatus).toBe('delisted');
+    expect(delisted1?.gov?.gisStatus).toBe('approved');
+
+    // 4. HTTP routes: POST /api/listings/:id/star & POST /api/yad2/watchlist/refresh
+    const srv = createAppServer({ db, distDir, skipBuildCheck: true, logFile: path.join(dir, 'app.jsonl'), port: 0, rootDir: dir });
+    const info = await srv.start();
+    try {
+      const base = `http://127.0.0.1:${info.port}`;
+      const starHttp = await fetch(`${base}/api/listings/yad2%3Alc_1/star`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ starred: false })
+      });
+      expect(starHttp.status).toBe(200);
+      expect((await starHttp.json()).listing.starred).toBe(false);
+
+      const missingStar = await fetch(`${base}/api/listings/yad2%3Anope/star`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ starred: true })
+      });
+      expect(missingStar.status).toBe(404);
+
+      const wlResp = await fetch(`${base}/api/yad2/watchlist/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ scopeSpec: { mode: 'all' } })
+      });
+      expect(wlResp.status).toBe(202);
+      const wlBody = await wlResp.json();
+      expect(wlBody.jobType).toBe('watchlist_refresh');
+      expect(wlBody.streamUrl).toContain('/api/yad2/jobs/');
+
+      const sseRes = await fetch(`${base}${wlBody.streamUrl}`);
+      expect(sseRes.status).toBe(200);
+      const sseText = await sseRes.text();
+      expect(sseText).toContain('event: completed');
+    } finally {
+      await srv.close();
+      db.close();
+    }
+  });
 });

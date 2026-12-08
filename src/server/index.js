@@ -578,6 +578,30 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === 'POST' && pathname.startsWith('/api/listings/') && pathname.endsWith('/star')) {
+        const rawIdPart = pathname.slice('/api/listings/'.length, pathname.length - '/star'.length);
+        let canonicalId = '';
+        try {
+          canonicalId = decodeURIComponent(rawIdPart);
+        } catch (decErr) {
+          logger.debug('server', 'invalid_star_id_encoding', { pathname, error: decErr?.message || String(decErr) });
+          sendJson(res, 400, { ok: false, error: 'Invalid listing ID encoding' });
+          return;
+        }
+        if (!canonicalId || typeof db.setListingStarred !== 'function') {
+          sendJson(res, 400, { ok: false, error: 'Missing listing ID' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const updated = db.setListingStarred(canonicalId, Boolean(body?.starred));
+        if (!updated) {
+          sendJson(res, 404, { ok: false, error: 'Listing not found' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, listing: updated });
+        return;
+      }
+
       if (method === 'GET' && pathname.startsWith('/api/listings/') && pathname.endsWith('/explain')) {
         const rawIdPart = pathname.slice('/api/listings/'.length, pathname.length - '/explain'.length);
         let canonicalId = '';
@@ -706,6 +730,17 @@ export function createAppServer(options = {}) {
       if (method === 'POST' && pathname === '/api/yad2/collect') {
         const body = await readJsonBody(req);
         const started = yad2Collector.startCollect(body || {});
+        sendJson(res, 202, started);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/yad2/watchlist/refresh') {
+        const body = await readJsonBody(req);
+        if (typeof yad2Collector.startWatchlistRefresh !== 'function') {
+          sendJson(res, 501, { ok: false, error: 'Watchlist refresh not supported by collector' });
+          return;
+        }
+        const started = yad2Collector.startWatchlistRefresh(body || {});
         sendJson(res, 202, started);
         return;
       }

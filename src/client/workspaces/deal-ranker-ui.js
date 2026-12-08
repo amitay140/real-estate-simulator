@@ -9,7 +9,7 @@ import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
 import { createHumanGateModal } from '../human-gate-modal.js';
 import { getCitySyncStatus, getCityUnmappedOverNames } from '../../core/yad2-locations.js';
 
-const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477&priceOnly=1&sort=price-asc';
+const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477&priceOnly=1';
 
 /** Known Yad2 neighbourhood IDs (city CBS code -> name -> Yad2 ID); extended automatically from scans. */
 const SEED_NEIGHBOURHOOD_CATALOG = { '8600': { 'מרכז העיר א': 1477 } };
@@ -105,8 +105,14 @@ export function createDealRankerUI(deps = {}) {
     savedSearches: [],
     collectorConfig: {
       headless: true,
-      stopAtThresholdPrice: true,
+      stopAtThresholdPrice: false,
       thresholdPrice: 0,
+      smallSearchFullSweepMaxPages: 6,
+      watermarkConsecutiveSeenPages: 2,
+      pass2SkipOverpricedRatio: 1.15,
+      watchlistRefreshEnabled: true,
+      watchlistStaleDays: 4,
+      watchlistMaxPerRun: 15,
       minDelayMs: 8000,
       maxDelayMs: 20000,
       maxSearchPagesPerRun: 30,
@@ -275,9 +281,14 @@ export function createDealRankerUI(deps = {}) {
 
   function getActiveSearchTarget() {
     const condition = getEl('dr-ub-condition')?.value || '2,3,5';
+    const sortMode = getEl('dr-ub-sort')?.value === 'price-asc' ? 'price-asc' : 'date';
     const maxPrice = Number(getEl('dr-ub-max-price')?.value) || 2700000;
     const minRooms = Number(getEl('dr-ub-min-rooms')?.value) || 2.5;
     const maxRooms = Number(getEl('dr-ub-max-rooms')?.value) || 4;
+    const minSqmRaw = getEl('dr-ub-min-sqm')?.value;
+    const maxSqmRaw = getEl('dr-ub-max-sqm')?.value;
+    const minSqm = minSqmRaw !== undefined && minSqmRaw !== '' && Number(minSqmRaw) > 0 ? Number(minSqmRaw) : null;
+    const maxSqm = maxSqmRaw !== undefined && maxSqmRaw !== '' && Number(maxSqmRaw) > 0 ? Number(maxSqmRaw) : null;
     const maxFloorEl = getEl('dr-ub-max-floor');
     const maxFloorRaw = maxFloorEl ? maxFloorEl.value : '4';
     const maxFloor = maxFloorRaw !== '' ? Number(maxFloorRaw) : null;
@@ -299,7 +310,8 @@ export function createDealRankerUI(deps = {}) {
       baseTemplate = yad2Parser.buildAreaSearchUrl({
         cityCode: rankerState.searchCityCode,
         neighbourhoodIds: resolved.neighbourhoodIds,
-        pathSlug
+        pathSlug,
+        sort: sortMode === 'price-asc' ? 'price-asc' : ''
       });
       const sel = rankerState.searchNeighbourhoods;
       const nbLabel = sel.length === 0 ? 'כל העיר' : (sel.length === 1 ? sel[0] : `${sel[0]} +${sel.length - 1}`);
@@ -311,10 +323,12 @@ export function createDealRankerUI(deps = {}) {
         property: '1',
         propertyCondition: condition,
         priceOnly: 1,
-        sort: 'price-asc',
+        sort: sortMode === 'price-asc' ? 'price-asc' : 'date',
         maxPrice,
         minRooms,
         maxRooms,
+        ...(minSqm !== null ? { minSqm } : {}),
+        ...(maxSqm !== null ? { maxSqm } : {}),
         maxFloor
       })
       : baseTemplate;
@@ -935,6 +949,7 @@ export function createDealRankerUI(deps = {}) {
 
     const ceiling = computeBreakEvenCeiling();
     const stopThreshold = resolveEffectiveThresholdPrice();
+    const smallSweepMax = Math.max(1, Number(rankerState.collectorConfig?.smallSearchFullSweepMaxPages) || 6);
     const meta = resolveActiveSearchMeta(activeUrl);
     const captured = Array.isArray(meta?.capturedPages) ? meta.capturedPages : [];
     const capturedSet = new Set(captured.map(Number).filter((n) => n >= 1));
@@ -950,6 +965,19 @@ export function createDealRankerUI(deps = {}) {
     const scannedSummary = scannedCount > 0
       ? `נסרקו ${scannedCount} עמודים${totalPages > 0 ? ` (מתוך ${totalPages})` : ''}${totalResults > 0 ? ` · ${totalResults} תוצאות` : ''}`
       : 'נסרקו 0 עמודים · שמור חיפוש ולחץ "הפעל סורק יד2"';
+
+    let lifecycleBadge = '';
+    if (meta?.baselineCompleted) {
+      if (totalPages > 0 && totalPages <= smallSweepMax) {
+        lifecycleBadge = `<span class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/35 text-cyan-200 font-medium tnum">חיפוש ממוקד (≤${smallSweepMax}): סריקה מלאה אוטומטית</span>`;
+      } else {
+        lifecycleBadge = '<span class="px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 font-semibold">בסיס מלא קיים · סריקת עדכונים (Watermark)</span>';
+      }
+    } else if (scannedCount > 0) {
+      lifecycleBadge = '<span class="px-2 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-200 font-medium">בסיס מלא בתהליך (טרם הושלם)</span>';
+    } else {
+      lifecycleBadge = '<span class="text-slate-500">מצב: סריקת בסיס מלאה לפי תאריך</span>';
+    }
 
     let thresholdBadge = '';
     if (stopThreshold > 0 && meta?.highestCapturedPrice > 0) {
@@ -968,6 +996,7 @@ export function createDealRankerUI(deps = {}) {
       <div class="flex flex-wrap items-center gap-2">
         ${firstPageChip}
         <span class="text-slate-300 font-semibold tnum">${scannedSummary}</span>
+        ${lifecycleBadge}
       </div>
       <div class="flex flex-wrap items-center gap-2">${thresholdBadge}</div>
     `;
@@ -2298,12 +2327,22 @@ export function createDealRankerUI(deps = {}) {
       const blankNbBadge = showBlankNbTag
         ? ' <span class="px-1 py-0.5 rounded bg-[#181b24] border border-[#272b38] text-[9.5px] text-slate-400">ללא שכונה</span>'
         : '';
+      const delistedBadge = item.listingStatus === 'delisted'
+        ? '<div class="mt-1 inline-block px-1.5 py-0.5 rounded bg-rose-500/15 border border-rose-500/40 text-rose-300 text-[10px] font-semibold">הוסרה מיד2</div>'
+        : '';
+      const pass1OnlyBadge = (item.listingStatus !== 'delisted' && !item.pass2FetchedAt && String(item.description || '').trim().length < 5)
+        ? '<div class="text-[10px] text-slate-500">Pass 1 בלבד (טרם נשלף תיאור)</div>'
+        : '';
+      const starBtnCls = item.starred
+        ? 'bg-indigo-500/20 border-indigo-400 text-indigo-200 font-semibold'
+        : 'bg-[#181b24] hover:bg-[#222633] border-[#272b38] text-slate-400 hover:text-white font-medium';
 
       return `
         <tr class="hover:bg-white/[0.02] transition tnum ${item.disqualified ? 'opacity-55' : ((item.isSuspiciousPrice || item.isLikelyDuplicate || item.hasSevereRedFlag) ? 'opacity-75' : '')}">
           <td class="py-2.5 px-2.5">
             <span class="inline-flex items-center justify-center px-2 py-0.5 rounded border text-[11px] font-bold ${gradeCls}">${escHtml(gradeLabel)}</span>
             ${item.isSilentGisAlpha ? '<div class="mt-1 text-[10px] text-emerald-300 font-semibold">אלפא שקטה</div>' : ''}
+            ${delistedBadge}
           </td>
           <td class="py-2.5 px-2.5">
             <div class="font-semibold text-white">
@@ -2311,6 +2350,7 @@ export function createDealRankerUI(deps = {}) {
             </div>
             <div class="text-[10px] text-slate-500">${escHtml(item.neighbourhood || item.city || '')}${blankNbBadge} · ${parcelMeta}</div>
             ${snapInfo}
+            ${pass1OnlyBadge}
           </td>
           <td class="py-2.5 px-2.5">
             <div class="font-semibold text-white">${fmtILS(item.price)}</div>
@@ -2333,10 +2373,17 @@ export function createDealRankerUI(deps = {}) {
                     class="px-2.5 py-1 rounded bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold text-[11px] transition whitespace-nowrap">
                     הרץ סימולציה
                   </button>`}
-              <button type="button" data-action="ranker-explain-listing" data-canonical-id="${escHtml(item.canonicalId)}"
-                class="px-2 py-0.5 rounded bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white font-medium text-[10.5px] transition whitespace-nowrap">
-                הסבר חישוב
-              </button>
+              <div class="flex gap-1">
+                <button type="button" data-action="ranker-explain-listing" data-canonical-id="${escHtml(item.canonicalId)}"
+                  class="flex-1 px-2 py-0.5 rounded bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white font-medium text-[10.5px] transition whitespace-nowrap">
+                  הסבר חישוב
+                </button>
+                <button type="button" data-action="ranker-toggle-star" data-canonical-id="${escHtml(item.canonicalId)}"
+                  title="${item.starred ? 'הסר מרשימת מעקב ידנית' : 'סמן למעקב ירידות מחיר'}"
+                  class="px-2 py-0.5 rounded border text-[10.5px] transition whitespace-nowrap ${starBtnCls}">
+                  ${item.starred ? 'במעקב' : 'עקוב'}
+                </button>
+              </div>
             </div>
           </td>
         </tr>
@@ -2452,12 +2499,21 @@ export function createDealRankerUI(deps = {}) {
     setVal('dr-col-run-ad-cap', c.maxAdPagesPerRun ?? 60);
     setVal('dr-col-day-search-cap', c.maxSearchPagesPerDay ?? 30);
     setVal('dr-col-day-ad-cap', c.maxAdPagesPerDay ?? 60);
+    setVal('dr-col-small-sweep-pages', c.smallSearchFullSweepMaxPages ?? 6);
+    const skipPct = c.pass2SkipOverpricedRatio !== undefined
+      ? Math.round((Number(c.pass2SkipOverpricedRatio) || 0) * 100)
+      : 115;
+    setVal('dr-col-skip-overpriced', skipPct);
+    setVal('dr-col-watchlist-stale-days', c.watchlistStaleDays ?? 4);
+    setVal('dr-col-watchlist-max', c.watchlistMaxPerRun ?? 15);
     const headlessChk = getEl('dr-col-headless');
     if (headlessChk) headlessChk.checked = c.headless !== false;
     const stopThresholdChk = getEl('dr-col-stop-threshold');
-    if (stopThresholdChk) stopThresholdChk.checked = c.stopAtThresholdPrice !== false;
+    if (stopThresholdChk) stopThresholdChk.checked = Boolean(c.stopAtThresholdPrice);
     const pass2Chk = getEl('dr-col-enable-pass2');
     if (pass2Chk) pass2Chk.checked = c.includePass2 !== false;
+    const wlEnabledChk = getEl('dr-col-watchlist-enabled');
+    if (wlEnabledChk) wlEnabledChk.checked = c.watchlistRefreshEnabled !== false;
     updateCollectorBadge();
   }
 
@@ -2662,10 +2718,25 @@ export function createDealRankerUI(deps = {}) {
     const minSec = Math.max(1, Number(getEl('dr-col-min-delay')?.value) || 8);
     const maxSec = Math.max(minSec, Number(getEl('dr-col-max-delay')?.value) || 20);
     const rawThreshold = Number(getEl('dr-col-threshold-price')?.value);
+    const skipPctEl = getEl('dr-col-skip-overpriced');
+    const rawSkipPct = skipPctEl ? Number(skipPctEl.value) : 115;
+    const pass2SkipOverpricedRatio = Number.isFinite(rawSkipPct)
+      ? (rawSkipPct <= 0 ? 0 : Math.round(Math.max(80, Math.min(200, rawSkipPct))) / 100)
+      : 1.15;
+    const smallSweepEl = getEl('dr-col-small-sweep-pages');
+    const staleDaysEl = getEl('dr-col-watchlist-stale-days');
+    const wlMaxEl = getEl('dr-col-watchlist-max');
+    const wlEnabledEl = getEl('dr-col-watchlist-enabled');
+
     const nextConfig = {
       headless: getEl('dr-col-headless')?.checked !== false,
-      stopAtThresholdPrice: getEl('dr-col-stop-threshold')?.checked !== false,
+      stopAtThresholdPrice: Boolean(getEl('dr-col-stop-threshold')?.checked),
       thresholdPrice: Number.isFinite(rawThreshold) && rawThreshold > 0 ? Math.round(rawThreshold) : 0,
+      smallSearchFullSweepMaxPages: smallSweepEl ? Math.max(1, Math.min(30, Number(smallSweepEl.value) || 6)) : (rankerState.collectorConfig.smallSearchFullSweepMaxPages ?? 6),
+      pass2SkipOverpricedRatio,
+      watchlistRefreshEnabled: wlEnabledEl ? wlEnabledEl.checked : (rankerState.collectorConfig.watchlistRefreshEnabled !== false),
+      watchlistStaleDays: staleDaysEl ? Math.max(1, Math.min(30, Number(staleDaysEl.value) || 4)) : (rankerState.collectorConfig.watchlistStaleDays ?? 4),
+      watchlistMaxPerRun: wlMaxEl ? Math.max(0, Math.min(100, Number(wlMaxEl.value) ?? 15)) : (rankerState.collectorConfig.watchlistMaxPerRun ?? 15),
       minDelayMs: Math.round(minSec * 1000),
       maxDelayMs: Math.round(maxSec * 1000),
       maxSearchPagesPerRun: Math.max(1, Number(getEl('dr-col-run-search-cap')?.value) || 30),
@@ -2686,8 +2757,13 @@ export function createDealRankerUI(deps = {}) {
   function setCollectUiBusy(busy) {
     rankerState.isCollecting = Boolean(busy);
     const startBtn = getEl('dr-btn-collect-yad2');
+    const wlBtn = getEl('dr-btn-refresh-watchlist');
     const stopBtn = getEl('dr-btn-stop-collect');
     setButtonBusy(startBtn, Boolean(busy), 'סורק יד2 פעיל...', 'הפעל סורק יד2');
+    if (wlBtn) {
+      wlBtn.disabled = Boolean(busy);
+      wlBtn.classList.toggle('opacity-45', Boolean(busy));
+    }
     if (stopBtn) {
       stopBtn.classList.toggle('hidden', !busy);
     }
@@ -2762,10 +2838,22 @@ export function createDealRankerUI(deps = {}) {
           const adIdx = ev.adIndex || 1;
           const adTot = ev.adTotal || 1;
           const pct = adTot > 0 ? Math.min(98, Math.max(10, Math.round((adIdx / adTot) * 100))) : null;
+          const reasonLabel = ev.reason === 'price_changed'
+            ? 'מחיר השתנה'
+            : (ev.reason === 'backfill_missing_pass2' ? 'השלמת Pass 2' : 'חדשה');
           setStatus(
             'loading',
-            `Pass 2 · שולף תיאור מלא למודעה ${adIdx}/${adTot} (${ev.reason === 'price_changed' ? 'מחיר השתנה' : 'חדשה'})...`,
+            `Pass 2 · שולף תיאור מלא למודעה ${adIdx}/${adTot} (${reasonLabel})...`,
             { stageBadge: 'Pass 2 · מודעה', pct }
+          );
+        } else if (ev?.phase === 'watchlist') {
+          const wlIdx = ev.watchlistIndex || 1;
+          const wlTot = ev.watchlistTotal || 1;
+          const pct = wlTot > 0 ? Math.min(98, Math.max(10, Math.round((wlIdx / wlTot) * 100))) : null;
+          setStatus(
+            'loading',
+            `Pass 3 · רענון מעקב מובילות ${wlIdx}/${wlTot}...`,
+            { stageBadge: 'Pass 3 · מעקב', pct }
           );
         }
       },
@@ -2776,7 +2864,17 @@ export function createDealRankerUI(deps = {}) {
         if (ev?.phase === 'pass1') {
           setStatus('loading', `Pass 1 · עמוד ${ev.page || 1}: נקלטו ${ev.count || 0} מודעות (+${ev.addedCount || 0} חדשות · בתור Pass 2: ${ev.pass2Queued || 0} · דולגו שמורות: ${ev.pass2SkippedStored || 0}).`);
         } else if (ev?.phase === 'pass2') {
-          setStatus('loading', `Pass 2 · נשמרה מודעה (${ev.hasDescription ? 'כולל תיאור מלא' : 'ללא תיאור'}) · נאספו ${ev.descriptionsCaptured || 0} תיאורים.`);
+          if (ev?.delisted) {
+            setStatus('loading', `Pass 2 · מודעה הוסרה מיד2 וסומנה כלא פעילה (${ev.delistedDetected || 1} הוסרו).`);
+          } else {
+            setStatus('loading', `Pass 2 · נשמרה מודעה (${ev.hasDescription ? 'כולל תיאור מלא' : 'ללא תיאור'}) · נאספו ${ev.descriptionsCaptured || 0} תיאורים.`);
+          }
+        } else if (ev?.phase === 'watchlist') {
+          if (ev?.delisted) {
+            setStatus('loading', `רענון מעקב · מודעה הוסרה מיד2 (${ev.delistedDetected || 1} הוסרו · נבדקו ${ev.watchlistChecked || 0}).`);
+          } else {
+            setStatus('loading', `רענון מעקב · עודכנה מודעה מובילה (נבדקו ${ev.watchlistChecked || 0}).`);
+          }
         }
       },
       onPaused: (ev) => {
@@ -2835,6 +2933,19 @@ export function createDealRankerUI(deps = {}) {
 
     if (res?.cancelled) {
       setStatus('warn', 'סריקת יד2 הופסקה לבקשתך (נתונים שנאספו נשמרו).');
+    } else if (res?.jobType === 'watchlist_refresh') {
+      const sc = res?.scorecard || {};
+      const checked = sc.watchlistChecked ?? res?.watchlistChecked ?? 0;
+      const delisted = sc.delistedDetected ?? res?.delistedDetected ?? 0;
+      setStatus(
+        'info',
+        checked === 0
+          ? 'לא נמצאו מועמדות מובילות לאימות חוזר באזור המוצג (כולן עדכניות).'
+          : `רענון מעקב הושלם: נבדקו ${checked} מועמדות · ${delisted} הוסרו מיד2.`
+      );
+      if (rankerState.listings.length > 0) {
+        scheduleAutoVerify();
+      }
     } else {
       const sc = res?.scorecard || {};
       const capLabelMap = {
@@ -2844,13 +2955,21 @@ export function createDealRankerUI(deps = {}) {
         daily_ad_cap: 'נעצר בתקרת עמודי מודעות יומית'
       };
       const capNote = res?.cappedBy ? ` · ${capLabelMap[res.cappedBy] || res.cappedBy}` : '';
-      const stoppedAtThreshold = res?.stoppedReason === 'price_threshold' || sc?.stoppedReason === 'price_threshold';
-      const thresholdNote = stoppedAtThreshold
-        ? ` · נעצר אוטומטית במחיר הסף${sc.thresholdPrice ? ` (${fmtM(sc.thresholdPrice)})` : ''}`
-        : '';
+      const stoppedReason = res?.stoppedReason || sc?.stoppedReason || null;
+      const stoppedNote = stoppedReason === 'seen_watermark'
+        ? ' · נעצר בקו המים (Watermark)'
+        : (stoppedReason === 'price_threshold'
+          ? ` · נעצר אוטומטית במחיר הסף${sc.thresholdPrice ? ` (${fmtM(sc.thresholdPrice)})` : ''}`
+          : '');
+      const skippedOverpriced = sc.pass2SkippedOverpriced ?? res?.pass2SkippedOverpriced ?? 0;
+      const overpricedNote = skippedOverpriced > 0 ? ` · דולגו ${skippedOverpriced} יקרות` : '';
+      const wlChecked = sc.watchlistChecked ?? res?.watchlistChecked ?? 0;
+      const wlNote = wlChecked > 0 ? ` · רענון מעקב: ${wlChecked}` : '';
+      const delisted = sc.delistedDetected ?? res?.delistedDetected ?? 0;
+      const delistedNote = delisted > 0 ? ` · הוסרו מיד2: ${delisted}` : '';
       setStatus(
         res?.cappedBy ? 'warn' : 'info',
-        `סריקת יד2 הושלמה: ${sc.searchPagesVisited ?? 0} עמ׳ חיפוש · ${sc.adPagesVisited ?? 0} מודעות Pass 2 (${sc.descriptionsCaptured ?? 0} תיאורים) · דולגו ${sc.cacheHits ?? 0} שמורות${thresholdNote}${capNote}.`
+        `סריקת יד2 הושלמה: ${sc.searchPagesVisited ?? 0} עמ׳ חיפוש · ${sc.adPagesVisited ?? 0} מודעות Pass 2 (${sc.descriptionsCaptured ?? 0} תיאורים) · דולגו ${sc.cacheHits ?? 0} שמורות${overpricedNote}${wlNote}${delistedNote}${stoppedNote}${capNote}.`
       );
       if (rankerState.listings.length > 0) {
         scheduleAutoVerify();
@@ -2911,6 +3030,70 @@ export function createDealRankerUI(deps = {}) {
       rankerState.activeCollectJobId = null;
       setCollectUiBusy(false);
       void refreshNeighbourhoodCatalog();
+    }
+  }
+
+  async function refreshWatchlist(options = {}) {
+    if (rankerState.isCollecting) return null;
+    if (typeof deps.onRefreshYad2Watchlist !== 'function') {
+      setStatus('warn', 'רענון מעקב מובילות זמין רק כשהאפליקציה רצה דרך השרת המקומי (npm start).');
+      return null;
+    }
+
+    const scopeSpec = options.scopeSpec || getScopeSpec();
+    const startClearSeq = rankerState.clearSeq;
+    setCollectUiBusy(true);
+    renderHumanGate(null);
+    setStatus('loading', `בודק מועמדות מובילות ובמעקב באזור "${escHtml(scopeSpec.label || '')}"...`, {
+      stageBadge: 'Pass 3 · מעקב',
+      resetClock: true
+    });
+
+    try {
+      const handlers = buildCollectStreamHandlers(startClearSeq);
+      const res = await deps.onRefreshYad2Watchlist({
+        scopeSpec,
+        forceAllFresh: Boolean(options.forceAllFresh),
+        config: rankerState.collectorConfig,
+        ...handlers
+      });
+      return finishCollectionRun(res, startClearSeq);
+    } catch (err) {
+      renderHumanGate(null);
+      setStatus('error', `שגיאה ברענון מעקב: ${escHtml(err?.message || String(err))}`);
+      return null;
+    } finally {
+      rankerState.activeCollectJobId = null;
+      setCollectUiBusy(false);
+    }
+  }
+
+  async function toggleListingStar(canonicalId) {
+    if (!canonicalId) return null;
+    const target = rankerState.listings.find((l) => l && l.canonicalId === canonicalId);
+    if (!target) return null;
+    const prevStarred = Boolean(target.starred);
+    const nextStarred = !prevStarred;
+    target.starred = nextStarred;
+    rescoreAndRender();
+
+    if (typeof deps.onToggleListingStar !== 'function') {
+      return target;
+    }
+    try {
+      const res = await deps.onToggleListingStar(canonicalId, nextStarred);
+      if (res?.listing) {
+        rankerState.listings = rankerState.listings.map((item) => (
+          item.canonicalId === canonicalId ? { ...item, ...res.listing } : item
+        ));
+        rescoreAndRender();
+      }
+      return res?.listing || target;
+    } catch (err) {
+      target.starred = prevStarred;
+      rescoreAndRender();
+      setStatus('error', `שגיאה בעדכון מעקב מודעה: ${escHtml(err?.message || String(err))}`);
+      return null;
     }
   }
 
@@ -3222,7 +3405,7 @@ export function createDealRankerUI(deps = {}) {
     void loadNeighbourhoodsForCity(rankerState.searchCity);
     void refreshNeighbourhoodCatalog();
 
-    ['dr-ub-condition', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-max-floor'].forEach((id) => {
+    ['dr-ub-condition', 'dr-ub-sort', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-min-sqm', 'dr-ub-max-sqm', 'dr-ub-max-floor'].forEach((id) => {
       const el = getEl(id);
       if (!el) return;
       const evtName = el.tagName === 'SELECT' ? 'change' : 'input';
@@ -3356,6 +3539,8 @@ export function createDealRankerUI(deps = {}) {
     removeSavedSearch,
     saveCollectorSettings,
     startYad2Collection,
+    refreshWatchlist,
+    toggleListingStar,
     stopYad2Collection,
     confirmHumanGate,
     skipHumanGate,

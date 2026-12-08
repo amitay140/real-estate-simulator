@@ -97,7 +97,9 @@ export function buildNationalYad2SearchUrl(semelYeshuv, options = {}) {
   params.set('property', opts.property || '1');
   params.set('propertyCondition', opts.propertyCondition || '2,3,5');
   params.set('priceOnly', String(opts.priceOnly ?? 1));
-  params.set('sort', opts.sort || 'price-asc');
+  if (opts.sort && opts.sort !== 'date') {
+    params.set('sort', String(opts.sort));
+  }
   if (opts.maxPrice) params.set('maxPrice', String(opts.maxPrice));
   if (opts.minRooms) params.set('minRooms', String(opts.minRooms));
   if (opts.maxRooms) params.set('maxRooms', String(opts.maxRooms));

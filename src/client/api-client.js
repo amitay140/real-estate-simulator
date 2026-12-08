@@ -395,6 +395,11 @@ export function createApiClient(options = {}) {
         jobId,
         jobType: streamRes?.jobType || 'collect',
         cappedBy: streamRes?.cappedBy || null,
+        stoppedReason: streamRes?.stoppedReason || null,
+        pass2SkippedOverpriced: streamRes?.pass2SkippedOverpriced ?? 0,
+        watchlistQueued: streamRes?.watchlistQueued ?? 0,
+        watchlistChecked: streamRes?.watchlistChecked ?? 0,
+        delistedDetected: streamRes?.delistedDetected ?? 0,
         syncSummary: streamRes?.syncSummary || null,
         scorecard: streamRes?.scorecard || null,
         dailyQuota: streamRes?.dailyQuota || null,
@@ -418,13 +423,40 @@ export function createApiClient(options = {}) {
       ok: snapshot?.job?.status !== 'cancelled' && snapshot?.job?.status !== 'error',
       cancelled: snapshot?.job?.status === 'cancelled',
       jobId,
+      jobType: snapshot?.job?.jobType || 'collect',
       cappedBy: snapshot?.job?.cappedBy || null,
+      stoppedReason: snapshot?.job?.stoppedReason || null,
+      pass2SkippedOverpriced: snapshot?.job?.pass2SkippedOverpriced ?? 0,
+      watchlistQueued: snapshot?.job?.watchlistQueued ?? 0,
+      watchlistChecked: snapshot?.job?.watchlistChecked ?? 0,
+      delistedDetected: snapshot?.job?.delistedDetected ?? 0,
       syncSummary: snapshot?.job?.syncSummary || null,
       scorecard: snapshot?.job?.scorecard || null,
       dailyQuota: snapshot?.job?.dailyQuota || null,
       listings: boot?.listings || null,
       searchMeta: boot?.rankerMeta?.searchMeta || null
     };
+  }
+
+  function toggleListingStar(canonicalId, starred) {
+    return requestJson('POST', `/api/listings/${encodeURIComponent(canonicalId)}/star`, {
+      starred: Boolean(starred)
+    });
+  }
+
+  function startYad2WatchlistRefresh(wlOpts = {}) {
+    return requestJson('POST', '/api/yad2/watchlist/refresh', wlOpts);
+  }
+
+  async function runYad2WatchlistRefresh(wlOpts = {}) {
+    const started = await startYad2WatchlistRefresh({
+      scopeSpec: wlOpts.scopeSpec,
+      canonicalIds: wlOpts.canonicalIds,
+      forceAllFresh: Boolean(wlOpts.forceAllFresh),
+      config: wlOpts.config
+    });
+    wlOpts.onStarted?.(started);
+    return attachYad2JobStream(started.jobId, wlOpts);
   }
 
   async function runYad2Collection(collectOpts = {}) {
@@ -501,6 +533,9 @@ export function createApiClient(options = {}) {
     runYad2Collection,
     startYad2LocationSync,
     syncYad2Locations,
+    toggleListingStar,
+    startYad2WatchlistRefresh,
+    runYad2WatchlistRefresh,
     subscribeJobStream,
     sendLogs,
     getServerLogs,

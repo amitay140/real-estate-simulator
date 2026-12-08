@@ -443,7 +443,7 @@ describe('Yad2Parser — area search helpers', () => {
 
   it('builds area URL and resolves IDs from catalog with city-wide fallback', () => {
     const nbUrl = Yad2Parser.buildAreaSearchUrl({ cityCode: 8600, neighbourhoodIds: [1477, 235] });
-    expect(nbUrl).toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477%2C235&priceOnly=1&sort=price-asc');
+    expect(nbUrl).toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477%2C235&priceOnly=1');
     expect(nbUrl).not.toContain('multiCity=');
     expect(Yad2Parser.buildAreaSearchUrl({ cityCode: 5000 })).toContain('multiCity=5000&priceOnly=1');
     const catalog = { 8600: { 'מרכז העיר א': 1477, 'הגפן': 235 } };
@@ -470,5 +470,191 @@ describe('Yad2Parser — area search helpers', () => {
       [{ neighbourhood: 'מרכז העיר א' }],
       { searchUrl: 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?multiNeighborhood=1477', fallbackCityCode: 8600 }
     )).toEqual([{ cityCode: 8600, name: 'מרכז העיר א', yad2Id: 1477 }]);
+  });
+
+  it('Defaults to date-sorted search URLs, supports opt-in price-asc, and extracts feedBucket/isBoosted/yad2UpdatedAt', () => {
+    const defaultUrl = Yad2Parser.buildAreaSearchUrl({ cityCode: 8600 });
+    expect(defaultUrl).toBe('https://www.yad2.co.il/realestate/forsale?property=1&multiCity=8600&priceOnly=1');
+    expect(defaultUrl).not.toContain('sort=');
+
+    const ascUrl = Yad2Parser.buildAreaSearchUrl({ cityCode: 8600, sort: 'price-asc' });
+    expect(ascUrl).toContain('&sort=price-asc');
+
+    expect(Yad2Parser.buildFilteredSearchUrl(ascUrl, { sort: 'date' })).not.toContain('sort=');
+    expect(Yad2Parser.buildFilteredSearchUrl(ascUrl, { sort: '' })).not.toContain('sort=');
+    expect(Yad2Parser.buildFilteredSearchUrl(defaultUrl, { sort: 'price-asc' })).toContain('sort=price-asc');
+
+    const payload = {
+      props: {
+        pageProps: {
+          feed: {
+            private: [
+              {
+                token: 'priv_1',
+                price: 2100000,
+                updatedAt: '2026-12-07T08:00:00Z',
+                address: { city: { text: 'רמת גן' }, street: { text: 'ביאליק' }, house: { number: 5 } },
+                additionalDetails: { roomsCount: 3, squareMeter: 72 }
+              }
+            ],
+            platinum: [
+              {
+                token: 'boost_1',
+                price: 3400000,
+                address: { city: { text: 'רמת גן' }, street: { text: 'הרצל' }, house: { number: 1 } },
+                additionalDetails: { roomsCount: 4, squareMeter: 95 }
+              }
+            ],
+            agency: [
+              {
+                token: 'ag_top_1',
+                isTop: true,
+                price: 2600000,
+                address: { city: { text: 'רמת גן' }, street: { text: 'הרואה' }, house: { number: 9 } },
+                additionalDetails: { roomsCount: 3, squareMeter: 68 }
+              }
+            ]
+          }
+        }
+      }
+    };
+    const res = Yad2Parser.extractSearchPageData({
+      pageUrl: defaultUrl,
+      nowIso: '2026-12-08T10:00:00Z',
+      snapshot: { nextDataText: JSON.stringify(payload), title: 'יד2', bodyText: '3 תוצאות' }
+    });
+    expect(res.ok).toBe(true);
+    const priv = res.listings.find((l) => l.sourceId === 'priv_1');
+    const boost = res.listings.find((l) => l.sourceId === 'boost_1');
+    const agTop = res.listings.find((l) => l.sourceId === 'ag_top_1');
+    expect(priv).toMatchObject({ feedBucket: 'private', isBoosted: false, yad2UpdatedAt: '2026-12-07T08:00:00Z' });
+    expect(boost).toMatchObject({ feedBucket: 'boosted', isBoosted: true });
+    expect(agTop).toMatchObject({ feedBucket: 'boosted', isBoosted: true });
+  });
+
+  it('Classifies delisted / removed detail pages cleanly without false human-gate blocks', () => {
+    const targetUrl = 'https://www.yad2.co.il/realestate/item/gone123';
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 404,
+      targetUrl,
+      url: targetUrl,
+      extractedOk: false
+    })).toMatchObject({ blocked: false, delisted: true, code: 'listing_removed' });
+
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 410,
+      targetUrl,
+      url: targetUrl,
+      extractedOk: false
+    })).toMatchObject({ blocked: false, delisted: true, code: 'listing_removed' });
+
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 200,
+      targetUrl,
+      url: 'https://www.yad2.co.il/realestate/forsale',
+      extractedOk: false
+    })).toMatchObject({ blocked: false, delisted: true, code: 'listing_removed' });
+
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 200,
+      targetUrl,
+      url: targetUrl,
+      title: 'המודעה הוסרה | יד2',
+      bodyText: 'אופס, המודעה הוסרה או אינה פעילה',
+      extractedOk: false
+    })).toMatchObject({ blocked: false, delisted: true, code: 'listing_removed' });
+
+    // Real anti-bot / rate-limit blocks must still pause
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 403,
+      targetUrl,
+      url: targetUrl,
+      extractedOk: false
+    })).toMatchObject({ blocked: true, delisted: false, code: 'http_blocked' });
+
+    expect(Yad2Parser.classifyYad2PageAnomaly({
+      mode: 'detail',
+      httpStatus: 200,
+      targetUrl,
+      url: targetUrl,
+      title: 'ShieldSquare Captcha',
+      hasChallengeWidget: true,
+      extractedOk: false
+    })).toMatchObject({ blocked: true, delisted: false, code: 'captcha_or_challenge' });
+  });
+
+  it('evaluatePass1PageStop enforces baseline full sweep, 40:1 small-search full re-sweep, and seen watermark ignoring boosted ads', () => {
+    const known = new Set(['yad2:k1', 'yad2:k2']);
+
+    // 1. Baseline not completed -> always baseline_full, never stops early
+    expect(Yad2Parser.evaluatePass1PageStop({
+      pageNum: 2,
+      totalPages: 12,
+      listings: [{ sourceId: 'k1', isBoosted: false }],
+      preRunKnownIds: known,
+      baselineCompleted: false,
+      isDateSorted: true,
+      consecutiveSeenPagesSoFar: 1
+    })).toMatchObject({ stop: false, mode: 'baseline_full', reason: null });
+
+    // 2. Small search (<= 6 pages) after baseline -> always small_full
+    expect(Yad2Parser.evaluatePass1PageStop({
+      pageNum: 3,
+      totalPages: 5,
+      listings: [{ sourceId: 'k1', isBoosted: false }],
+      preRunKnownIds: known,
+      baselineCompleted: true,
+      isDateSorted: true,
+      smallSearchMaxPages: 6,
+      consecutiveSeenPagesSoFar: 1
+    })).toMatchObject({ stop: false, mode: 'small_full', reason: null });
+
+    // 3. Large date-sorted search (> 6 pages): unseen boosted item + seen non-boosted items increments watermark streak and stops on page 2
+    const step1 = Yad2Parser.evaluatePass1PageStop({
+      pageNum: 2,
+      totalPages: 10,
+      listings: [
+        { sourceId: 'unseen_boosted', isBoosted: true },
+        { sourceId: 'k1', isBoosted: false }
+      ],
+      preRunKnownIds: known,
+      baselineCompleted: true,
+      isDateSorted: true,
+      smallSearchMaxPages: 6,
+      watermarkConsecutivePages: 2,
+      consecutiveSeenPagesSoFar: 0
+    });
+    expect(step1).toMatchObject({
+      stop: false,
+      mode: 'incremental_watermark',
+      nextConsecutiveSeenPages: 1,
+      newNonBoostedCount: 0
+    });
+
+    const step2 = Yad2Parser.evaluatePass1PageStop({
+      pageNum: 3,
+      totalPages: 10,
+      listings: [
+        { sourceId: 'unseen_boosted_2', isBoosted: true },
+        { sourceId: 'k2', isBoosted: false }
+      ],
+      preRunKnownIds: known,
+      baselineCompleted: true,
+      isDateSorted: true,
+      smallSearchMaxPages: 6,
+      watermarkConsecutivePages: 2,
+      consecutiveSeenPagesSoFar: step1.nextConsecutiveSeenPages
+    });
+    expect(step2).toMatchObject({
+      stop: true,
+      reason: 'seen_watermark',
+      mode: 'incremental_watermark',
+      nextConsecutiveSeenPages: 2
+    });
   });
 });

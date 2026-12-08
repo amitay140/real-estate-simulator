@@ -181,6 +181,12 @@ export function createAppDb(options = {}) {
     WHERE canonical_id = ?
   `);
 
+  const stmtUpdateListingRaw = db.prepare(`
+    UPDATE listings
+    SET raw_json = ?, updated_at = ?
+    WHERE canonical_id = ?
+  `);
+
   const stmtDeleteAllListings = db.prepare('DELETE FROM listings');
   const stmtDeleteListingById = db.prepare('DELETE FROM listings WHERE canonical_id = ?');
   const stmtCountListings = db.prepare('SELECT COUNT(*) AS cnt FROM listings');
@@ -434,6 +440,95 @@ export function createAppDb(options = {}) {
   }
 
   /**
+   * Toggles `starred` flag inside `raw_json` without clobbering `gov_json`, `llm_json`, or snapshots.
+   * @param {string} canonicalId
+   * @param {boolean} starred
+   */
+  function setListingStarred(canonicalId, starred) {
+    if (!canonicalId) return null;
+    const now = new Date().toISOString();
+    return runTransaction(() => {
+      const row = stmtSelectListingById.get(canonicalId);
+      if (!row) return null;
+      const rawObj = safeJsonParse(row.raw_json, {}) || {};
+      rawObj.starred = Boolean(starred);
+      stmtUpdateListingRaw.run(JSON.stringify(rawObj), now, canonicalId);
+      return hydrateListingRow(stmtSelectListingById.get(canonicalId));
+    });
+  }
+
+  /**
+   * Marks a listing as delisted inside `raw_json` without clobbering `gov_json`, `llm_json`, or snapshots.
+   * @param {string} canonicalId
+   * @param {{ delistedAt?: string, reason?: string, pass2FetchedAt?: string|null }} [opts]
+   */
+  function markListingDelisted(canonicalId, opts = {}) {
+    if (!canonicalId) return null;
+    const now = new Date().toISOString();
+    const delistedAt = (opts && opts.delistedAt) ? String(opts.delistedAt) : now;
+    const reason = (opts && opts.reason) ? String(opts.reason) : 'yad2_removed';
+    return runTransaction(() => {
+      const row = stmtSelectListingById.get(canonicalId);
+      if (!row) return null;
+      const rawObj = safeJsonParse(row.raw_json, {}) || {};
+      rawObj.listingStatus = 'delisted';
+      rawObj.delistedAt = delistedAt;
+      rawObj.delistedReason = reason;
+      rawObj.lastCheckedAt = delistedAt;
+      if (opts && opts.pass2FetchedAt) {
+        rawObj.pass2FetchedAt = String(opts.pass2FetchedAt);
+      }
+      stmtUpdateListingRaw.run(JSON.stringify(rawObj), now, canonicalId);
+      return hydrateListingRow(stmtSelectListingById.get(canonicalId));
+    });
+  }
+
+  /**
+   * Tracks listings belonging to `searchKey` that were absent from a clean full Pass 1 sweep.
+   * After 2 consecutive full-sweep absences, marks the listing `delisted`.
+   * @param {string} searchKey
+   * @param {Set<string>|string[]} seenIdsSet
+   * @param {string} [nowIso]
+   */
+  function applyFullSweepAbsence(searchKey, seenIdsSet, nowIso = new Date().toISOString()) {
+    const key = String(searchKey || '').trim();
+    if (!key) return { missedCount: 0, delistedIds: [] };
+    const seen = seenIdsSet instanceof Set
+      ? seenIdsSet
+      : new Set(Array.isArray(seenIdsSet) ? seenIdsSet : []);
+    const ts = String(nowIso || new Date().toISOString());
+
+    return runTransaction(() => {
+      const rows = stmtSelectAllListings.all();
+      let missedCount = 0;
+      /** @type {string[]} */
+      const delistedIds = [];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        const cid = String(row.canonical_id || '');
+        if (!cid) continue;
+        const rawObj = safeJsonParse(row.raw_json, {}) || {};
+        if (rawObj.listingStatus === 'delisted') continue;
+        const keys = Array.isArray(rawObj.sourceSearchKeys) ? rawObj.sourceSearchKeys : [];
+        if (!keys.includes(key)) continue;
+        if (seen.has(cid)) continue;
+
+        const nextMissed = Math.max(0, Math.round(Number(rawObj.missedFullSweeps) || 0)) + 1;
+        rawObj.missedFullSweeps = nextMissed;
+        missedCount++;
+        if (nextMissed >= 2) {
+          rawObj.listingStatus = 'delisted';
+          rawObj.delistedAt = ts;
+          rawObj.delistedReason = 'missing_from_full_sweep';
+          delistedIds.push(cid);
+        }
+        stmtUpdateListingRaw.run(JSON.stringify(rawObj), ts, cid);
+      }
+      return { missedCount, delistedIds };
+    });
+  }
+
+  /**
    * Clears either all listings or a targeted subset by canonical ID (plus optional matching searchMeta keys).
    * @param {{ canonicalIds?: string[], searchKeys?: string[] } | null} [options]
    */
@@ -632,6 +727,9 @@ export function createAppDb(options = {}) {
     upsertListings,
     mergeListingGov,
     mergeListingLlm,
+    setListingStarred,
+    markListingDelisted,
+    applyFullSweepAbsence,
     clearListings,
     parcelCacheAdapter,
     gisCacheAdapter,

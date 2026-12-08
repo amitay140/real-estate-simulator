@@ -20,11 +20,11 @@ import {
   buildAreaSearchUrl,
   buildFilteredSearchUrl,
   classifyYad2PageAnomaly,
+  evaluatePass1PageStop,
   extractAdDetailData,
   extractNeighbourhoodIdPairs,
   extractPathSlugFromUrl,
   extractSearchPageData,
-  hasReachedPriceThreshold,
   matchesNeighbourhoodFilter,
   normalizeSearchKey,
   parseSearchUrlParams,
@@ -34,14 +34,28 @@ import {
   extractLocationsFromAutocompletePayloads,
   listCityNeighborhoodEntries
 } from '../core/yad2-locations.js';
-import { expandSelectedNeighbourhoodTerms, normalizeListing } from '../core/deal-ranker.js';
+import {
+  expandSelectedNeighbourhoodTerms,
+  hasPass2Capture,
+  normalizeListing,
+  prioritizePass2Candidates,
+  scoreAndRankListings,
+  selectWatchlistRefreshCandidates
+} from '../core/deal-ranker.js';
+import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createHumanGateViewport } from './human-gate-viewport.js';
 
 export const DEFAULT_COLLECTOR_CONFIG = {
   headless: true,
-  stopAtThresholdPrice: true,
+  stopAtThresholdPrice: false,
   thresholdPrice: 0,
+  smallSearchFullSweepMaxPages: 6,
+  watermarkConsecutiveSeenPages: 2,
+  pass2SkipOverpricedRatio: 1.15,
+  watchlistRefreshEnabled: true,
+  watchlistStaleDays: 4,
+  watchlistMaxPerRun: 15,
   minDelayMs: 8000,
   maxDelayMs: 20000,
   maxSearchPagesPerRun: 30,
@@ -108,6 +122,11 @@ export function sanitizeCollectorConfig(raw, base = DEFAULT_COLLECTOR_CONFIG) {
 
   const minDelayMs = clampInt(src.minDelayMs, fallback.minDelayMs, 0, 120000);
   const maxDelayMs = Math.max(minDelayMs, clampInt(src.maxDelayMs, fallback.maxDelayMs, 0, 180000));
+  const rawOverpricedRatio = Number(src.pass2SkipOverpricedRatio);
+  const fallbackOverpricedRatio = fallback.pass2SkipOverpricedRatio ?? 1.15;
+  const pass2SkipOverpricedRatio = Number.isFinite(rawOverpricedRatio)
+    ? (rawOverpricedRatio <= 0 ? 0 : Math.round(Math.max(0.8, Math.min(2.0, rawOverpricedRatio)) * 100) / 100)
+    : fallbackOverpricedRatio;
 
   return {
     headless: src.headless !== undefined ? Boolean(src.headless) : Boolean(fallback.headless),
@@ -115,6 +134,24 @@ export function sanitizeCollectorConfig(raw, base = DEFAULT_COLLECTOR_CONFIG) {
       ? Boolean(src.stopAtThresholdPrice)
       : Boolean(fallback.stopAtThresholdPrice),
     thresholdPrice: clampInt(src.thresholdPrice, fallback.thresholdPrice ?? 0, 0, 50000000),
+    smallSearchFullSweepMaxPages: clampInt(
+      src.smallSearchFullSweepMaxPages,
+      fallback.smallSearchFullSweepMaxPages ?? 6,
+      1,
+      30
+    ),
+    watermarkConsecutiveSeenPages: clampInt(
+      src.watermarkConsecutiveSeenPages,
+      fallback.watermarkConsecutiveSeenPages ?? 2,
+      1,
+      5
+    ),
+    pass2SkipOverpricedRatio,
+    watchlistRefreshEnabled: src.watchlistRefreshEnabled !== undefined
+      ? Boolean(src.watchlistRefreshEnabled)
+      : (fallback.watchlistRefreshEnabled !== false),
+    watchlistStaleDays: clampInt(src.watchlistStaleDays, fallback.watchlistStaleDays ?? 4, 1, 30),
+    watchlistMaxPerRun: clampInt(src.watchlistMaxPerRun, fallback.watchlistMaxPerRun ?? 15, 0, 100),
     minDelayMs,
     maxDelayMs,
     maxSearchPagesPerRun: clampInt(src.maxSearchPagesPerRun, fallback.maxSearchPagesPerRun, 1, 500),
@@ -431,7 +468,6 @@ function rebuildTargetUrlWithArea(existingUrl, area) {
     }
     if (!next.searchParams.get('property')) next.searchParams.set('property', '1');
     if (!next.searchParams.get('priceOnly')) next.searchParams.set('priceOnly', '1');
-    if (!next.searchParams.get('sort')) next.searchParams.set('sort', 'price-asc');
     return next.toString();
   } catch (err) {
     void err;
@@ -792,6 +828,10 @@ export function createYad2Collector(options = {}) {
       priceDropsCount: job.priceDropsCount,
       pass2Queued: job.pass2Queued,
       pass2SkippedStored: job.pass2SkippedStored,
+      pass2SkippedOverpriced: job.pass2SkippedOverpriced || 0,
+      watchlistQueued: job.watchlistQueued || 0,
+      watchlistChecked: job.watchlistChecked || 0,
+      delistedDetected: job.delistedDetected || 0,
       descriptionsCaptured: job.descriptionsCaptured,
       pausesCount: job.pausesCount,
       cappedBy: job.cappedBy,
@@ -833,6 +873,10 @@ export function createYad2Collector(options = {}) {
       gisInside: 0,
       searchPagesVisited: job.searchPagesVisited,
       adPagesVisited: job.adPagesVisited,
+      pass2SkippedOverpriced: job.pass2SkippedOverpriced || 0,
+      watchlistQueued: job.watchlistQueued || 0,
+      watchlistChecked: job.watchlistChecked || 0,
+      delistedDetected: job.delistedDetected || 0,
       descriptionsCaptured: job.descriptionsCaptured,
       pausesCount: job.pausesCount,
       cappedBy: job.cappedBy,
@@ -984,7 +1028,7 @@ export function createYad2Collector(options = {}) {
       await settlePayloads();
     };
 
-    const captureAndExtractWithSettle = async ({ mode, prevPageSignature, isRevalidation = false }) => {
+    const captureAndExtractWithSettle = async ({ mode, targetUrl = '', prevPageSignature, isRevalidation = false }) => {
       const deadline = Date.now() + settleTimeoutMs;
       let attempt = 0;
       /** @type {any} */
@@ -1034,6 +1078,7 @@ export function createYad2Collector(options = {}) {
             mode: 'search',
             httpStatus: effectiveHttpStatus,
             url: pageUrl,
+            targetUrl,
             title: snapshot?.title,
             bodyText: snapshot?.bodyText,
             hasChallengeWidget: snapshot?.hasChallengeWidget,
@@ -1052,6 +1097,7 @@ export function createYad2Collector(options = {}) {
             mode: 'detail',
             httpStatus: effectiveHttpStatus,
             url: pageUrl,
+            targetUrl,
             title: snapshot?.title,
             bodyText: snapshot?.bodyText,
             hasChallengeWidget: snapshot?.hasChallengeWidget,
@@ -1085,7 +1131,7 @@ export function createYad2Collector(options = {}) {
     };
 
     const runWithHumanGate = async ({ mode, targetUrl, prevPageSignature }) => {
-      let attemptResult = await captureAndExtractWithSettle({ mode, prevPageSignature, isRevalidation: false });
+      let attemptResult = await captureAndExtractWithSettle({ mode, targetUrl, prevPageSignature, isRevalidation: false });
       let currentViewportMode = 'in_app';
 
       while (attemptResult.anomaly.blocked) {
@@ -1240,7 +1286,7 @@ export function createYad2Collector(options = {}) {
         // Manual re-validation WITHOUT automatic reload or retry (only waits for an in-flight redirect to settle)
         job.humanViewport?.setAcceptingInput?.(false);
         await waitForSettledLoad(10000);
-        attemptResult = await captureAndExtractWithSettle({ mode, prevPageSignature, isRevalidation: true });
+        attemptResult = await captureAndExtractWithSettle({ mode, targetUrl, prevPageSignature, isRevalidation: true });
         if (!attemptResult.anomaly.blocked) {
           await stopJobViewport(job);
           job.status = 'running';
@@ -1352,6 +1398,90 @@ export function createYad2Collector(options = {}) {
         }
       }
 
+      const buildCollectorUnderwritingConfig = () => {
+        const simState = canAccessDb() ? (db.getSimulatorState() || {}) : {};
+        const adv = simState.advanced || {};
+        const meta = canAccessDb() ? (db.getRankerMeta() || {}) : {};
+        return {
+          runSimulation,
+          calcIsraeliPurchaseTax,
+          neighborhoodNewPpsqm: Number(meta.neighborhoodNewPpsqm) || 42000,
+          cityBenchmarks: (meta.cityBenchmarks && typeof meta.cityBenchmarks === 'object') ? meta.cityBenchmarks : undefined,
+          extraInteriorSqm: Number(meta.extraSqm) || 12,
+          conservativeAppreciation: meta.conservativeZero === false ? (Number(adv.appreciation) || 2.0) : 0,
+          valuationMode: meta.valuationMode === 'naive' ? 'naive' : 'spatial',
+          compRadiusMeters: Number(meta.compRadiusMeters) || 300,
+          equityPct: Number(simState.equityPct) || 25,
+          mortgageRate: Number(simState.mortgageRate) || 3.75,
+          stockReturn: Number(simState.stockReturn) || 10.0,
+          taxProfile: adv.taxProfile || 'single',
+          sellingCostPct: adv.sellingCostPct ?? 2.0,
+          exitFee: adv.exitFee ?? 18000,
+          stockTax: adv.stockTax ?? 25,
+          cashflowDca: adv.cashflowDca !== false
+        };
+      };
+
+      let precomputedWatchlistTargets = null;
+      if (job.jobType === 'watchlist_refresh') {
+        const uwCfg = buildCollectorUnderwritingConfig();
+        const storedForWl = canAccessDb() ? db.getListings() : [];
+        const scoredForWl = scoreAndRankListings(storedForWl, uwCfg);
+        const explicitIds = Array.isArray(job.watchlistTarget?.canonicalIds) && job.watchlistTarget.canonicalIds.length > 0
+          ? new Set(job.watchlistTarget.canonicalIds.map((x) => String(x || '').trim()).filter(Boolean))
+          : null;
+        if (explicitIds) {
+          precomputedWatchlistTargets = scoredForWl
+            .filter((item) => item && explicitIds.has(item.canonicalId) && item.listingStatus !== 'delisted' && isValidYad2Url(item.url, { allowLocalhost: allowLocalTestUrls }) && /\/item\//.test(item.url))
+            .slice(0, job.config.watchlistMaxPerRun || 15)
+            .map((item) => ({
+              canonicalId: item.canonicalId,
+              url: item.url,
+              reason: 'watchlist_refresh',
+              cohortTag: item.starred ? 'starred' : 'manual'
+            }));
+        } else {
+          precomputedWatchlistTargets = selectWatchlistRefreshCandidates(scoredForWl, {
+            nowMs: nowMsFn(),
+            staleDays: job.config.watchlistStaleDays,
+            maxCandidates: job.config.watchlistMaxPerRun,
+            scopeSpec: job.watchlistTarget?.scopeSpec || null,
+            forceAllFresh: Boolean(job.watchlistTarget?.forceAllFresh)
+          }).filter((c) => isValidYad2Url(c.url, { allowLocalhost: allowLocalTestUrls }));
+        }
+        job.watchlistQueued = precomputedWatchlistTargets.length;
+        if (precomputedWatchlistTargets.length === 0) {
+          job.phase = 'done';
+          job.status = 'completed';
+          job.finishedMs = Date.now();
+          job.finishedAt = new Date(nowMsFn()).toISOString();
+          const scorecard = buildScorecard(job);
+          job.scorecard = scorecard;
+          if (canAccessDb()) {
+            db.savePipelineRun(scorecard);
+          }
+          emitJobEvent(job, 'completed', {
+            jobId: job.id,
+            status: 'completed',
+            jobType: 'watchlist_refresh',
+            cappedBy: null,
+            stoppedReason: null,
+            thresholdPrice: 0,
+            pass2SkippedOverpriced: 0,
+            watchlistQueued: 0,
+            watchlistChecked: 0,
+            delistedDetected: 0,
+            syncSummary: null,
+            scorecard,
+            dailyQuota: getDailyQuota(),
+            listings: storedForWl,
+            searchMeta: canAccessDb() ? (db.getRankerMeta().searchMeta || {}) : {},
+            locations: locationStore.getPublicSnapshot()
+          });
+          return;
+        }
+      }
+
       const dailyAtStart = getDailyQuota();
       dailyAtStart.runsCount += 1;
       saveDailyQuota(dailyAtStart);
@@ -1380,7 +1510,7 @@ export function createYad2Collector(options = {}) {
         : 0;
       job.thresholdPrice = effectiveThresholdPrice;
 
-      // Snapshot existing DB listings BEFORE Pass 1 so Pass 2 knows which ads are new vs price-changed vs already stored
+      // Snapshot existing DB listings BEFORE Pass 1 so Pass 2 knows which ads are new vs price-changed vs missing Pass 2
       const existingById = new Map();
       if (canAccessDb()) {
         const storedListings = db.getListings();
@@ -1388,12 +1518,18 @@ export function createYad2Collector(options = {}) {
           const item = storedListings[i];
           if (!item || !item.canonicalId) continue;
           existingById.set(item.canonicalId, {
+            listing: item,
             price: Number(item.price) || 0,
             description: String(item.description || '').trim(),
+            pass2FetchedAt: item.pass2FetchedAt || null,
+            lastCheckedAt: item.lastCheckedAt || item.lastSeenAt || item.capturedAt || null,
+            listingStatus: item.listingStatus || 'active',
+            sourceSearchKeys: Array.isArray(item.sourceSearchKeys) ? item.sourceSearchKeys.slice() : [],
             url: String(item.url || '')
           });
         }
       }
+      const preRunKnownIds = new Set(existingById.keys());
 
       const runLocationResolutionPhase = async ({ targetCityCode, targetCityName, requestedNeighborhoods = [], forceRefresh = false, prefetchedOverNames = null }) => {
         job.phase = 'resolving_locations';
@@ -1693,6 +1829,11 @@ export function createYad2Collector(options = {}) {
       };
 
       const pass2Queue = new Map();
+      const seenIdsThisRun = new Set();
+      const visitedDetailIdsThisRun = new Set();
+      const executedSearchKeys = new Set();
+      /** @type {any[]} */
+      const fallbackScopeSpecs = [];
       let prevPageSignature = '';
 
       if (job.jobType === 'sync_locations' && job.syncTarget) {
@@ -1703,7 +1844,7 @@ export function createYad2Collector(options = {}) {
           forceRefresh: Boolean(job.syncTarget.forceRefresh),
           prefetchedOverNames: prefetchedSyncAreas
         });
-      } else {
+      } else if (job.jobType === 'collect') {
         // ---------------- PHASE 0: Seamless JIT Full-City Location Resolution ----------------
         const resolvedCitiesThisRun = new Set();
         for (let tIdx = 0; tIdx < (job.searchTargets || []).length; tIdx++) {
@@ -1754,7 +1895,7 @@ export function createYad2Collector(options = {}) {
           }
         }
 
-        // ---------------- PASS 1: Walk Saved Search URLs sequentially in 1 tab ----------------
+        // ---------------- PASS 1: Date-Sorted Baseline / Small-Full / Watermark Discovery ----------------
         if (!job.cancelRequested && !closed) {
           job.phase = 'pass1';
           for (let sIdx = 0; sIdx < job.searchUrls.length; sIdx++) {
@@ -1762,23 +1903,59 @@ export function createYad2Collector(options = {}) {
         const baseSearchUrl = job.searchUrls[sIdx];
         const nbFilter = job.searchTargets?.[sIdx]?.neighbourhoodFilter || [];
         const parsedBase = parseSearchUrlParams(baseSearchUrl);
-        const sortOverride = (effectiveThresholdPrice > 0 && !parsedBase?.params?.sort)
+        const explicitSort = String(parsedBase?.params?.sort || '').trim();
+        const isDateSorted = !explicitSort || explicitSort === 'date';
+        const sortOverride = (effectiveThresholdPrice > 0 && explicitSort === 'price-asc')
           ? { sort: 'price-asc' }
           : {};
+        const canonicalSearchUrl = buildFilteredSearchUrl(baseSearchUrl, sortOverride);
+        const canonicalSearchKey = normalizeSearchKey(canonicalSearchUrl) || normalizeSearchKey(baseSearchUrl);
+        executedSearchKeys.add(canonicalSearchKey);
+
+        const cfgCitiesForScope = locationStore.getConfig().cities || {};
+        const targetMetaForScope = job.searchTargets?.[sIdx];
+        const targetCityCodeForScope = Number(targetMetaForScope?.cityCode) || inferCityCodeFromUrlOrLocations(parsedBase?.params, cfgCitiesForScope) || 0;
+        const targetCityNameForScope = String(
+          targetMetaForScope?.cityName ||
+          (targetCityCodeForScope > 0 ? (cfgCitiesForScope[String(targetCityCodeForScope)]?.name || '') : '')
+        ).trim();
+        if (targetCityNameForScope) {
+          fallbackScopeSpecs.push({
+            mode: nbFilter.length > 0 ? 'active' : 'city',
+            city: targetCityNameForScope,
+            cityCode: targetCityCodeForScope,
+            selectedNeighbourhoods: nbFilter,
+            locationsCities: cfgCitiesForScope
+          });
+        }
+
+        const existingSearchMetaAtStart = (canAccessDb() ? db.getRankerMeta()?.searchMeta?.[canonicalSearchKey] : null) || {};
+        const baselineCompleted = Boolean(existingSearchMetaAtStart.baselineCompleted);
         prevPageSignature = '';
+        let effectiveSearchKey = canonicalSearchKey;
         let pageNum = 1;
         let maxKnownPages = 1;
+        let consecutiveSeenPages = 0;
+        const seenIdsThisSearch = new Set();
+        let cleanFinish = true;
+        let lastScanMode = baselineCompleted ? 'incremental_watermark' : 'baseline_full';
+        let searchStoppedReason = null;
 
         while (pageNum <= maxKnownPages) {
-          if (job.cancelRequested || closed) break;
+          if (job.cancelRequested || closed) {
+            cleanFinish = false;
+            break;
+          }
 
           const quotaNow = getDailyQuota();
           if (job.searchPagesVisited >= job.config.maxSearchPagesPerRun) {
             job.cappedBy = 'run_search_cap';
+            cleanFinish = false;
             break;
           }
           if (quotaNow.searchPagesVisited >= job.config.maxSearchPagesPerDay) {
             job.cappedBy = 'daily_search_cap';
+            cleanFinish = false;
             break;
           }
 
@@ -1787,7 +1964,10 @@ export function createYad2Collector(options = {}) {
             : buildFilteredSearchUrl(baseSearchUrl, { ...sortOverride, extraParams: { page: pageNum } });
 
           const canContinue = await paceBeforeNavigation(job, targetPageUrl, 'pass1');
-          if (!canContinue) break;
+          if (!canContinue) {
+            cleanFinish = false;
+            break;
+          }
 
           emitJobEvent(job, 'progress', {
             jobId: job.id,
@@ -1795,6 +1975,7 @@ export function createYad2Collector(options = {}) {
             searchIndex: sIdx + 1,
             searchTotal: job.searchUrls.length,
             page: pageNum,
+            scanMode: lastScanMode,
             targetUrl: targetPageUrl,
             searchPagesVisited: job.searchPagesVisited,
             adPagesVisited: job.adPagesVisited,
@@ -1815,9 +1996,11 @@ export function createYad2Collector(options = {}) {
           });
 
           if (gateRes.action === 'cancel' || job.cancelRequested || closed) {
+            cleanFinish = false;
             break;
           }
           if (gateRes.action === 'skip_page') {
+            cleanFinish = false;
             break;
           }
 
@@ -1848,22 +2031,62 @@ export function createYad2Collector(options = {}) {
             maxKnownPages = totalPagesFromMeta;
           }
 
-          // Determine Pass 2 candidates strictly for NEW or PRICE-CHANGED ads (and below threshold price if configured)
-          for (let i = 0; i < keptListings.length; i++) {
-            const rawItem = keptListings[i];
+          const pagMeta = extracted.paginationMeta || { searchKey: canonicalSearchKey, currentPage: pageNum, totalResults: 0, totalPages: 1 };
+          const searchKey = pagMeta.searchKey || canonicalSearchKey;
+          effectiveSearchKey = searchKey;
+          executedSearchKeys.add(canonicalSearchKey);
+          executedSearchKeys.add(searchKey);
+          const pageNowIso = new Date(nowMsFn()).toISOString();
+          const sourceKeysForPage = Array.from(new Set([canonicalSearchKey, searchKey].filter(Boolean)));
+          const taggedKept = keptListings.map((l) => ({
+            ...l,
+            sourceSearchKeys: sourceKeysForPage,
+            lastCheckedAt: pageNowIso,
+            listingStatus: 'active',
+            missedFullSweeps: 0
+          }));
+
+          // Determine Pass 2 candidates for NEW, PRICE-CHANGED, or previously capped (missing Pass 2) ads
+          for (let i = 0; i < taggedKept.length; i++) {
+            const rawItem = taggedKept[i];
             const norm = normalizeListing(rawItem);
             if (!norm) continue;
+            seenIdsThisRun.add(norm.canonicalId);
+            seenIdsThisSearch.add(norm.canonicalId);
+
             const prev = existingById.get(norm.canonicalId);
+            const mergedListing = prev?.listing
+              ? {
+                  ...prev.listing,
+                  ...norm,
+                  description: norm.description || prev.listing.description || '',
+                  descriptionHash: norm.description ? norm.descriptionHash : (prev.listing.descriptionHash || norm.descriptionHash || ''),
+                  pass2FetchedAt: norm.pass2FetchedAt || prev.listing.pass2FetchedAt || prev.pass2FetchedAt || null,
+                  starred: Boolean(prev.listing.starred),
+                  gov: prev.listing.gov || norm.gov,
+                  llm: prev.listing.llm || norm.llm || null,
+                  street: (norm.street && norm.houseNumber) ? norm.street : (prev.listing.street || norm.street),
+                  houseNumber: (norm.street && norm.houseNumber) ? norm.houseNumber : (prev.listing.houseNumber || norm.houseNumber),
+                  hasExactAddress: Boolean(norm.hasExactAddress || prev.listing.hasExactAddress),
+                  neighbourhood: norm.neighbourhood || prev.listing.neighbourhood || '',
+                  sourceSearchKeys: Array.from(new Set([...(prev.sourceSearchKeys || []), ...(norm.sourceSearchKeys || []), ...sourceKeysForPage].filter(Boolean)))
+                }
+              : norm;
             const isNew = !prev;
             const isPriceChanged = Boolean(prev && prev.price > 0 && norm.price > 0 && norm.price !== prev.price);
+            const needsBackfill = Boolean(prev && !hasPass2Capture(mergedListing));
             const overThreshold = effectiveThresholdPrice > 0 && norm.price > effectiveThresholdPrice;
 
-            if (!overThreshold && (isNew || isPriceChanged) && isValidYad2Url(norm.url, { allowLocalhost: allowLocalTestUrls }) && /\/item\//.test(norm.url)) {
-              if (!pass2Queue.has(norm.canonicalId)) {
+            if (!overThreshold && (isNew || isPriceChanged || needsBackfill) && isValidYad2Url(norm.url, { allowLocalhost: allowLocalTestUrls }) && /\/item\//.test(norm.url)) {
+              const nextReason = isNew ? 'new' : (isPriceChanged ? 'price_changed' : 'backfill_missing_pass2');
+              const existingCand = pass2Queue.get(norm.canonicalId);
+              if (!existingCand || nextReason === 'price_changed') {
                 pass2Queue.set(norm.canonicalId, {
                   canonicalId: norm.canonicalId,
                   url: norm.url,
-                  reason: isNew ? 'new' : 'price_changed'
+                  reason: nextReason,
+                  prevPrice: prev?.price || 0,
+                  listing: mergedListing
                 });
               }
             } else {
@@ -1871,15 +2094,34 @@ export function createYad2Collector(options = {}) {
             }
 
             existingById.set(norm.canonicalId, {
+              listing: mergedListing,
               price: norm.price || prev?.price || 0,
-              description: norm.description || prev?.description || '',
+              description: mergedListing.description || '',
+              pass2FetchedAt: mergedListing.pass2FetchedAt || null,
+              lastCheckedAt: pageNowIso,
+              listingStatus: 'active',
+              sourceSearchKeys: mergedListing.sourceSearchKeys,
               url: norm.url || prev?.url || ''
             });
           }
 
+          const stopCheck = evaluatePass1PageStop({
+            pageNum,
+            totalPages: Math.max(maxKnownPages, Number(pagMeta.totalPages) || 0),
+            listings: extracted.listings,
+            preRunKnownIds,
+            baselineCompleted,
+            isDateSorted,
+            smallSearchMaxPages: job.config.smallSearchFullSweepMaxPages,
+            watermarkConsecutivePages: job.config.watermarkConsecutiveSeenPages,
+            consecutiveSeenPagesSoFar: consecutiveSeenPages,
+            thresholdPrice: effectiveThresholdPrice,
+            forceFullSweep: Boolean(job.forceFullSweep)
+          });
+          lastScanMode = stopCheck.mode;
+          consecutiveSeenPages = stopCheck.nextConsecutiveSeenPages;
+
           // Update searchMeta in SQLite via upsertListings
-          const pagMeta = extracted.paginationMeta || { searchKey: normalizeSearchKey(targetPageUrl), currentPage: pageNum, totalResults: 0, totalPages: 1 };
-          const searchKey = pagMeta.searchKey || normalizeSearchKey(baseSearchUrl);
           const existingMeta = (canAccessDb() ? db.getRankerMeta()?.searchMeta?.[searchKey] : null) || {};
           const prevPages = Array.isArray(existingMeta.capturedPages) ? existingMeta.capturedPages : [];
           const mergedPages = Array.from(new Set([...prevPages.map(Number), pageNum].filter((n) => n >= 1))).sort((a, b) => a - b);
@@ -1887,20 +2129,25 @@ export function createYad2Collector(options = {}) {
           const maxPriceOnPage = pagePrices.length > 0 ? Math.max(...pagePrices) : 0;
           const searchMetaPatch = {
             [searchKey]: {
+              ...existingMeta,
               searchKey,
-              url: buildFilteredSearchUrl(baseSearchUrl, sortOverride),
+              url: canonicalSearchUrl,
               totalResults: Math.max(Number(existingMeta.totalResults) || 0, Number(pagMeta.totalResults) || 0),
               totalPages: Math.max(Number(existingMeta.totalPages) || 0, Number(pagMeta.totalPages) || 0, pageNum),
               capturedPages: mergedPages,
               highestCapturedPrice: Math.max(Number(existingMeta.highestCapturedPrice) || 0, maxPriceOnPage),
               lastPageMaxPrice: maxPriceOnPage || Number(existingMeta.lastPageMaxPrice) || 0,
-              updatedAt: new Date(nowMsFn()).toISOString()
+              baselineCompleted: Boolean(existingMeta.baselineCompleted || baselineCompleted),
+              lastScanMode: stopCheck.mode,
+              lastStoppedReason: stopCheck.stop ? stopCheck.reason : (existingMeta.lastStoppedReason || null),
+              lastScanAt: pageNowIso,
+              updatedAt: pageNowIso
             }
           };
 
           let upsertRes = { addedCount: 0, updatedCount: 0, priceDropsCount: 0, listings: [] };
           if (canAccessDb()) {
-            upsertRes = db.upsertListings(keptListings, searchMetaPatch);
+            upsertRes = db.upsertListings(taggedKept, searchMetaPatch);
           }
 
           job.listingsFound += keptListings.length;
@@ -1914,6 +2161,7 @@ export function createYad2Collector(options = {}) {
             phase: 'pass1',
             page: pageNum,
             source: extracted.source,
+            scanMode: stopCheck.mode,
             url: targetPageUrl,
             count: keptListings.length,
             filteredOut: extracted.listings.length - keptListings.length,
@@ -1928,20 +2176,74 @@ export function createYad2Collector(options = {}) {
             searchMeta: canAccessDb() ? (db.getRankerMeta().searchMeta || {}) : searchMetaPatch
           });
 
-          const threshCheck = hasReachedPriceThreshold(extracted.listings, effectiveThresholdPrice);
-          if (threshCheck.reached) {
-            job.stoppedReason = 'price_threshold';
-            job.thresholdReachedPrice = threshCheck.referencePrice;
-            logger?.info('yad2-collector', 'price_threshold_reached', {
-              jobId: job.id,
-              page: pageNum,
-              referencePrice: threshCheck.referencePrice,
-              thresholdPrice: effectiveThresholdPrice
-            });
+          if (stopCheck.stop) {
+            cleanFinish = false;
+            searchStoppedReason = stopCheck.reason;
+            job.stoppedReason = stopCheck.reason;
+            if (stopCheck.reason === 'price_threshold') {
+              job.thresholdReachedPrice = stopCheck.referencePrice;
+              logger?.info('yad2-collector', 'price_threshold_reached', {
+                jobId: job.id,
+                page: pageNum,
+                referencePrice: stopCheck.referencePrice,
+                thresholdPrice: effectiveThresholdPrice
+              });
+            } else if (stopCheck.reason === 'seen_watermark') {
+              logger?.info('yad2-collector', 'seen_watermark_reached', {
+                jobId: job.id,
+                page: pageNum,
+                consecutiveSeenPages
+              });
+            }
             break;
           }
 
           pageNum++;
+        }
+
+        if (canAccessDb()) {
+          const endNowIso = new Date(nowMsFn()).toISOString();
+          const allSearchMeta = db.getRankerMeta()?.searchMeta || {};
+          const finalMeta = allSearchMeta[effectiveSearchKey] || allSearchMeta[canonicalSearchKey] || {};
+          const metaPatch = {
+            [effectiveSearchKey]: {
+              ...finalMeta,
+              searchKey: effectiveSearchKey,
+              url: canonicalSearchUrl,
+              baselineCompleted: Boolean(finalMeta.baselineCompleted || cleanFinish),
+              lastFullSweepAt: cleanFinish ? endNowIso : (finalMeta.lastFullSweepAt || null),
+              lastScanMode,
+              lastStoppedReason: searchStoppedReason,
+              lastScanAt: endNowIso,
+              updatedAt: endNowIso
+            }
+          };
+          if (canonicalSearchKey && canonicalSearchKey !== effectiveSearchKey) {
+            const canonMeta = allSearchMeta[canonicalSearchKey] || finalMeta || {};
+            metaPatch[canonicalSearchKey] = {
+              ...canonMeta,
+              searchKey: canonicalSearchKey,
+              url: canonicalSearchUrl,
+              baselineCompleted: Boolean(canonMeta.baselineCompleted || cleanFinish),
+              lastFullSweepAt: cleanFinish ? endNowIso : (canonMeta.lastFullSweepAt || null),
+              lastScanMode,
+              lastStoppedReason: searchStoppedReason,
+              lastScanAt: endNowIso,
+              updatedAt: endNowIso
+            };
+          }
+          db.saveRankerMeta({ searchMeta: metaPatch });
+          if (cleanFinish && seenIdsThisSearch.size > 0) {
+            const absRes = db.applyFullSweepAbsence(effectiveSearchKey, seenIdsThisSearch, endNowIso);
+            if (absRes.delistedIds.length > 0) {
+              job.delistedDetected += absRes.delistedIds.length;
+              logger?.info('yad2-collector', 'full_sweep_delisted_detected', {
+                jobId: job.id,
+                searchKey: effectiveSearchKey,
+                delistedCount: absRes.delistedIds.length
+              });
+            }
+          }
         }
 
         if (job.cappedBy) break;
@@ -1949,10 +2251,7 @@ export function createYad2Collector(options = {}) {
       } // end pass1
       } // end collect branch
 
-      // ---------------- PASS 2: Open ONLY new or price-changed ads ----------------
-      if (job.jobType !== 'sync_locations' && !job.cancelRequested && !closed && job.config.includePass2 !== false && pass2Queue.size > 0) {
-        job.phase = 'pass2';
-        const queueItems = Array.from(pass2Queue.values());
+      const visitDetailItems = async (queueItems, phaseName) => {
         for (let i = 0; i < queueItems.length; i++) {
           if (job.cancelRequested || closed) break;
 
@@ -1967,21 +2266,38 @@ export function createYad2Collector(options = {}) {
           }
 
           const target = queueItems[i];
-          const canContinue = await paceBeforeNavigation(job, target.url, 'pass2');
+          const canContinue = await paceBeforeNavigation(job, target.url, phaseName);
           if (!canContinue) break;
 
-          emitJobEvent(job, 'progress', {
-            jobId: job.id,
-            phase: 'pass2',
-            adIndex: i + 1,
-            adTotal: queueItems.length,
-            canonicalId: target.canonicalId,
-            reason: target.reason,
-            targetUrl: target.url,
-            searchPagesVisited: job.searchPagesVisited,
-            adPagesVisited: job.adPagesVisited,
-            dailyQuota: getDailyQuota()
-          });
+          if (phaseName === 'watchlist') {
+            emitJobEvent(job, 'progress', {
+              jobId: job.id,
+              phase: 'watchlist',
+              watchlistIndex: i + 1,
+              watchlistTotal: queueItems.length,
+              canonicalId: target.canonicalId,
+              reason: target.reason,
+              cohortTag: target.cohortTag,
+              targetUrl: target.url,
+              searchPagesVisited: job.searchPagesVisited,
+              adPagesVisited: job.adPagesVisited,
+              dailyQuota: getDailyQuota()
+            });
+          } else {
+            emitJobEvent(job, 'progress', {
+              jobId: job.id,
+              phase: 'pass2',
+              adIndex: i + 1,
+              adTotal: queueItems.length,
+              canonicalId: target.canonicalId,
+              reason: target.reason,
+              triageScore: target.triageScore ?? null,
+              targetUrl: target.url,
+              searchPagesVisited: job.searchPagesVisited,
+              adPagesVisited: job.adPagesVisited,
+              dailyQuota: getDailyQuota()
+            });
+          }
 
           await navigateSingleTab(target.url);
 
@@ -2003,33 +2319,150 @@ export function createYad2Collector(options = {}) {
             continue;
           }
 
-          const { extracted } = gateRes;
-          if (extracted?.listing) {
-            if (extracted.listing.description && extracted.listing.description.trim().length >= 5) {
-              job.descriptionsCaptured++;
-            }
-            let upsertRes = { addedCount: 0, updatedCount: 0, priceDropsCount: 0, listings: [] };
+          const detailNowIso = new Date(nowMsFn()).toISOString();
+          if (gateRes.anomaly?.delisted) {
+            visitedDetailIdsThisRun.add(target.canonicalId);
             if (canAccessDb()) {
-              upsertRes = db.upsertListings([extracted.listing]);
+              db.markListingDelisted(target.canonicalId, {
+                delistedAt: detailNowIso,
+                reason: 'yad2_removed',
+                pass2FetchedAt: detailNowIso
+              });
             }
-            job.updatedCount += upsertRes.updatedCount;
-            job.priceDropsCount += upsertRes.priceDropsCount;
+            job.delistedDetected++;
+            if (phaseName === 'watchlist') job.watchlistChecked++;
 
             emitJobEvent(job, 'page_captured', {
               jobId: job.id,
-              phase: 'pass2',
+              phase: phaseName,
               canonicalId: target.canonicalId,
               reason: target.reason,
-              source: extracted.source,
+              cohortTag: target.cohortTag || null,
+              delisted: true,
               url: target.url,
-              hasDescription: Boolean(extracted.listing.description && extracted.listing.description.trim().length >= 5),
+              hasDescription: false,
               searchPagesVisited: job.searchPagesVisited,
               adPagesVisited: job.adPagesVisited,
+              watchlistChecked: job.watchlistChecked,
+              delistedDetected: job.delistedDetected,
+              descriptionsCaptured: job.descriptionsCaptured,
+              dailyQuota: getDailyQuota(),
+              listings: canAccessDb() ? db.getListings() : []
+            });
+            continue;
+          }
+
+          const { extracted } = gateRes;
+          if (extracted?.listing) {
+            visitedDetailIdsThisRun.add(target.canonicalId);
+            const hasDesc = Boolean(extracted.listing.description && extracted.listing.description.trim().length >= 5);
+            if (hasDesc) {
+              job.descriptionsCaptured++;
+            }
+            const detailPayload = {
+              ...extracted.listing,
+              canonicalId: target.canonicalId || undefined,
+              pass2FetchedAt: detailNowIso,
+              lastCheckedAt: detailNowIso,
+              listingStatus: 'active',
+              missedFullSweeps: 0
+            };
+            let upsertRes = { addedCount: 0, updatedCount: 0, priceDropsCount: 0, listings: [] };
+            if (canAccessDb()) {
+              upsertRes = db.upsertListings([detailPayload]);
+            }
+            job.updatedCount += upsertRes.updatedCount;
+            job.priceDropsCount += upsertRes.priceDropsCount;
+            if (phaseName === 'watchlist') job.watchlistChecked++;
+
+            emitJobEvent(job, 'page_captured', {
+              jobId: job.id,
+              phase: phaseName,
+              canonicalId: target.canonicalId,
+              reason: target.reason,
+              cohortTag: target.cohortTag || null,
+              delisted: false,
+              source: extracted.source,
+              url: target.url,
+              hasDescription: hasDesc,
+              searchPagesVisited: job.searchPagesVisited,
+              adPagesVisited: job.adPagesVisited,
+              watchlistChecked: job.watchlistChecked,
+              delistedDetected: job.delistedDetected,
               descriptionsCaptured: job.descriptionsCaptured,
               dailyQuota: getDailyQuota(),
               listings: upsertRes.listings
             });
           }
+        }
+      };
+
+      // ---------------- PASS 2: Value-Prioritized Triage & Cross-Run Backfill ----------------
+      if (job.jobType === 'collect' && !job.cancelRequested && !closed && job.config.includePass2 !== false) {
+        // Cross-run backfill: include stored active listings from executed searches that still lack Pass 2 capture
+        for (const [cid, prev] of existingById.entries()) {
+          if (pass2Queue.has(cid)) continue;
+          if (!prev || prev.listingStatus === 'delisted') continue;
+          if (hasPass2Capture(prev.listing || prev)) continue;
+          const prevKeys = Array.isArray(prev.sourceSearchKeys) ? prev.sourceSearchKeys : [];
+          if (!prevKeys.some((k) => executedSearchKeys.has(k))) continue;
+          const overThreshold = effectiveThresholdPrice > 0 && prev.price > effectiveThresholdPrice;
+          if (overThreshold) continue;
+          if (!isValidYad2Url(prev.url, { allowLocalhost: allowLocalTestUrls }) || !/\/item\//.test(prev.url)) continue;
+          pass2Queue.set(cid, {
+            canonicalId: cid,
+            url: prev.url,
+            reason: 'backfill_missing_pass2',
+            prevPrice: prev.price || 0,
+            listing: prev.listing
+          });
+        }
+
+        if (pass2Queue.size > 0) {
+          const rankerMetaNow = canAccessDb() ? (db.getRankerMeta() || {}) : {};
+          const prioritized = prioritizePass2Candidates(Array.from(pass2Queue.values()), {
+            cityBenchmarks: rankerMetaNow.cityBenchmarks || {},
+            defaultNewPpsqm: Number(rankerMetaNow.neighborhoodNewPpsqm) || 42000,
+            skipOverpricedRatio: job.config.pass2SkipOverpricedRatio ?? 1.15
+          });
+          job.pass2SkippedOverpriced = prioritized.skippedOverpriced.length;
+          job.pass2Queued = prioritized.queue.length;
+          if (prioritized.queue.length > 0) {
+            job.phase = 'pass2';
+            await visitDetailItems(prioritized.queue, 'pass2');
+          }
+        }
+      }
+
+      // ---------------- PASS 3: Targeted Near-Top Watchlist Refresh & Delisting Detection ----------------
+      const shouldRunWatchlist = Boolean(
+        !job.cancelRequested &&
+        !closed &&
+        !job.cappedBy &&
+        (
+          job.jobType === 'watchlist_refresh' ||
+          (job.jobType === 'collect' && job.config.watchlistRefreshEnabled !== false && job.config.watchlistMaxPerRun > 0)
+        )
+      );
+      if (shouldRunWatchlist) {
+        let watchlistQueue = precomputedWatchlistTargets;
+        if (!Array.isArray(watchlistQueue)) {
+          const freshStored = canAccessDb() ? db.getListings() : [];
+          const scoredForWl = scoreAndRankListings(freshStored, buildCollectorUnderwritingConfig());
+          const excludeIds = new Set([...seenIdsThisRun, ...visitedDetailIdsThisRun]);
+          watchlistQueue = selectWatchlistRefreshCandidates(scoredForWl, {
+            nowMs: nowMsFn(),
+            staleDays: job.config.watchlistStaleDays,
+            maxCandidates: job.config.watchlistMaxPerRun,
+            excludeIds,
+            searchKeys: executedSearchKeys,
+            fallbackScopeSpecs
+          }).filter((c) => isValidYad2Url(c.url, { allowLocalhost: allowLocalTestUrls }));
+          job.watchlistQueued = watchlistQueue.length;
+        }
+        if (watchlistQueue.length > 0) {
+          job.phase = 'watchlist';
+          await visitDetailItems(watchlistQueue, 'watchlist');
         }
       }
 
@@ -2063,6 +2496,10 @@ export function createYad2Collector(options = {}) {
           cappedBy: job.cappedBy,
           stoppedReason: job.stoppedReason || null,
           thresholdPrice: job.thresholdPrice || 0,
+          pass2SkippedOverpriced: job.pass2SkippedOverpriced || 0,
+          watchlistQueued: job.watchlistQueued || 0,
+          watchlistChecked: job.watchlistChecked || 0,
+          delistedDetected: job.delistedDetected || 0,
           syncSummary: job.syncSummary || null,
           scorecard,
           dailyQuota: getDailyQuota(),
@@ -2079,6 +2516,9 @@ export function createYad2Collector(options = {}) {
         adPagesVisited: job.adPagesVisited,
         descriptionsCaptured: job.descriptionsCaptured,
         pass2SkippedStored: job.pass2SkippedStored,
+        pass2SkippedOverpriced: job.pass2SkippedOverpriced || 0,
+        watchlistChecked: job.watchlistChecked || 0,
+        delistedDetected: job.delistedDetected || 0,
         cappedBy: job.cappedBy,
         stoppedReason: job.stoppedReason || null
       });
@@ -2125,20 +2565,96 @@ export function createYad2Collector(options = {}) {
     }
   }
 
-  /**
-   * Starts a manual headed Yad2 collection job.
-   * @param {any} [requestOpts]
-   */
-  function startCollect(requestOpts = {}) {
+  function assertCanStartJob() {
     if (closed) {
       throw Object.assign(new Error('Yad2 collector is closed'), { statusCode: 503 });
     }
     if (activeJobId) {
       const existing = jobs.get(activeJobId);
       if (existing && (existing.status === 'running' || existing.status === 'paused_human')) {
-        throw Object.assign(new Error('כבר רצה סריקת יד2 פעילה כרגע'), { statusCode: 409 });
+        throw Object.assign(new Error('כבר רצה פעולת סורק יד2 פעילה כרגע'), { statusCode: 409 });
       }
     }
+  }
+
+  function createBaseJob({ id, jobType, runConfig, ...extra }) {
+    return {
+      id,
+      jobType,
+      status: 'running',
+      phase: 'starting',
+      config: runConfig,
+      searchUrls: [],
+      searchTargets: [],
+      forceFullSweep: false,
+      navigationsCount: 0,
+      searchPagesVisited: 0,
+      adPagesVisited: 0,
+      listingsFound: 0,
+      addedCount: 0,
+      updatedCount: 0,
+      priceDropsCount: 0,
+      pass2Queued: 0,
+      pass2SkippedStored: 0,
+      pass2SkippedOverpriced: 0,
+      watchlistQueued: 0,
+      watchlistChecked: 0,
+      delistedDetected: 0,
+      descriptionsCaptured: 0,
+      pausesCount: 0,
+      cappedBy: null,
+      stoppedReason: null,
+      thresholdPrice: 0,
+      thresholdReachedPrice: 0,
+      pauseInfo: null,
+      error: null,
+      scorecard: null,
+      startedAt: new Date(nowMsFn()).toISOString(),
+      startedMs: Date.now(),
+      finishedAt: null,
+      finishedMs: null,
+      cancelRequested: false,
+      activeSleepCancel: null,
+      humanWaitResolver: null,
+      humanViewport: null,
+      listeners: new Set(),
+      history: [],
+      ...extra
+    };
+  }
+
+  function scheduleJobExecution(job) {
+    jobs.set(job.id, job);
+    activeJobId = job.id;
+
+    if (jobs.size > 30) {
+      for (const [oldId, oldJob] of jobs.entries()) {
+        if (jobs.size <= 30) break;
+        if (oldId !== job.id && oldJob.status !== 'running' && oldJob.status !== 'paused_human') {
+          jobs.delete(oldId);
+        }
+      }
+    }
+
+    const timer = setTimeout(() => {
+      pendingTimers.delete(timer);
+      if (closed || job.cancelRequested) {
+        if (activeJobId === job.id) activeJobId = null;
+        return;
+      }
+      const p = Promise.resolve(executeJob(job));
+      activeRunPromises.add(p);
+      p.finally(() => activeRunPromises.delete(p));
+    }, 10);
+    pendingTimers.add(timer);
+  }
+
+  /**
+   * Starts a manual Yad2 collection job.
+   * @param {any} [requestOpts]
+   */
+  function startCollect(requestOpts = {}) {
+    assertCanStartJob();
 
     const rOpts = requestOpts || {};
     const baseCfg = getConfig();
@@ -2209,67 +2725,17 @@ export function createYad2Collector(options = {}) {
     }
 
     const id = 'yad2_' + Date.now().toString(36) + '_' + (++jobSeq);
-    const job = {
+    const job = createBaseJob({
       id,
       jobType: 'collect',
-      status: 'running',
-      phase: 'starting',
-      config: runConfig,
+      runConfig,
       searchUrls,
       searchTargets,
-      navigationsCount: 0,
-      searchPagesVisited: 0,
-      adPagesVisited: 0,
-      listingsFound: 0,
-      addedCount: 0,
-      updatedCount: 0,
-      priceDropsCount: 0,
-      pass2Queued: 0,
-      pass2SkippedStored: 0,
-      descriptionsCaptured: 0,
-      pausesCount: 0,
-      cappedBy: null,
-      stoppedReason: null,
-      thresholdPrice: runConfig.stopAtThresholdPrice !== false ? (Number(runConfig.thresholdPrice) || 0) : 0,
-      thresholdReachedPrice: 0,
-      pauseInfo: null,
-      error: null,
-      scorecard: null,
-      startedAt: new Date(nowMsFn()).toISOString(),
-      startedMs: Date.now(),
-      finishedAt: null,
-      finishedMs: null,
-      cancelRequested: false,
-      activeSleepCancel: null,
-      humanWaitResolver: null,
-      humanViewport: null,
-      listeners: new Set(),
-      history: []
-    };
+      forceFullSweep: Boolean(rOpts.forceFullSweep),
+      thresholdPrice: runConfig.stopAtThresholdPrice !== false ? (Number(runConfig.thresholdPrice) || 0) : 0
+    });
 
-    jobs.set(id, job);
-    activeJobId = id;
-
-    if (jobs.size > 30) {
-      for (const [oldId, oldJob] of jobs.entries()) {
-        if (jobs.size <= 30) break;
-        if (oldId !== id && oldJob.status !== 'running' && oldJob.status !== 'paused_human') {
-          jobs.delete(oldId);
-        }
-      }
-    }
-
-    const timer = setTimeout(() => {
-      pendingTimers.delete(timer);
-      if (closed || job.cancelRequested) {
-        if (activeJobId === job.id) activeJobId = null;
-        return;
-      }
-      const p = Promise.resolve(executeJob(job));
-      activeRunPromises.add(p);
-      p.finally(() => activeRunPromises.delete(p));
-    }, 10);
-    pendingTimers.add(timer);
+    scheduleJobExecution(job);
 
     return {
       ok: true,
@@ -2285,15 +2751,7 @@ export function createYad2Collector(options = {}) {
    * @param {{ city?: string, cityCode?: number|string, forceRefresh?: boolean, config?: any }} [syncOpts]
    */
   function startLocationSync(syncOpts = {}) {
-    if (closed) {
-      throw Object.assign(new Error('Yad2 collector is closed'), { statusCode: 503 });
-    }
-    if (activeJobId) {
-      const existing = jobs.get(activeJobId);
-      if (existing && (existing.status === 'running' || existing.status === 'paused_human')) {
-        throw Object.assign(new Error('כבר רצה פעולת סורק יד2 פעילה כרגע'), { statusCode: 409 });
-      }
-    }
+    assertCanStartJob();
 
     const sOpts = syncOpts || {};
     const city = String(sOpts.city || '').trim();
@@ -2305,70 +2763,66 @@ export function createYad2Collector(options = {}) {
     const baseCfg = getConfig();
     const runConfig = sOpts.config ? sanitizeCollectorConfig(sOpts.config, baseCfg) : baseCfg;
     const id = 'yad2_sync_' + Date.now().toString(36) + '_' + (++jobSeq);
-    const job = {
+    const job = createBaseJob({
       id,
       jobType: 'sync_locations',
+      runConfig,
       syncTarget: {
         city,
         cityCode,
         forceRefresh: Boolean(sOpts.forceRefresh)
       },
-      syncSummary: null,
-      status: 'running',
-      phase: 'starting',
-      config: runConfig,
-      searchUrls: [],
-      searchTargets: [],
-      navigationsCount: 0,
-      searchPagesVisited: 0,
-      adPagesVisited: 0,
-      listingsFound: 0,
-      addedCount: 0,
-      updatedCount: 0,
-      priceDropsCount: 0,
-      pass2Queued: 0,
-      pass2SkippedStored: 0,
-      descriptionsCaptured: 0,
-      pausesCount: 0,
-      cappedBy: null,
-      stoppedReason: null,
-      thresholdPrice: 0,
-      thresholdReachedPrice: 0,
-      pauseInfo: null,
-      error: null,
-      scorecard: null,
-      startedAt: new Date(nowMsFn()).toISOString(),
-      startedMs: Date.now(),
-      finishedAt: null,
-      finishedMs: null,
-      cancelRequested: false,
-      activeSleepCancel: null,
-      humanWaitResolver: null,
-      humanViewport: null,
-      listeners: new Set(),
-      history: []
-    };
+      syncSummary: null
+    });
 
-    jobs.set(id, job);
-    activeJobId = id;
-
-    const timer = setTimeout(() => {
-      pendingTimers.delete(timer);
-      if (closed || job.cancelRequested) {
-        if (activeJobId === job.id) activeJobId = null;
-        return;
-      }
-      const p = Promise.resolve(executeJob(job));
-      activeRunPromises.add(p);
-      p.finally(() => activeRunPromises.delete(p));
-    }, 10);
-    pendingTimers.add(timer);
+    scheduleJobExecution(job);
 
     return {
       ok: true,
       jobId: id,
       status: job.status,
       jobType: 'sync_locations',
+      streamUrl: `/api/yad2/jobs/${encodeURIComponent(id)}/stream`
+    };
+  }
+
+  /**
+   * Starts a manual targeted Watchlist / Near-Top refresh job (checks price changes & delistings directly on /item/ URLs).
+   * @param {{ scopeSpec?: any, canonicalIds?: string[], forceAllFresh?: boolean, config?: any }} [wlOpts]
+   */
+  function startWatchlistRefresh(wlOpts = {}) {
+    assertCanStartJob();
+
+    const wOpts = wlOpts || {};
+    const baseCfg = getConfig();
+    const runConfig = wOpts.config ? sanitizeCollectorConfig(wOpts.config, baseCfg) : baseCfg;
+    const quota = getDailyQuota();
+    if (quota.adPagesVisited >= runConfig.maxAdPagesPerDay) {
+      throw Object.assign(
+        new Error(`הגעת למכסת פתיחת המודעות היומית (${quota.adPagesVisited}/${runConfig.maxAdPagesPerDay}).`),
+        { statusCode: 429 }
+      );
+    }
+
+    const id = 'yad2_wl_' + Date.now().toString(36) + '_' + (++jobSeq);
+    const job = createBaseJob({
+      id,
+      jobType: 'watchlist_refresh',
+      runConfig,
+      watchlistTarget: {
+        scopeSpec: wOpts.scopeSpec && typeof wOpts.scopeSpec === 'object' ? wOpts.scopeSpec : null,
+        canonicalIds: Array.isArray(wOpts.canonicalIds) ? wOpts.canonicalIds : null,
+        forceAllFresh: Boolean(wOpts.forceAllFresh)
+      }
+    });
+
+    scheduleJobExecution(job);
+
+    return {
+      ok: true,
+      jobId: id,
+      status: job.status,
+      jobType: 'watchlist_refresh',
       streamUrl: `/api/yad2/jobs/${encodeURIComponent(id)}/stream`
     };
   }
@@ -2591,6 +3045,7 @@ export function createYad2Collector(options = {}) {
     getStatus,
     startCollect,
     startLocationSync,
+    startWatchlistRefresh,
     confirmHuman,
     subscribeHumanViewport,
     sendHumanViewportInput,

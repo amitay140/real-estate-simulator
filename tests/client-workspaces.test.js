@@ -1543,9 +1543,9 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     });
     drUi.init();
 
-    const rgUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiNeighborhood=1477&priceOnly=1&sort=price-asc&maxPrice=2700000&minRooms=2.5&maxRooms=4&maxFloor=4&propertyCondition=2%2C3%2C5';
+    const rgUrl = 'https://www.yad2.co.il/realestate/forsale/tel-aviv-area?property=1&multiNeighborhood=1477&priceOnly=1&maxPrice=2700000&minRooms=2.5&maxRooms=4&maxFloor=4&propertyCondition=2%2C3%2C5';
     const rgKey = Yad2PassiveParser.normalizeSearchKey(rgUrl);
-    const rhUrl = 'https://www.yad2.co.il/realestate/forsale/center-and-sharon?property=1&multiCity=8400&priceOnly=1&sort=price-asc&maxPrice=2700000&minRooms=2.5&maxRooms=3&maxFloor=4&propertyCondition=2%2C3%2C5';
+    const rhUrl = 'https://www.yad2.co.il/realestate/forsale/center-and-sharon?property=1&multiCity=8400&priceOnly=1&maxPrice=2700000&minRooms=2.5&maxRooms=3&maxFloor=4&propertyCondition=2%2C3%2C5';
     const rhKey = Yad2PassiveParser.normalizeSearchKey(rhUrl);
 
     // Seed Rehovot + Ramat Gan listings and Rehovot 6-page searchMeta while active UI defaults to Ramat Gan (unscanned first!)
@@ -1615,6 +1615,99 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     expect(drUi.getState().searchMeta[rhKey]).toBeTruthy();
     expect(doc.getElementById('dr-search-progress')?.innerHTML).toContain('נסרקו 0 עמודים');
     expect(doc.getElementById('dr-search-progress')?.innerHTML).not.toContain('(נסרק)');
+
+    drUi.destroy();
+  });
+
+  it('Workspace 3: Date-sorted URL controls, collector settings persistence, star toggle & Watchlist refresh actions work end-to-end', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const { document: doc } = dom.window;
+    const savedConfigs = [];
+    const starCalls = [];
+    const watchlistCalls = [];
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      document: doc,
+      window: dom.window,
+      onSaveYad2Config: async (patch) => {
+        savedConfigs.push(patch.config);
+        return { ok: true, config: patch.config, savedSearches: [] };
+      },
+      onToggleListingStar: async (cid, starred) => {
+        starCalls.push({ canonicalId: cid, starred });
+        return { ok: true, listing: { canonicalId: cid, starred } };
+      },
+      onRefreshYad2Watchlist: async (opts) => {
+        watchlistCalls.push(opts);
+        return {
+          ok: true,
+          jobType: 'watchlist_refresh',
+          watchlistChecked: 2,
+          delistedDetected: 1,
+          listings: drUi.getState().listings,
+          scorecard: { type: 'yad2-collector', jobType: 'watchlist_refresh', watchlistChecked: 2, delistedDetected: 1 }
+        };
+      }
+    });
+    drUi.init();
+
+    // 1. Default URL omits sort (date order); switching #dr-ub-sort + min/max sqm updates URL accurately
+    const defaultUrl = drUi.getActiveYad2SearchUrl();
+    expect(defaultUrl).not.toContain('sort=');
+
+    const sortSel = /** @type {HTMLSelectElement} */ (doc.getElementById('dr-ub-sort'));
+    const minSqmInp = /** @type {HTMLInputElement} */ (doc.getElementById('dr-ub-min-sqm'));
+    const maxSqmInp = /** @type {HTMLInputElement} */ (doc.getElementById('dr-ub-max-sqm'));
+    sortSel.value = 'price-asc';
+    sortSel.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    minSqmInp.value = '65';
+    minSqmInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    maxSqmInp.value = '95';
+    maxSqmInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+
+    const updatedUrl = drUi.getActiveYad2SearchUrl();
+    expect(updatedUrl).toContain('sort=price-asc');
+    expect(updatedUrl).toContain('minSquaremeter=65');
+    expect(updatedUrl).toContain('maxSquaremeter=95');
+
+    // 2. Collector settings drawer persists incremental & watchlist configuration fields
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-small-sweep-pages')).value = '5';
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-skip-overpriced')).value = '120';
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-watchlist-stale-days')).value = '3';
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-watchlist-max')).value = '12';
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-watchlist-enabled')).checked = true;
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-col-stop-threshold')).checked = true;
+    await drUi.saveCollectorSettings();
+
+    expect(savedConfigs).toHaveLength(1);
+    expect(savedConfigs[0]).toMatchObject({
+      smallSearchFullSweepMaxPages: 5,
+      pass2SkipOverpricedRatio: 1.2,
+      watchlistStaleDays: 3,
+      watchlistMaxPerRun: 12,
+      watchlistRefreshEnabled: true,
+      stopAtThresholdPrice: true
+    });
+
+    // 3. Listing star toggle updates UI state & invokes callback; Watchlist refresh button triggers Pass 3
+    drUi.hydrate({
+      listings: [
+        { canonicalId: 'yad2:star_1', sourceId: 'star_1', url: 'https://www.yad2.co.il/realestate/item/star_1', city: 'רמת גן', street: 'ביאליק', houseNumber: '1', price: 2100000, sqm: 72, rooms: 3 }
+      ]
+    });
+    await drUi.toggleListingStar('yad2:star_1');
+    expect(starCalls).toEqual([{ canonicalId: 'yad2:star_1', starred: true }]);
+    expect(drUi.getState().listings[0].starred).toBe(true);
+
+    await drUi.refreshWatchlist({ forceAllFresh: true });
+    expect(watchlistCalls).toHaveLength(1);
+    expect(watchlistCalls[0].forceAllFresh).toBe(true);
+    expect(doc.getElementById('dr-status-banner')?.textContent).toContain('רענון מעקב הושלם');
 
     drUi.destroy();
   });

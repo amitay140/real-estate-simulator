@@ -858,6 +858,9 @@
         <button id="dr-btn-collect-yad2" type="button" data-action="ranker-start-collect" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition whitespace-nowrap">
           הפעל סורק יד2
         </button>
+        <button id="dr-btn-refresh-watchlist" type="button" data-action="ranker-refresh-watchlist" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/40 text-cyan-200 font-semibold transition whitespace-nowrap" title="בדוק ירידות מחיר והסרות ישירות עבור מועמדות מובילות ובמעקב">
+          רענן מעקב
+        </button>
         <button id="dr-btn-stop-collect" type="button" data-action="ranker-stop-collect" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition whitespace-nowrap">
           עצור סורק
         </button>
@@ -915,34 +918,53 @@
         <div id="dr-area-hint" class="col-span-2 md:col-span-3 text-[11px] text-slate-400 leading-snug"></div>
       </div>
       <div class="grid grid-cols-2 md:grid-cols-12 gap-2.5 items-end">
-        <div class="md:col-span-3">
+        <div class="md:col-span-2">
           <label class="block text-slate-400 mb-1 text-[11px]">מצב הנכס</label>
           <select id="dr-ub-condition" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-xs text-slate-200 font-medium outline-none">
             <option value="2,3,5">ישנות (שמור / משופץ / לשיפוץ)</option>
             <option value="5">דרוש שיפוץ בלבד (הנחה מקס׳)</option>
           </select>
         </div>
-        <div class="md:col-span-3">
+        <div class="md:col-span-2">
+          <label class="block text-slate-400 mb-1 text-[11px]">מיון תוצאות ביד2</label>
+          <select id="dr-ub-sort" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-xs text-slate-200 font-medium outline-none">
+            <option value="date" selected>לפי תאריך (מומלץ)</option>
+            <option value="price-asc">מחיר - זול ליקר</option>
+          </select>
+        </div>
+        <div class="md:col-span-2">
           <label class="block text-slate-400 mb-1 text-[11px]">מחיר מקס׳ (₪)</label>
           <input id="dr-ub-max-price" type="number" step="50000" value="2700000" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
         </div>
-        <div class="md:col-span-1">
-          <label class="block text-slate-400 mb-1 text-[11px]">חד׳ מ-</label>
-          <input id="dr-ub-min-rooms" type="number" step="0.5" value="2.5" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
+        <div class="md:col-span-2 grid grid-cols-2 gap-1.5">
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">חד׳ מ-</label>
+            <input id="dr-ub-min-rooms" type="number" step="0.5" value="2.5" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">עד חד׳</label>
+            <input id="dr-ub-max-rooms" type="number" step="0.5" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
+          </div>
         </div>
-        <div class="md:col-span-1">
-          <label class="block text-slate-400 mb-1 text-[11px]">עד חד׳</label>
-          <input id="dr-ub-max-rooms" type="number" step="0.5" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
+        <div class="md:col-span-2 grid grid-cols-2 gap-1.5">
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">מ"ר מ-</label>
+            <input id="dr-ub-min-sqm" type="number" min="20" step="5" placeholder="הכל" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum placeholder-slate-600" />
+          </div>
+          <div>
+            <label class="block text-slate-400 mb-1 text-[11px]">עד מ"ר</label>
+            <input id="dr-ub-max-sqm" type="number" min="20" step="5" placeholder="הכל" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum placeholder-slate-600" />
+          </div>
         </div>
-        <div class="md:col-span-1">
-          <label class="block text-slate-400 mb-1 text-[11px]">קומה ≤</label>
-          <input id="dr-ub-max-floor" type="number" min="0" max="40" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
-        </div>
-        <div class="col-span-2 md:col-span-2 flex gap-1.5">
-          <button id="dr-btn-save-search" type="button" data-action="ranker-add-saved-search" class="flex-1 px-2.5 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold transition whitespace-nowrap">
-            + שמור חיפוש
+        <div class="col-span-2 md:col-span-2 flex items-end gap-1.5">
+          <div class="w-14 shrink-0">
+            <label class="block text-slate-400 mb-1 text-[11px]">קומה ≤</label>
+            <input id="dr-ub-max-floor" type="number" min="0" max="40" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2 py-1.5 text-white font-semibold tnum" />
+          </div>
+          <button id="dr-btn-save-search" type="button" data-action="ranker-add-saved-search" class="flex-1 px-2 py-1.5 rounded-lg bg-indigo-500/20 hover:bg-indigo-500/35 border border-indigo-500/40 text-indigo-200 font-semibold transition whitespace-nowrap">
+            + שמור
           </button>
-          <a id="dr-btn-open-yad2" href="#" target="_blank" rel="noopener noreferrer" class="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-950 font-bold transition whitespace-nowrap">
+          <a id="dr-btn-open-yad2" href="#" target="_blank" rel="noopener noreferrer" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-200 text-slate-950 font-bold transition whitespace-nowrap">
             יד2 ↗
           </a>
         </div>
@@ -965,7 +987,7 @@
 
     <div id="dr-collector-settings-drawer" class="hidden terminal-card rounded-xl p-4 space-y-3 text-xs">
       <div class="flex items-center justify-between border-b border-[#22252f] pb-2">
-        <span class="font-semibold text-white">הגדרות סורק יד2 מקומי (Headless ברקע · עצירה במחיר סף · קצב אנושי)</span>
+        <span class="font-semibold text-white">הגדרות סורק יד2 מקומי (סריקה לפי תאריך · Watermark · סינון Pass 2 · רענון מעקב)</span>
         <button type="button" data-action="ranker-toggle-collector-settings" data-open="false" class="text-slate-400 hover:text-white">סגור</button>
       </div>
       <div class="grid grid-cols-2 md:grid-cols-7 gap-3 items-end">
@@ -978,7 +1000,7 @@
           <input id="dr-col-max-delay" type="number" min="1" max="180" value="20" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
         </div>
         <div>
-          <label class="block text-slate-400 mb-1 text-[11px]" title="0 = חישוב אוטומטי מתקרת הכדאיות (0% עליית ערך)">מחיר סף לעצירה (₪)</label>
+          <label class="block text-slate-400 mb-1 text-[11px]" title="רלוונטי רק במיון מחיר עולה; 0 = חישוב מתקרת הכדאיות">מחיר סף לעצירה (₪)</label>
           <input id="dr-col-threshold-price" type="number" min="0" step="50000" value="0" placeholder="0 = אוטומטי" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
         </div>
         <div>
@@ -998,6 +1020,24 @@
           <input id="dr-col-day-ad-cap" type="number" min="0" max="1000" value="60" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
         </div>
       </div>
+      <div class="grid grid-cols-2 md:grid-cols-4 gap-3 items-end pt-2 border-t border-[#1d202a]">
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">סריקה מלאה עד (עמ׳)</label>
+          <input id="dr-col-small-sweep-pages" type="number" min="1" max="30" value="6" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]" title="0 = ללא דילוג; ברירת מחדל 115% מהשווי ההשוואתי">דלג Pass 2 מעל (% שווי)</label>
+          <input id="dr-col-skip-overpriced" type="number" min="0" max="200" step="5" value="115" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">רענון מעקב כל (ימים)</label>
+          <input id="dr-col-watchlist-stale-days" type="number" min="1" max="30" value="4" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+        <div>
+          <label class="block text-slate-400 mb-1 text-[11px]">מקס׳ מועמדים למעקב</label>
+          <input id="dr-col-watchlist-max" type="number" min="0" max="100" value="15" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum" />
+        </div>
+      </div>
       <div class="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-[#22252f]">
         <div class="flex flex-wrap items-center gap-4 text-[11px] text-slate-200">
           <label class="flex items-center gap-1.5 cursor-pointer">
@@ -1005,12 +1045,16 @@
             <span>הרץ ברקע (Headless — אימות ידני בתצוגה חיה בתוך האפליקציה)</span>
           </label>
           <label class="flex items-center gap-1.5 cursor-pointer">
-            <input id="dr-col-stop-threshold" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
-            <span>עצור סריקה אוטומטית בחציית מחיר סף</span>
+            <input id="dr-col-stop-threshold" type="checkbox" class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+            <span>עצור במחיר סף (רק במיון מחיר עולה)</span>
           </label>
           <label class="flex items-center gap-1.5 cursor-pointer">
             <input id="dr-col-enable-pass2" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
-            <span>Pass 2: פתח רק מודעות חדשות או שמחירן השתנה</span>
+            <span>Pass 2: פתח לפי כדאיות (₪/מ"ר) + השלמות</span>
+          </label>
+          <label class="flex items-center gap-1.5 cursor-pointer">
+            <input id="dr-col-watchlist-enabled" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+            <span>רענן מועמדים מובילים בסיום סריקה (Pass 3)</span>
           </label>
         </div>
         <div class="flex items-center gap-3">
@@ -1209,7 +1253,7 @@
         <button id="cx-btn-load" type="button" data-action="complexes-load" class="px-4 py-1.5 rounded-lg bg-indigo-500 hover:bg-indigo-400 text-white font-bold transition">
           טען מתחמי פינוי-בינוי
         </button>
-        <a id="cx-yad2-city-link" href="https://www.yad2.co.il/realestate/forsale?multiCity=8600&property=1&propertyCondition=2%2C3%2C5&priceOnly=1&sort=price-asc" target="_blank" rel="noopener noreferrer"
+        <a id="cx-yad2-city-link" href="https://www.yad2.co.il/realestate/forsale?multiCity=8600&property=1&propertyCondition=2%2C3%2C5&priceOnly=1" target="_blank" rel="noopener noreferrer"
           class="px-3 py-1.5 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-emerald-300 font-semibold transition">
           חפש ביד2 ↗
         </a>

@@ -110,7 +110,10 @@ export function isCommercialNextItem(item) {
   return false;
 }
 
-function normalizeNextItem(item, nowIso, origin) {
+const FEED_BUCKET_KEY_RE = /^(?:private|agency|platinum|vip|top|boosted|promoted|featured)$/i;
+const BOOSTED_BUCKET_RE = /^(?:platinum|vip|top|boosted|promoted|featured)$/i;
+
+function normalizeNextItem(item, nowIso, origin, bucketKey = '') {
   if (!item || typeof item !== 'object') return null;
   if (isCommercialNextItem(item)) return null;
   const token = trimStr(item.token || item.orderId || item.link_token || item.adNumber || item.id);
@@ -159,6 +162,32 @@ function normalizeNextItem(item, nowIso, origin) {
     ''
   );
 
+  const bKey = trimStr(bucketKey);
+  const isBoosted = Boolean(
+    item.isBoosted ||
+    item.isTop ||
+    item.isPlatinum ||
+    item.isVip ||
+    Number(item.priority) > 1 ||
+    BOOSTED_BUCKET_RE.test(bKey)
+  );
+  let feedBucket = 'unknown';
+  if (isBoosted) {
+    feedBucket = 'boosted';
+  } else if (/^private$/i.test(bKey) || item.adType === 'private') {
+    feedBucket = 'private';
+  } else if (/^agency$/i.test(bKey) || item.adType === 'agency') {
+    feedBucket = 'agency';
+  }
+  const yad2UpdatedAt = trimStr(
+    item.updatedAt ||
+    item.date_updated ||
+    item.date ||
+    item.date_added ||
+    meta.updatedAt ||
+    ''
+  );
+
   const streetWithNum = [street, houseNumber].filter(Boolean).join(' ').trim();
   const rawAddrText = trimStr(item.title_1 || item.row_1 || item.addressText || '');
   const address = [streetWithNum || rawAddrText, city].filter(Boolean).join(', ');
@@ -181,6 +210,9 @@ function normalizeNextItem(item, nowIso, origin) {
     rooms,
     floor,
     description,
+    feedBucket,
+    isBoosted,
+    yad2UpdatedAt,
     capturedAt: nowIso
   };
 }
@@ -245,8 +277,9 @@ export function extractPathSlugFromUrl(pageUrl) {
 
 /**
  * Builds a Yad2 for-sale search URL for a city (CBS code) OR specific Yad2 neighbourhood IDs, plus optional regional pathSlug.
+ * Defaults to Yad2's native date order (omits `sort`); passes `sort` only when explicitly requested (e.g. `'price-asc'`).
  * Note: Yad2's multi-select search unions `multiCity` + `multiNeighborhood` (OR), so `multiCity` is omitted when `neighbourhoodIds` are present.
- * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string>, pathSlug?: string }} [opts]
+ * @param {{ cityCode?: number|string, neighbourhoodIds?: Array<number|string>, pathSlug?: string, sort?: string }} [opts]
  */
 export function buildAreaSearchUrl(opts = {}) {
   const code = toPositiveIntOrNull(opts?.cityCode) || 8600;
@@ -260,7 +293,11 @@ export function buildAreaSearchUrl(opts = {}) {
   const locationParam = ids.length > 0
     ? `multiNeighborhood=${ids.join('%2C')}`
     : `multiCity=${code}`;
-  return `https://www.yad2.co.il/realestate/forsale${slug}?property=1&${locationParam}&priceOnly=1&sort=price-asc`;
+  const sortVal = trimStr(opts?.sort);
+  const sortSuffix = (sortVal && sortVal !== 'date')
+    ? `&sort=${encodeURIComponent(sortVal)}`
+    : '';
+  return `https://www.yad2.co.il/realestate/forsale${slug}?property=1&${locationParam}&priceOnly=1${sortSuffix}`;
 }
 
 /**
@@ -335,6 +372,7 @@ export function extractNeighbourhoodIdPairs(listings, opts = {}) {
 }
 
 function collectCandidateItemsFromNextData(nextData) {
+  /** @type {Array<{ item: any, bucketKey: string }>} */
   const found = [];
   const seenObjs = new Set();
 
@@ -349,31 +387,32 @@ function collectCandidateItemsFromNextData(nextData) {
     return hasId && hasRealEstateData;
   }
 
-  function walk(node, depth) {
+  function walk(node, depth, bucketKey) {
     if (!node || typeof node !== 'object' || depth > 12) return;
     if (seenObjs.has(node)) return;
     seenObjs.add(node);
 
     if (Array.isArray(node)) {
       for (let i = 0; i < node.length; i++) {
-        walk(node[i], depth + 1);
+        walk(node[i], depth + 1, bucketKey);
       }
       return;
     }
 
     if (looksLikeListing(node)) {
-      found.push(node);
+      found.push({ item: node, bucketKey });
     }
 
     const keys = Object.keys(node);
     for (let i = 0; i < keys.length; i++) {
       const k = keys[i];
       if (k === 'images' || k === 'breadcrumbs' || k === 'seo' || COMMERCIAL_KEY_RE.test(k)) continue;
-      walk(node[k], depth + 1);
+      const nextBucket = FEED_BUCKET_KEY_RE.test(k) ? k : bucketKey;
+      walk(node[k], depth + 1, nextBucket);
     }
   }
 
-  walk(nextData, 0);
+  walk(nextData, 0, '');
   return found;
 }
 
@@ -434,6 +473,9 @@ function parseCardTextFallback(text, href, nowIso, origin) {
     rooms,
     floor,
     description: '',
+    feedBucket: 'unknown',
+    isBoosted: false,
+    yad2UpdatedAt: '',
     capturedAt: nowIso
   };
 }
@@ -460,7 +502,12 @@ function dedupeByKey(listings) {
         houseNumber: item.houseNumber || prev.houseNumber,
         city: item.city || prev.city,
         neighbourhood: item.neighbourhood || prev.neighbourhood,
+        neighbourhoodId: item.neighbourhoodId ?? prev.neighbourhoodId ?? null,
+        cityCode: item.cityCode ?? prev.cityCode ?? null,
         address: item.address || prev.address,
+        feedBucket: (item.feedBucket && item.feedBucket !== 'unknown') ? item.feedBucket : (prev.feedBucket || 'unknown'),
+        isBoosted: Boolean(item.isBoosted || prev.isBoosted),
+        yad2UpdatedAt: item.yad2UpdatedAt || prev.yad2UpdatedAt || '',
         description: (item.description || '').length >= (prev.description || '').length ? item.description : prev.description
       });
     }
@@ -590,11 +637,12 @@ export function extractSearchListingsFromDoc(doc, pageUrl, nowIso, options = {})
     const rawCandidates = collectCandidateItemsFromNextData(nextData);
     const filtered = [];
     for (let i = 0; i < rawCandidates.length; i++) {
-      if (isCommercialNextItem(rawCandidates[i])) {
+      const entry = rawCandidates[i];
+      if (isCommercialNextItem(entry.item)) {
         skippedNextCommercial++;
         continue;
       }
-      const norm = normalizeNextItem(rawCandidates[i], ts, origin);
+      const norm = normalizeNextItem(entry.item, ts, origin, entry.bucketKey);
       if (norm) filtered.push(norm);
     }
     nextListings = dedupeByKey(filtered);
@@ -675,7 +723,7 @@ export function extractAdDetailFromDoc(doc, pageUrl, nowIso) {
   const nextData = readNextData(doc);
   if (nextData) {
     const candidates = collectCandidateItemsFromNextData(nextData)
-      .map((item) => normalizeNextItem(item, ts, origin))
+      .map((entry) => normalizeNextItem(entry.item, ts, origin, entry.bucketKey))
       .filter(Boolean);
 
     if (candidates.length > 0) {
@@ -898,11 +946,12 @@ export function extractListingsFromJsonPayloads(payloads, pageUrl, nowIso) {
     if (!payload || typeof payload !== 'object') continue;
     const rawCandidates = collectCandidateItemsFromNextData(payload);
     for (let j = 0; j < rawCandidates.length; j++) {
-      if (isCommercialNextItem(rawCandidates[j])) {
+      const entry = rawCandidates[j];
+      if (isCommercialNextItem(entry.item)) {
         skippedCommercialCount++;
         continue;
       }
-      const norm = normalizeNextItem(rawCandidates[j], ts, origin);
+      const norm = normalizeNextItem(entry.item, ts, origin, entry.bucketKey);
       if (norm) collected.push(norm);
     }
     const pag = extractPaginationFromNextData(payload);
@@ -948,8 +997,9 @@ export function extractAdDetailFromJsonPayloads(payloads, pageUrl, nowIso) {
     if (!payload || typeof payload !== 'object') continue;
     const raw = collectCandidateItemsFromNextData(payload);
     for (let j = 0; j < raw.length; j++) {
-      if (isCommercialNextItem(raw[j])) continue;
-      const norm = normalizeNextItem(raw[j], ts, origin);
+      const entry = raw[j];
+      if (isCommercialNextItem(entry.item)) continue;
+      const norm = normalizeNextItem(entry.item, ts, origin, entry.bucketKey);
       if (norm) candidates.push(norm);
     }
   }
@@ -1110,15 +1160,17 @@ const CHALLENGE_TITLE_RE = /(?:shieldsquare|radware|captcha|just a moment|attent
 const CHALLENGE_BODY_RE = /(?:shieldsquare|radware|captcha|recaptcha|hcaptcha|turnstile|cf-challenge|verify you are human|unusual traffic|automated requests|bot detection|אימות אנושי|האם אתה רובוט|זוהתה פעילות חריגה)/i;
 const LOGIN_URL_RE = /\/(?:login|signin|sign-in|auth\/login|account\/login)\b/i;
 const LOGIN_BODY_RE = /(?:התחברות לחשבון|התחבר כדי להמשיך|יש להתחבר|כניסה למערכת|log in to continue|sign in to continue)/i;
+const DELISTED_BODY_RE = /(?:המודעה\s*(?:הוסרה|אינה\s*קיימת|אינה\s*פעילה|לא\s*נמצאה|נמחקה)|מודעה\s*זו\s*(?:הוסרה|אינה)|לא\s*נמצאה\s*מודעה|אופס.*המודעה)/i;
 
 /**
- * Classifies whether a loaded Yad2 page requires human intervention before scraping continues.
+ * Classifies whether a loaded Yad2 page requires human intervention (or was removed/delisted) before scraping continues.
  * @param {object} [input]
  */
 export function classifyYad2PageAnomaly(input = {}) {
   const inp = input || {};
   const httpStatus = Number(inp.httpStatus) || 0;
   const url = trimStr(inp.url);
+  const targetUrl = trimStr(inp.targetUrl);
   const title = trimStr(inp.title);
   const bodyText = trimStr(inp.bodyText);
   const hasChallengeWidget = Boolean(inp.hasChallengeWidget);
@@ -1131,6 +1183,7 @@ export function classifyYad2PageAnomaly(input = {}) {
   if (httpStatus === 403 || httpStatus === 429) {
     return {
       blocked: true,
+      delisted: false,
       code: 'http_blocked',
       httpStatus,
       reasonHe: httpStatus === 429
@@ -1146,6 +1199,7 @@ export function classifyYad2PageAnomaly(input = {}) {
   ) {
     return {
       blocked: true,
+      delisted: false,
       code: 'captcha_or_challenge',
       httpStatus,
       reasonHe: 'זוהה אתגר אבטחה או CAPTCHA בעמוד יד2.'
@@ -1155,15 +1209,37 @@ export function classifyYad2PageAnomaly(input = {}) {
   if (LOGIN_URL_RE.test(url) || (!extractedOk && (hasLoginForm || LOGIN_BODY_RE.test(bodyText)))) {
     return {
       blocked: true,
+      delisted: false,
       code: 'login_wall',
       httpStatus,
       reasonHe: 'זוהתה חומת התחברות (Login Wall) בעמוד יד2.'
     };
   }
 
+  if (mode === 'detail') {
+    const redirectedToSearch = Boolean(
+      targetUrl &&
+      /\/item\//.test(targetUrl) &&
+      url &&
+      /\/realestate\/forsale/i.test(url) &&
+      !/\/item\//.test(url)
+    );
+    const hasDelistedText = !extractedOk && DELISTED_BODY_RE.test(`${title} ${bodyText}`);
+    if (httpStatus === 404 || httpStatus === 410 || redirectedToSearch || hasDelistedText) {
+      return {
+        blocked: false,
+        delisted: true,
+        code: 'listing_removed',
+        httpStatus: httpStatus || 200,
+        reasonHe: 'המודעה הוסרה או אינה פעילה עוד ביד2.'
+      };
+    }
+  }
+
   if (httpStatus >= 400) {
     return {
       blocked: true,
+      delisted: false,
       code: 'http_blocked',
       httpStatus,
       reasonHe: `שגיאת HTTP ${httpStatus} בטעינת עמוד יד2.`
@@ -1173,6 +1249,7 @@ export function classifyYad2PageAnomaly(input = {}) {
   if (mode === 'search' && (!extractedOk || listingsCount === 0)) {
     return {
       blocked: true,
+      delisted: false,
       code: 'empty_or_unexpected_structure',
       httpStatus,
       reasonHe: 'עמוד החיפוש ריק או חסר מבנה מודעות צפוי.'
@@ -1185,6 +1262,7 @@ export function classifyYad2PageAnomaly(input = {}) {
   ) {
     return {
       blocked: true,
+      delisted: false,
       code: 'empty_or_unexpected_structure',
       httpStatus,
       reasonHe: 'עמוד המודעה ריק או חסר פרטי מודעה צפויים.'
@@ -1193,6 +1271,7 @@ export function classifyYad2PageAnomaly(input = {}) {
 
   return {
     blocked: false,
+    delisted: false,
     code: null,
     httpStatus: httpStatus || 200,
     reasonHe: ''
@@ -1340,7 +1419,9 @@ export function buildFilteredSearchUrl(templateUrl, overrides = {}) {
     }
   }
 
-  if (opts.sort !== undefined && opts.sort !== null && opts.sort !== '') {
+  if (opts.sort === '' || opts.sort === 'date') {
+    delete next.sort;
+  } else if (opts.sort !== undefined && opts.sort !== null) {
     next.sort = String(opts.sort);
   }
 
@@ -1363,44 +1444,44 @@ export function generateSearchSliceLinks(templateUrl, customSlices) {
     ? customSlices
     : [
         {
-          label: 'דרוש שיפוץ בלבד · זול ליקר · קומה ≤4 · עד ₪2.7M',
+          label: 'דרוש שיפוץ בלבד · לפי תאריך · קומה ≤4 · עד ₪2.7M',
           property: '1',
           propertyCondition: '5',
           priceOnly: 1,
-          sort: 'price-asc',
+          sort: 'date',
           minRooms: 2.5,
           maxRooms: 4,
           maxFloor: 4,
           maxPrice: 2700000
         },
         {
-          label: 'הזולות ביותר (עמודים 1–3) · 2.5–4 חד׳ · קומה ≤4',
+          label: 'החדשות ביותר (כל התאמות) · 2.5–4 חד׳ · קומה ≤4',
           property: '1',
           propertyCondition: '2,3,5',
           priceOnly: 1,
-          sort: 'price-asc',
+          sort: 'date',
           minRooms: 2.5,
           maxRooms: 4,
           maxFloor: 4,
           maxPrice: 2700000
         },
         {
-          label: '2.5–3 חד׳ · זול ליקר · עד ₪2.3M',
+          label: '2.5–3 חד׳ · לפי תאריך · עד ₪2.3M',
           property: '1',
           propertyCondition: '2,3,5',
           priceOnly: 1,
-          sort: 'price-asc',
+          sort: 'date',
           minRooms: 2.5,
           maxRooms: 3,
           maxFloor: 4,
           maxPrice: 2300000
         },
         {
-          label: '3–4 חד׳ · זול ליקר · ₪2.0M–2.6M',
+          label: '3–4 חד׳ · לפי תאריך · ₪2.0M–2.6M',
           property: '1',
           propertyCondition: '2,3,5',
           priceOnly: 1,
-          sort: 'price-asc',
+          sort: 'date',
           minRooms: 3,
           maxRooms: 4,
           maxFloor: 4,
@@ -1534,7 +1615,10 @@ export function computeSearchBreakEvenCeiling(neighborhoodNewPpsqm, options = {}
 }
 
 export function hasReachedPriceThreshold(listings, thresholdPrice) {
-  const prices = (Array.isArray(listings) ? listings : [])
+  const list = Array.isArray(listings) ? listings : [];
+  const nonBoosted = list.filter((l) => !l?.isBoosted);
+  const source = nonBoosted.length > 0 ? nonBoosted : list;
+  const prices = source
     .map((l) => Number(l && l.price) || 0)
     .filter((p) => p > 0);
   const limit = Number(thresholdPrice) || 0;
@@ -1546,6 +1630,119 @@ export function hasReachedPriceThreshold(listings, thresholdPrice) {
     reached: referencePrice >= limit,
     referencePrice,
     maxPrice: Math.max(...prices)
+  };
+}
+
+/**
+ * Evaluates whether Pass 1 should stop after the current search page based on baseline status,
+ * 40:1 small-search full-sweep economics, date-sorted seen watermark, or opt-in price threshold.
+ * @param {object} [params]
+ */
+export function evaluatePass1PageStop(params = {}) {
+  const p = params || {};
+  const list = Array.isArray(p.listings) ? p.listings : [];
+  const totalPages = Math.max(0, Math.round(Number(p.totalPages) || 0));
+  const smallSearchMaxPages = Math.max(1, Math.round(Number(p.smallSearchMaxPages) || 6));
+  const watermarkConsecutivePages = Math.max(1, Math.round(Number(p.watermarkConsecutivePages) || 2));
+  const consecutiveSeenPagesSoFar = Math.max(0, Math.round(Number(p.consecutiveSeenPagesSoFar) || 0));
+  const thresholdPrice = Math.max(0, Number(p.thresholdPrice) || 0);
+  const baselineCompleted = Boolean(p.baselineCompleted);
+  const isDateSorted = Boolean(p.isDateSorted);
+  const forceFullSweep = Boolean(p.forceFullSweep);
+  const preRunKnownIds = p.preRunKnownIds instanceof Set
+    ? p.preRunKnownIds
+    : new Set(Array.isArray(p.preRunKnownIds) ? p.preRunKnownIds : []);
+
+  const nonBoostedRaw = list.filter((l) => !l?.isBoosted);
+  const nonBoosted = nonBoostedRaw.length > 0 ? nonBoostedRaw : list;
+  let newNonBoostedCount = 0;
+  for (let i = 0; i < nonBoosted.length; i++) {
+    const l = nonBoosted[i];
+    if (!l) continue;
+    const cid = trimStr(l.canonicalId) || (trimStr(l.sourceId) ? `yad2:${trimStr(l.sourceId)}` : '');
+    if (!cid || !preRunKnownIds.has(cid)) {
+      newNonBoostedCount++;
+    }
+  }
+
+  if (thresholdPrice > 0 && !isDateSorted) {
+    const threshCheck = hasReachedPriceThreshold(list, thresholdPrice);
+    if (threshCheck.reached) {
+      return {
+        stop: true,
+        reason: 'price_threshold',
+        mode: 'price_threshold',
+        referencePrice: threshCheck.referencePrice,
+        nextConsecutiveSeenPages: 0,
+        newNonBoostedCount
+      };
+    }
+  }
+
+  if (!baselineCompleted) {
+    return {
+      stop: false,
+      reason: null,
+      mode: 'baseline_full',
+      referencePrice: 0,
+      nextConsecutiveSeenPages: 0,
+      newNonBoostedCount
+    };
+  }
+
+  if (forceFullSweep) {
+    return {
+      stop: false,
+      reason: null,
+      mode: 'forced_full',
+      referencePrice: 0,
+      nextConsecutiveSeenPages: 0,
+      newNonBoostedCount
+    };
+  }
+
+  if (totalPages > 0 && totalPages <= smallSearchMaxPages) {
+    return {
+      stop: false,
+      reason: null,
+      mode: 'small_full',
+      referencePrice: 0,
+      nextConsecutiveSeenPages: 0,
+      newNonBoostedCount
+    };
+  }
+
+  if (isDateSorted) {
+    const nextConsecutiveSeenPages = (nonBoosted.length > 0 && newNonBoostedCount === 0)
+      ? (consecutiveSeenPagesSoFar + 1)
+      : 0;
+    if (nextConsecutiveSeenPages >= watermarkConsecutivePages) {
+      return {
+        stop: true,
+        reason: 'seen_watermark',
+        mode: 'incremental_watermark',
+        referencePrice: 0,
+        nextConsecutiveSeenPages,
+        newNonBoostedCount
+      };
+    }
+    return {
+      stop: false,
+      reason: null,
+      mode: 'incremental_watermark',
+      referencePrice: 0,
+      nextConsecutiveSeenPages,
+      newNonBoostedCount
+    };
+  }
+
+  return {
+    stop: false,
+    reason: null,
+    mode: 'full',
+    referencePrice: 0,
+    nextConsecutiveSeenPages: 0,
+    newNonBoostedCount
   };
 }
 
@@ -1599,6 +1796,7 @@ const Yad2PassiveParser = {
   extractSearchPaginationMeta,
   computeSearchBreakEvenCeiling,
   hasReachedPriceThreshold,
+  evaluatePass1PageStop,
   pickNextPagesToOpen,
   buildFilteredSearchUrl,
   generateSearchSliceLinks

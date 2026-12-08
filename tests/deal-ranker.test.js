@@ -562,4 +562,207 @@ describe('DealRanker — Address Parsing, Snapshots, Gov Enrichment, Cache Adapt
     expect(rgScored?.score?.usedNewPpsqm).toBe(42000);
     expect(rhScored?.score?.usedNewPpsqm).toBe(28000);
   });
+
+  it('prioritizePass2Candidates ranks best ₪/m² first across pages, exempts price_changed/starred/GIS, and skips overpriced & renewed ads', () => {
+    const candidates = [
+      {
+        canonicalId: 'yad2:tiny_p1',
+        url: 'https://www.yad2.co.il/realestate/item/tiny_p1',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:tiny_p1', city: 'רמת גן', price: 1950000, sqm: 55, hasExactAddress: true }
+      },
+      {
+        canonicalId: 'yad2:low_ppsqm_p3',
+        url: 'https://www.yad2.co.il/realestate/item/low_ppsqm_p3',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:low_ppsqm_p3', city: 'רמת גן', price: 2050000, sqm: 85, hasExactAddress: true }
+      },
+      {
+        canonicalId: 'yad2:overpriced_tail',
+        url: 'https://www.yad2.co.il/realestate/item/overpriced_tail',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:overpriced_tail', city: 'רמת גן', price: 3200000, sqm: 70, hasExactAddress: true }
+      },
+      {
+        canonicalId: 'yad2:overpriced_drop',
+        url: 'https://www.yad2.co.il/realestate/item/overpriced_drop',
+        reason: 'price_changed',
+        prevPrice: 3250000,
+        listing: { canonicalId: 'yad2:overpriced_drop', city: 'רמת גן', price: 3000000, sqm: 70 }
+      },
+      {
+        canonicalId: 'yad2:overpriced_starred',
+        url: 'https://www.yad2.co.il/realestate/item/overpriced_starred',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:overpriced_starred', city: 'רמת גן', price: 3000000, sqm: 70, starred: true }
+      },
+      {
+        canonicalId: 'yad2:overpriced_gis',
+        url: 'https://www.yad2.co.il/realestate/item/overpriced_gis',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:overpriced_gis', city: 'רמת גן', price: 3000000, sqm: 70, gov: { gisStatus: 'approved', ageClass: 'verified_old' } }
+      },
+      {
+        canonicalId: 'yad2:renewed',
+        url: 'https://www.yad2.co.il/realestate/item/renewed',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:renewed', city: 'רמת גן', price: 2100000, sqm: 80, gov: { ageClass: 'already_new_or_renewed' } }
+      },
+      {
+        canonicalId: 'yad2:delisted',
+        url: 'https://www.yad2.co.il/realestate/item/delisted',
+        reason: 'new',
+        listing: { canonicalId: 'yad2:delisted', city: 'רמת גן', price: 2000000, sqm: 80, listingStatus: 'delisted' }
+      }
+    ];
+
+    const res = DealRanker.prioritizePass2Candidates(candidates, {
+      defaultNewPpsqm: 42000,
+      cityBenchmarks: { 'רמת גן': 42000 },
+      skipOverpricedRatio: 1.15
+    });
+
+    expect(res.skippedOverpriced.map((x) => x.canonicalId)).toEqual(['yad2:overpriced_tail']);
+    expect(res.skippedDisqualified.map((x) => x.canonicalId)).toEqual(['yad2:renewed', 'yad2:delisted']);
+
+    const ids = res.queue.map((x) => x.canonicalId);
+    expect(ids.indexOf('yad2:low_ppsqm_p3')).toBeLessThan(ids.indexOf('yad2:tiny_p1'));
+    expect(ids).toContain('yad2:overpriced_drop');
+    expect(ids).toContain('yad2:overpriced_starred');
+    expect(ids).toContain('yad2:overpriced_gis');
+  });
+
+  it('selectWatchlistRefreshCandidates filters by cohort, staleness, excludeIds & forceAllFresh; mergeListingSnapshots revives & scoreAndRankListings disqualifies delisted', () => {
+    const nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const staleIso = '2026-12-03T10:00:00.000Z';
+    const freshIso = '2026-12-09T10:00:00.000Z';
+
+    const pool = [
+      {
+        canonicalId: 'yad2:wl_starred',
+        url: 'https://www.yad2.co.il/realestate/item/wl_starred',
+        starred: true,
+        lastCheckedAt: staleIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'C', irrSpreadPct: -5.0, isGisBacked: false, askingVsCompsPct: 18 }
+      },
+      {
+        canonicalId: 'yad2:wl_grade_a',
+        url: 'https://www.yad2.co.il/realestate/item/wl_grade_a',
+        starred: false,
+        lastCheckedAt: staleIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'A', irrSpreadPct: 3.2, isGisBacked: true, askingVsCompsPct: -8 }
+      },
+      {
+        canonicalId: 'yad2:wl_gis_near',
+        url: 'https://www.yad2.co.il/realestate/item/wl_gis_near',
+        starred: false,
+        lastCheckedAt: staleIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'C', irrSpreadPct: -4.2, isGisBacked: true, askingVsCompsPct: 12 }
+      },
+      {
+        canonicalId: 'yad2:wl_near_c',
+        url: 'https://www.yad2.co.il/realestate/item/wl_near_c',
+        starred: false,
+        lastCheckedAt: staleIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'C', irrSpreadPct: -2.1, isGisBacked: false, askingVsCompsPct: 5 }
+      },
+      {
+        canonicalId: 'yad2:wl_deep_c',
+        url: 'https://www.yad2.co.il/realestate/item/wl_deep_c',
+        starred: false,
+        lastCheckedAt: staleIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'C', irrSpreadPct: -6.5, isGisBacked: false, askingVsCompsPct: 22 }
+      },
+      {
+        canonicalId: 'yad2:wl_fresh_b',
+        url: 'https://www.yad2.co.il/realestate/item/wl_fresh_b',
+        starred: false,
+        lastCheckedAt: freshIso,
+        disqualified: false,
+        listingStatus: 'active',
+        score: { dealGrade: 'B', irrSpreadPct: 0.5, isGisBacked: false, askingVsCompsPct: -2 }
+      },
+      {
+        canonicalId: 'yad2:wl_delisted',
+        url: 'https://www.yad2.co.il/realestate/item/wl_delisted',
+        starred: true,
+        lastCheckedAt: staleIso,
+        disqualified: true,
+        listingStatus: 'delisted',
+        score: { dealGrade: 'Disqualified', irrSpreadPct: 4.0 }
+      }
+    ];
+
+    const selected = DealRanker.selectWatchlistRefreshCandidates(pool, {
+      nowMs,
+      staleDays: 4,
+      maxCandidates: 10,
+      excludeIds: new Set(['yad2:wl_grade_a'])
+    });
+    expect(selected.map((c) => c.canonicalId)).toEqual([
+      'yad2:wl_starred',
+      'yad2:wl_gis_near',
+      'yad2:wl_near_c'
+    ]);
+    expect(selected[0].cohortTag).toBe('starred');
+
+    const forceSelected = DealRanker.selectWatchlistRefreshCandidates(pool, {
+      nowMs,
+      staleDays: 4,
+      forceAllFresh: true
+    });
+    expect(forceSelected.map((c) => c.canonicalId)).toContain('yad2:wl_fresh_b');
+    expect(forceSelected.map((c) => c.canonicalId)).not.toContain('yad2:wl_deep_c');
+    expect(forceSelected.map((c) => c.canonicalId)).not.toContain('yad2:wl_delisted');
+
+    // Lifecycle preservation & revival in mergeListingSnapshots + delisted disqualification in scoreAndRankListings
+    const m1 = DealRanker.mergeListingSnapshots([], [{
+      sourceId: 'rev1',
+      url: 'https://www.yad2.co.il/realestate/item/rev1',
+      city: 'רמת גן',
+      street: 'ביאליק',
+      houseNumber: '5',
+      price: 2100000,
+      sqm: 70,
+      rooms: 3,
+      starred: true,
+      pass2FetchedAt: '2026-12-01T10:00:00Z',
+      sourceSearchKeys: ['search_a'],
+      listingStatus: 'delisted',
+      delistedAt: '2026-12-02T10:00:00Z',
+      delistedReason: 'yad2_removed',
+      capturedAt: '2026-12-01T10:00:00Z'
+    }]);
+    const scoredDelisted = DealRanker.scoreAndRankListings(m1.listings, { neighborhoodNewPpsqm: 42000 });
+    expect(scoredDelisted[0].disqualified).toBe(true);
+    expect(scoredDelisted[0].isDelisted).toBe(true);
+    expect(scoredDelisted[0].score.rankTier).toBe(3);
+
+    // Seeing live again revives active state while preserving starred & pass2FetchedAt
+    const m2 = DealRanker.mergeListingSnapshots(m1.listings, [{
+      sourceId: 'rev1',
+      price: 2050000,
+      sqm: 70,
+      rooms: 3,
+      sourceSearchKeys: ['search_b'],
+      capturedAt: '2026-12-05T10:00:00Z'
+    }]);
+    expect(m2.listings[0]).toMatchObject({
+      starred: true,
+      pass2FetchedAt: '2026-12-01T10:00:00Z',
+      listingStatus: 'active',
+      delistedAt: null,
+      sourceSearchKeys: ['search_a', 'search_b']
+    });
+  });
 });

@@ -420,16 +420,16 @@ function renderCollectorStateMachineSvg(ceilingShort) {
 
           <!-- TEXT LAST -->
           <text x="84" y="49" text-anchor="middle" fill="#a5b4fc" font-size="10.5" font-weight="700" font-family="monospace">1. SEARCH QUEUE</text>
-          <text x="84" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10.5" font-family="monospace">price-asc · 8-20s</text>
+          <text x="84" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10" font-family="monospace">date-desc · 8-20s</text>
 
           <text x="254" y="49" text-anchor="middle" fill="#67e8f9" font-size="10.5" font-weight="700" font-family="monospace">2. PASS 1: FEED</text>
-          <text x="254" y="70" text-anchor="middle" fill="#fde68a" font-size="10.5" direction="rtl" unicode-bidi="embed">עצירה ב-${escHtml(ceilingShort)}</text>
+          <text x="254" y="70" text-anchor="middle" fill="#fde68a" font-size="10" direction="rtl" unicode-bidi="embed">בסיס / Watermark (${escHtml(ceilingShort)})</text>
 
           <text x="404" y="55" text-anchor="middle" fill="#6ee7b7" font-size="10" font-weight="700" font-family="monospace">GATE OK?</text>
           <text x="404" y="70" text-anchor="middle" fill="#cbd5e1" font-size="9.5" direction="rtl" unicode-bidi="embed">עמוד תקין?</text>
 
-          <text x="550" y="49" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700" font-family="monospace">3. PASS 2: DELTA</text>
-          <text x="550" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10.5" direction="rtl" unicode-bidi="embed">חדשות / ירידות בלבד</text>
+          <text x="550" y="49" text-anchor="middle" fill="#6ee7b7" font-size="10.5" font-weight="700" font-family="monospace">3. PASS 2 &amp; 3</text>
+          <text x="550" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10" direction="rtl" unicode-bidi="embed">תעדוף ₪/מ"ר + מעקב</text>
 
           <text x="693" y="49" text-anchor="middle" fill="#c7d2fe" font-size="10.5" font-weight="700" font-family="monospace">4. SQLite</text>
           <text x="693" y="70" text-anchor="middle" fill="#e5e7eb" font-size="10" font-family="monospace">snapshots + agy</text>
@@ -1172,19 +1172,19 @@ export function createGuideUI(deps = {}) {
         ${renderCollectorStateMachineSvg(fmtShortILS(snap.effectiveCeilingIls))}
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-[11px]">
           <div class="bg-[#0a0b0f] border border-[#22252f] rounded-lg p-2.5 space-y-1">
-            <span class="text-[10px] font-bold text-indigo-300">מצב 1 · חיפוש ממוין</span>
-            <div class="font-semibold text-white">חיפושים שמורים (<code>price-asc</code>)</div>
-            <div class="text-slate-400">הסורק הולך מהדירה הזולה ליקרה בטאב Chrome יחיד בהשהיית 8–20 שנ׳, ללא פרוקסי או זיוף זהות.</div>
+            <span class="text-[10px] font-bold text-indigo-300">מצב 1 · חיפוש לפי תאריך</span>
+            <div class="font-semibold text-white">חיפושים שמורים (<code>date-desc</code>)</div>
+            <div class="text-slate-400">הסורק סורק מהמודעה החדשה ביותר בטאב Chrome יחיד בהשהיית 8–20 שנ׳, ללא פרוקסי או זיוף זהות (תקרת תקציב <code>${fmtShortILS(snap.effectiveCeilingIls)}</code>).</div>
           </div>
           <div class="bg-[#0a0b0f] border border-cyan-500/35 rounded-lg p-2.5 space-y-1">
-            <span class="text-[10px] font-bold text-cyan-200">מצב 2 · Pass 1 (דפי תוצאות)</span>
-            <div class="font-semibold text-white">סינון + עצירה בתקרת מחיר</div>
-            <div class="text-slate-400">זורק מודעות קבלן (יד1) ובאנרים ממומנים, ועוצר אוטומטית ברגע ש<strong>לפחות אחת מ-3 המודעות האחרונות</strong> (<code>Math.max</code>) מגיעה לתקרת <code>${fmtShortILS(snap.effectiveCeilingIls)}</code>.</div>
+            <span class="text-[10px] font-bold text-cyan-200">מצב 2 · Pass 1 (בסיס / Watermark)</span>
+            <div class="font-semibold text-white">סריקה מלאה לחיפושים ממוקדים ועצירת Watermark</div>
+            <div class="text-slate-400">בריצה ראשונה (או חיפושים קטנים עד 6 עמ׳) נסרקים כל העמודים; בחיפושים גדולים עוצר אוטומטית ב-2 עמודים רצופים של מודעות מוכרות (ללא מקודמות).</div>
           </div>
           <div class="bg-[#0a0b0f] border border-emerald-500/35 rounded-lg p-2.5 space-y-1">
-            <span class="text-[10px] font-bold text-emerald-300">מצב 3 · Pass 2 (דלתא בלבד)</span>
-            <div class="font-semibold text-white">פתיחת חדשות / ירידות מחיר</div>
-            <div class="text-slate-400">מדלג על מודעות שמורות ומחירן זהה; פותח רק מודעות חדשות או ששינו מחיר לקריאת תיאור המוכר (ללא מספרי טלפון).</div>
+            <span class="text-[10px] font-bold text-emerald-300">מצב 3 · Pass 2 &amp; Pass 3 (תעדוף + מעקב)</span>
+            <div class="font-semibold text-white">תעדוף לפי ₪/מ"ר ורענון מובילות</div>
+            <div class="text-slate-400">מתעדף חדשות/ירידות/השלמות לפי ₪/מ"ר מול רמת השכונה (ומדלג מעל יקרות מ-115%+), ובסיום בודק מועמדות מובילות ישירות לזיהוי ירידות והסרות.</div>
           </div>
           <div class="bg-[#0a0b0f] border border-indigo-500/35 rounded-lg p-2.5 space-y-1">
             <span class="text-[10px] font-bold text-indigo-200">מצב 4 · SQLite Snapshots</span>

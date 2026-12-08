@@ -362,6 +362,12 @@ export function bootstrapClientApp(options = {}) {
       : undefined,
     onSyncYad2Locations: apiClient
       ? (syncOpts) => apiClient.syncYad2Locations(syncOpts)
+      : undefined,
+    onToggleListingStar: apiClient
+      ? (canonicalId, starred) => apiClient.toggleListingStar(canonicalId, starred)
+      : undefined,
+    onRefreshYad2Watchlist: apiClient
+      ? (wlOpts) => apiClient.runYad2WatchlistRefresh(wlOpts)
       : undefined
   });
 
@@ -587,6 +593,9 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-start-collect':
           void dealRankerUI.startYad2Collection();
           break;
+        case 'ranker-refresh-watchlist':
+          void dealRankerUI.refreshWatchlist();
+          break;
         case 'ranker-stop-collect':
           void dealRankerUI.stopYad2Collection();
           break;
@@ -675,6 +684,9 @@ export function bootstrapClientApp(options = {}) {
           break;
         case 'ranker-load-sim':
           dealRankerUI.loadListingIntoSimulator(actionEl.dataset.canonicalId || '');
+          break;
+        case 'ranker-toggle-star':
+          void dealRankerUI.toggleListingStar(actionEl.dataset.canonicalId || '');
           break;
         case 'complexes-load':
           void complexExplorerUI.loadComplexes();
