@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily WAL-Safe SQLite Backup for RE / EQUITY Simulator
+
+[Service]
+Type=oneshot
+# Replace __USER__ and __REPO_DIR__ with your Linux username and clone path
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+EnvironmentFile=__REPO_DIR__/.env
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning scripts/backup-db.js

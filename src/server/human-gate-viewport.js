@@ -13,6 +13,8 @@ export const DEFAULT_VIEWPORT_WIDTH = 1280;
 export const DEFAULT_VIEWPORT_HEIGHT = 800;
 export const MAX_INPUT_BATCH = 50;
 
+import { SSE_HEADERS, attachSseHeartbeat } from './sse-utils.js';
+
 const CHALLENGE_OR_LOGIN_URL_RE = /(?:captcha|challenge|shieldsquare|perfdrive|radware|\/cdn-cgi\/(?:l\/chk|challenge)|\/(?:login|signin|sign-in|auth\/login|account\/login)\b)/i;
 const ALLOWED_INPUT_TYPES = new Set(['move', 'down', 'up', 'wheel', 'keydown', 'keyup', 'insertText']);
 const ALLOWED_BUTTONS = new Set(['left', 'middle', 'right']);
@@ -149,10 +151,10 @@ export function createHumanGateViewport(opts) {
   let currentUrl = (typeof page?.url === 'function' ? String(page.url() || '') : '') || initialBlockedUrl || '';
   /** @type {Set<import('node:http').ServerResponse>} */
   const subscribers = new Set();
+  /** @type {Set<() => void>} */
+  const heartbeatStops = new Set();
   /** @type {Promise<void>} */
   let inputChain = Promise.resolve();
-  /** @type {ReturnType<typeof setInterval> | null} */
-  let pingTimer = null;
 
   function computeIsYad2Ready(urlStr) {
     return Boolean(isYad2ReadyUrl(urlStr) && (!initialBlockedUrl || urlStr !== initialBlockedUrl));
@@ -273,25 +275,6 @@ export function createHumanGateViewport(opts) {
     }
 
     await captureInitialFrame();
-
-    pingTimer = setInterval(() => {
-      if (!active || disposed) return;
-      for (const res of Array.from(subscribers)) {
-        if (!res || res.writableEnded || res.destroyed) {
-          subscribers.delete(res);
-          continue;
-        }
-        try {
-          res.write(': ping\n\n');
-        } catch (err) {
-          logger?.debug('human-gate-viewport', 'sse_ping_failed', { error: err?.message || String(err) });
-          subscribers.delete(res);
-        }
-      }
-    }, 15000);
-    if (typeof pingTimer.unref === 'function') {
-      pingTimer.unref();
-    }
   }
 
   /**
@@ -299,12 +282,7 @@ export function createHumanGateViewport(opts) {
    */
   function subscribeStream(res) {
     if (!active || disposed || !res) return false;
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive',
-      'X-Accel-Buffering': 'no'
-    });
+    res.writeHead(200, SSE_HEADERS);
     if (typeof res.flushHeaders === 'function') {
       res.flushHeaders();
     }
@@ -319,7 +297,11 @@ export function createHumanGateViewport(opts) {
       res.write(`event: frame\ndata: ${JSON.stringify(latestFrame)}\n\n`);
     }
     subscribers.add(res);
+    const stopHeartbeat = attachSseHeartbeat(res, { logger, moduleName: 'human-gate-viewport' });
+    heartbeatStops.add(stopHeartbeat);
     res.on('close', () => {
+      stopHeartbeat();
+      heartbeatStops.delete(stopHeartbeat);
       subscribers.delete(res);
     });
     return true;
@@ -414,10 +396,10 @@ export function createHumanGateViewport(opts) {
     active = false;
     disposed = true;
 
-    if (pingTimer) {
-      clearInterval(pingTimer);
-      pingTimer = null;
+    for (const stopHeartbeat of Array.from(heartbeatStops)) {
+      stopHeartbeat();
     }
+    heartbeatStops.clear();
 
     if (typeof page?.off === 'function') {
       page.off('framenavigated', onFrameNavigated);

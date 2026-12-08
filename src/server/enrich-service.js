@@ -10,6 +10,7 @@
 import { createClient as createOverClient } from '../core/over-api.js';
 import * as MarketEngine from '../core/market-engine.js';
 import { enrichListingsWithGovData, getCanonicalCityBbox, resolveCanonicalCity } from '../core/deal-ranker.js';
+import { SSE_HEADERS, attachSseHeartbeat } from './sse-utils.js';
 
 /**
  * Delta verification selector:
@@ -67,6 +68,8 @@ export function createEnrichService(deps) {
   const jobs = new Map();
   /** @type {Set<import('node:http').ServerResponse>} */
   const activeStreams = new Set();
+  /** @type {Set<() => void>} */
+  const activeHeartbeats = new Set();
   /** @type {Set<ReturnType<typeof setTimeout>>} */
   const pendingTimers = new Set();
   let closed = false;
@@ -360,11 +363,7 @@ export function createEnrichService(deps) {
     const job = jobs.get(jobId);
     if (!job || closed) return false;
 
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive'
-    });
+    res.writeHead(200, SSE_HEADERS);
     if (typeof res.flushHeaders === 'function') {
       res.flushHeaders();
     }
@@ -382,19 +381,23 @@ export function createEnrichService(deps) {
     }
 
     activeStreams.add(res);
+    const stopHeartbeat = attachSseHeartbeat(res, { logger, moduleName: 'enrich-service' });
+    activeHeartbeats.add(stopHeartbeat);
+    const cleanupStream = () => {
+      stopHeartbeat();
+      activeHeartbeats.delete(stopHeartbeat);
+      job.listeners.delete(writeChunk);
+      activeStreams.delete(res);
+    };
     const writeChunk = (chunk) => {
       if (!res.writableEnded) res.write(chunk);
       if (job.status === 'completed' || job.status === 'error') {
-        job.listeners.delete(writeChunk);
-        activeStreams.delete(res);
+        cleanupStream();
         if (!res.writableEnded) res.end();
       }
     };
     job.listeners.add(writeChunk);
-    res.on('close', () => {
-      job.listeners.delete(writeChunk);
-      activeStreams.delete(res);
-    });
+    res.on('close', cleanupStream);
     return true;
   }
 
@@ -404,6 +407,10 @@ export function createEnrichService(deps) {
       clearTimeout(timer);
     }
     pendingTimers.clear();
+    for (const stopHeartbeat of activeHeartbeats) {
+      stopHeartbeat();
+    }
+    activeHeartbeats.clear();
     for (const res of activeStreams) {
       try {
         if (!res.writableEnded) res.end();

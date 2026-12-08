@@ -1,0 +1,22 @@
+[Unit]
+Description=Real Estate vs. Stock Simulator Server (RE / EQUITY)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Replace __USER__ and __REPO_DIR__ with your Linux username and clone path (e.g. /opt/real-estate-simulator)
+User=__USER__
+WorkingDirectory=__REPO_DIR__
+Environment=NODE_ENV=production
+EnvironmentFile=__REPO_DIR__/.env
+ExecStart=/usr/bin/env node --disable-warning=ExperimentalWarning scripts/start-supervised.js
+Restart=always
+RestartSec=5
+KillSignal=SIGTERM
+TimeoutStopSec=20
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

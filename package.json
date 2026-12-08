@@ -16,7 +16,8 @@
     "test": "vitest run",
     "test:e2e": "node --disable-warning=ExperimentalWarning scripts/e2e-chromium.js",
     "typecheck": "tsc --noEmit",
-    "diagnose": "node scripts/diagnose.js"
+    "diagnose": "node scripts/diagnose.js",
+    "backup:db": "node --disable-warning=ExperimentalWarning scripts/backup-db.js"
   },
   "dependencies": {
     "chart.js": "^4.4.0",

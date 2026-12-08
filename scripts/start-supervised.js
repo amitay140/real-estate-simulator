@@ -9,6 +9,7 @@
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { loadDotEnv } from '../src/server/env-loader.js';
 import { RESTART_EXIT_CODE } from '../src/server/git-version.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -89,4 +90,5 @@ function forwardSignal(signal) {
 process.on('SIGINT', () => forwardSignal('SIGINT'));
 process.on('SIGTERM', () => forwardSignal('SIGTERM'));
 
+loadDotEnv({ rootDir: repoRoot });
 spawnServer(false);

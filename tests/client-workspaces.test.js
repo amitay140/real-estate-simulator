@@ -1711,4 +1711,47 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     drUi.destroy();
   });
+
+  it('Deal Ranker UI switches pill and model dropdown cleanly when server reports Gemini API provider', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const doc = dom.window.document;
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      overApi: createOverClient(),
+      simEngine: SimEngine,
+      document: doc,
+      window: dom.window,
+      onAgyStatus: async () => ({
+        ok: true,
+        available: true,
+        provider: 'gemini-api',
+        defaultModel: 'gemini-2.5-flash',
+        models: ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.5-pro'],
+        defaultConcurrency: 2
+      })
+    });
+
+    drUi.init();
+    await new Promise((r) => setTimeout(r, 20));
+
+    const pill = doc.getElementById('dr-agy-status-pill');
+    const modelSel = /** @type {HTMLSelectElement} */ (doc.getElementById('dr-agy-model'));
+    expect(pill?.textContent).toContain('Gemini API זמין');
+    expect(pill?.textContent).toContain('gemini-2.5-flash');
+    expect(Array.from(modelSel.options).map((o) => o.value)).toEqual([
+      'gemini-2.5-flash',
+      'gemini-2.5-flash-lite',
+      'gemini-2.5-pro'
+    ]);
+    expect(modelSel.value).toBe('gemini-2.5-flash');
+
+    // Hydrating legacy agyModel keeps valid Gemini option instead of clearing select
+    drUi.hydrate({ rankerMeta: { agyModel: 'gemini-4-hydrogen-low' } });
+    expect(modelSel.value).toBe('gemini-2.5-flash');
+
+    drUi.destroy();
+  });
 });

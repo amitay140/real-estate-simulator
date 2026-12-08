@@ -7,6 +7,7 @@ import path from 'node:path';
 import { createAppDb } from '../src/server/db.js';
 import { createAppServer } from '../src/server/index.js';
 import { createAgyPool, DEFAULT_AGY_MODEL, normalizeAgyModel, resolveAgyBinary } from '../src/server/agy-pool.js';
+import { createAgyLocationReconciler } from '../src/server/agy-location-reconciler.js';
 import { createServerLogger } from '../src/server/logger.js';
 import { computeDescriptionHash } from '../src/core/llm-ad-parser.js';
 
@@ -533,11 +534,189 @@ describe('Phase N3: Smart 4-Worker Per-Ad agy Pool, SSE Streaming & Caching', ()
 
       // Connect SSE right after cancel while child has not exited yet -> must still receive event: cancelled
       const sseRes = await fetch(`${base}${streamUrl}`);
+      expect(sseRes.headers.get('x-accel-buffering')).toBe('no');
       const sseText = await sseRes.text();
       expect(sseText).toContain('event: cancelled');
     } finally {
       await srv.close();
       db.close();
     }
+  });
+
+  it('Executes agy-pool in gemini-api mode with descriptionHash caching, 429 Retry-After backoff, and cancellation abort', async () => {
+    const dir = makeTempDir();
+    const db = createAppDb({ dbPath: path.join(dir, 'gemini-pool.db') });
+    const logger = createServerLogger({ logFile: path.join(dir, 'app.jsonl') });
+
+    db.upsertListings([
+      {
+        sourceId: 'g1',
+        street: 'ביאליק',
+        houseNumber: '12',
+        city: 'רמת גן',
+        price: 2150000,
+        rooms: 3,
+        sqm: 68,
+        description: 'דירת 3 חדרים עם תב"ע מאושרת לפינוי בינוי ותוספת 12 מ"ר'
+      },
+      {
+        sourceId: 'g2',
+        street: 'ביאליק',
+        houseNumber: '14',
+        city: 'רמת גן',
+        price: 2250000,
+        rooms: 3.5,
+        sqm: 74,
+        description: 'דירה שמורה בפרויקט חתום מול יזם אזורים'
+      }
+    ]);
+
+    let callNum = 0;
+    const pool = createAgyPool({
+      db,
+      logger,
+      rootDir: dir,
+      llmProvider: 'gemini-api',
+      geminiApiKey: 'AQ.AbSyntheticPoolTestKey00000000001',
+      geminiBackend: 'ai-studio',
+      geminiRpm: 0,
+      geminiConcurrency: 2,
+      rateLimitBackoffMs: 10,
+      fetchImpl: async (_url, init) => {
+        callNum++;
+        const payload = JSON.parse(String(init?.body || '{}'));
+        const promptText = payload?.contents?.[0]?.parts?.[0]?.text || '';
+        const cidMatch = promptText.match(/"canonicalId"\s*:\s*"([^"]+)"/);
+        const canonicalId = cidMatch ? cidMatch[1] : '';
+
+        // Simulate 1 transient 429 on first call
+        if (callNum === 1) {
+          return new Response(JSON.stringify({ error: { message: 'RESOURCE_EXHAUSTED' } }), {
+            status: 429,
+            headers: { 'Retry-After': '0', 'Content-Type': 'application/json' }
+          });
+        }
+
+        return new Response(JSON.stringify({
+          candidates: [{
+            content: {
+              parts: [{
+                text: JSON.stringify({
+                  canonicalId,
+                  pb_stage_claimed: 'approved',
+                  claimed_extra_sqm: 12,
+                  claimed_developer: 'אזורים',
+                  condition: 'livable',
+                  red_flags: [],
+                  summary_he: 'תוצאה ישירה מ-Gemini API.'
+                })
+              }]
+            }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+    });
+
+    try {
+      const st = pool.getStatus();
+      expect(st.available).toBe(true);
+      expect(st.provider).toBe('gemini-api');
+      expect(st.defaultModel).toBe('gemini-2.5-flash');
+      expect(st.models).toContain('gemini-2.5-flash-lite');
+
+      const started = pool.startJob({ limit: 10, model: 'gemini-4-hydrogen-low' });
+      expect(started.provider).toBe('gemini-api');
+      expect(started.model).toBe('gemini-2.5-flash');
+      expect(started.totalQueued).toBe(2);
+
+      let snap = pool.getJob(started.jobId);
+      while (snap && snap.status === 'running') {
+        await new Promise((r) => setTimeout(r, 15));
+        snap = pool.getJob(started.jobId);
+      }
+      expect(snap?.status).toBe('completed');
+      expect(snap?.succeeded).toBe(2);
+      expect(snap?.rateLimitRetries).toBe(1);
+
+      // Cached run skips both listings
+      const second = pool.startJob({ limit: 10 });
+      expect(second.totalQueued).toBe(0);
+      expect(second.cachedSkipped).toBe(2);
+
+      // Cancellation aborts in-flight Gemini fetch
+      let abortedCount = 0;
+      /** @type {(value?: unknown) => void} */
+      let markFetchStarted = () => {};
+      const fetchStarted = new Promise((r) => {
+        markFetchStarted = r;
+      });
+      const slowPool = createAgyPool({
+        db,
+        logger,
+        rootDir: dir,
+        staggerMs: 0,
+        llmProvider: 'gemini-api',
+        geminiApiKey: 'AQ.AbSyntheticPoolTestKey00000000001',
+        geminiBackend: 'ai-studio',
+        geminiRpm: 0,
+        fetchImpl: async (_url, init) => new Promise((_resolve, reject) => {
+          markFetchStarted();
+          init?.signal?.addEventListener('abort', () => {
+            abortedCount++;
+            reject(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        })
+      });
+      const slowJob = slowPool.startJob({ force: true, limit: 1 });
+      await fetchStarted;
+      const cancelRes = slowPool.cancelJob(slowJob.jobId);
+      expect(cancelRes?.status).toBe('cancelled');
+      await new Promise((r) => setTimeout(r, 25));
+      expect(abortedCount).toBe(1);
+      expect(slowPool.getJob(slowJob.jobId)?.status).toBe('cancelled');
+      slowPool.close();
+    } finally {
+      pool.close();
+      db.close();
+    }
+  });
+
+  it('createAgyLocationReconciler reconciles neighborhood aliases via Gemini API mode', async () => {
+    const dir = makeTempDir();
+    const reconciler = createAgyLocationReconciler({
+      rootDir: dir,
+      llmProvider: 'gemini-api',
+      geminiApiKey: 'AQ.AbSyntheticLocationTestKey0000001',
+      geminiBackend: 'ai-studio',
+      geminiRpm: 0,
+      fetchImpl: async () => new Response(JSON.stringify({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                matches: [
+                  { overName: 'שיכון ותיקים מרכז', yad2Id: 101, confidence: 0.92, reason: 'match' },
+                  { overName: 'לא מוכר', yad2Id: 999999, confidence: 0.95, reason: 'invalid id' }
+                ]
+              })
+            }]
+          }
+        }]
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    });
+
+    const res = await reconciler.reconcileCityAliases({
+      cityName: 'רמת גן',
+      cityCode: 8600,
+      overNames: ['שיכון ותיקים מרכז', 'לא מוכר'],
+      yad2Entries: [{ yad2Id: 101, name: 'שיכון ותיקים', aliases: [] }]
+    });
+
+    expect(res.ok).toBe(true);
+    expect(res.provider).toBe('gemini-api');
+    expect(res.matches).toEqual([
+      { overName: 'שיכון ותיקים מרכז', yad2Id: 101, confidence: 0.92, reason: 'match' }
+    ]);
+    expect(res.rejectedCount).toBe(1);
   });
 });

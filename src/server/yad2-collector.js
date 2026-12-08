@@ -45,6 +45,7 @@ import {
 import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createHumanGateViewport } from './human-gate-viewport.js';
+import { SSE_HEADERS, attachSseHeartbeat } from './sse-utils.js';
 
 export const DEFAULT_COLLECTOR_CONFIG = {
   headless: true,
@@ -652,6 +653,8 @@ export function createYad2Collector(options = {}) {
   const jobs = new Map();
   /** @type {Set<import('node:http').ServerResponse>} */
   const activeStreams = new Set();
+  /** @type {Set<() => void>} */
+  const activeHeartbeats = new Set();
   /** @type {Set<ReturnType<typeof setTimeout>>} */
   const pendingTimers = new Set();
   /** @type {Set<Promise<void>>} */
@@ -2961,11 +2964,7 @@ export function createYad2Collector(options = {}) {
     const job = jobs.get(jobId);
     if (!job || closed) return false;
 
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive'
-    });
+    res.writeHead(200, SSE_HEADERS);
     if (typeof res.flushHeaders === 'function') {
       res.flushHeaders();
     }
@@ -2983,19 +2982,23 @@ export function createYad2Collector(options = {}) {
     }
 
     activeStreams.add(res);
+    const stopHeartbeat = attachSseHeartbeat(res, { logger, moduleName: 'yad2-collector' });
+    activeHeartbeats.add(stopHeartbeat);
+    const cleanupStream = () => {
+      stopHeartbeat();
+      activeHeartbeats.delete(stopHeartbeat);
+      job.listeners.delete(writeChunk);
+      activeStreams.delete(res);
+    };
     const writeChunk = (chunk) => {
       if (!res.writableEnded) res.write(chunk);
       if (job.status === 'completed' || job.status === 'cancelled' || job.status === 'error') {
-        job.listeners.delete(writeChunk);
-        activeStreams.delete(res);
+        cleanupStream();
         if (!res.writableEnded) res.end();
       }
     };
     job.listeners.add(writeChunk);
-    res.on('close', () => {
-      job.listeners.delete(writeChunk);
-      activeStreams.delete(res);
-    });
+    res.on('close', cleanupStream);
     return true;
   }
 
@@ -3005,6 +3008,10 @@ export function createYad2Collector(options = {}) {
       clearTimeout(timer);
     }
     pendingTimers.clear();
+    for (const stopHeartbeat of activeHeartbeats) {
+      stopHeartbeat();
+    }
+    activeHeartbeats.clear();
 
     for (const job of jobs.values()) {
       job.cancelRequested = true;

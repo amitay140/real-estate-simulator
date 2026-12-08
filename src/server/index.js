@@ -12,7 +12,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { URL, pathToFileURL } from 'node:url';
+import { URL, fileURLToPath, pathToFileURL } from 'node:url';
+import { loadDotEnv } from './env-loader.js';
 import { createServerLogger } from './logger.js';
 import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
@@ -359,10 +360,23 @@ export function createAppServer(options = {}) {
     logger,
     overApi: opts.overApi
   });
+  const autoGitCommit = opts.autoGitCommit !== undefined
+    ? Boolean(opts.autoGitCommit)
+    : process.env.RE_SIM_AUTO_GIT_COMMIT !== '0';
+  const llmSharedOpts = {
+    ...(opts.agyBin !== undefined ? { agyBin: opts.agyBin } : {}),
+    ...(opts.llmProvider !== undefined ? { llmProvider: opts.llmProvider } : {}),
+    ...(opts.geminiApiKey !== undefined ? { geminiApiKey: opts.geminiApiKey } : {}),
+    ...(opts.geminiClient !== undefined ? { geminiClient: opts.geminiClient } : {}),
+    ...(opts.geminiBackend !== undefined ? { geminiBackend: opts.geminiBackend } : {}),
+    ...(opts.geminiModel !== undefined ? { geminiModel: opts.geminiModel } : {}),
+    ...(opts.geminiRpm !== undefined ? { geminiRpm: opts.geminiRpm } : {})
+  };
   const agyPool = opts.agyPool || createAgyPool({
     db,
     logger,
-    rootDir
+    rootDir,
+    ...llmSharedOpts
   });
   const gitInspector = opts.gitInspector || createGitInspector({ rootDir, logger });
   const locationStore = opts.locationStore || createYad2LocationStore({
@@ -370,12 +384,12 @@ export function createAppServer(options = {}) {
     db,
     logger,
     gitInspector,
-    autoGitCommit: opts.autoGitCommit !== undefined ? Boolean(opts.autoGitCommit) : true
+    autoGitCommit
   });
   const locationReconciler = opts.locationReconciler || createAgyLocationReconciler({
     rootDir,
     logger,
-    agyBin: opts.agyBin
+    ...llmSharedOpts
   });
   const yad2Collector = opts.yad2Collector || createYad2Collector({
     db,
@@ -383,7 +397,7 @@ export function createAppServer(options = {}) {
     rootDir,
     locationStore,
     gitInspector,
-    autoGitCommit: opts.autoGitCommit,
+    autoGitCommit,
     getOverAreasImpl: opts.getOverAreasImpl || ((city) => enrichService.overApi.getAreas(city)),
     reconcileAliasesImpl: opts.reconcileAliasesImpl || ((params) => locationReconciler.reconcileCityAliases(params))
   });
@@ -1166,6 +1180,8 @@ export function createAppServer(options = {}) {
 
 const isDirect = process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url;
 if (isDirect) {
+  const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+  loadDotEnv({ rootDir: repoRoot });
   const isDev = process.argv.includes('--dev');
   const app = createAppServer({
     dev: isDev,

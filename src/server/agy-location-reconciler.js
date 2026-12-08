@@ -16,6 +16,7 @@ import {
 import { normalizeNeighbourhoodName } from '../core/yad2-parser.js';
 import { parseJsonResponseText } from '../core/llm-ad-parser.js';
 import { normalizeAgyModel, resolveAgyBinary } from './agy-pool.js';
+import { createGeminiClient, resolveGeminiModel, resolveLlmProviderConfig } from './gemini-client.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -57,6 +58,31 @@ export function createAgyLocationReconciler(options = {}) {
   const spawnImpl = opts.spawnImpl || spawn;
   const schemaPath = opts.schemaPath || DEFAULT_SCHEMA_PATH;
   const defaultModel = normalizeAgyModel(opts.model || 'gemini-4-hydrogen-medium');
+  const providerCfg = resolveLlmProviderConfig(opts);
+  const provider = providerCfg.provider;
+  const geminiClient = opts.geminiClient || (provider === 'gemini-api'
+    ? createGeminiClient({
+        apiKey: providerCfg.apiKey,
+        backend: opts.geminiBackend,
+        defaultModel: opts.geminiModel,
+        rpm: opts.geminiRpm,
+        fetchImpl: opts.fetchImpl,
+        logger
+      })
+    : null);
+
+  /** @type {any} */
+  let cachedAliasSchema;
+  function getAliasSchema() {
+    if (cachedAliasSchema !== undefined) return cachedAliasSchema;
+    try {
+      cachedAliasSchema = JSON.parse(fsImpl.readFileSync(schemaPath, 'utf8'));
+    } catch (err) {
+      logger?.warn('agy-locations', 'schema_read_failed', { schemaPath, error: err?.message || String(err) });
+      cachedAliasSchema = null;
+    }
+    return cachedAliasSchema;
+  }
 
   function killChildGroup(child) {
     const pid = Number(child?.pid);
@@ -214,18 +240,69 @@ export function createAgyLocationReconciler(options = {}) {
       return { ok: true, skipped: true, unmatchedCount: 0, matches: [], rejectedCount: 0 };
     }
 
-    const binPath = resolveAgyBinary({ agyBin: opts.agyBin, fsImpl });
-    if (!binPath) {
-      logger?.debug?.('agy-locations', 'agy_unavailable_skip_reconcile', { cityCode, cityName });
-      return { ok: false, skipped: true, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0 };
-    }
-
     const prompt = buildAliasReconciliationPrompt({
       cityName,
       cityCode,
       overNames: unmatchedOverNames,
       yad2Entries
     });
+
+    if (provider === 'gemini-api') {
+      if (!geminiClient || !geminiClient.isConfigured()) {
+        logger?.debug?.('agy-locations', 'gemini_unavailable_skip_reconcile', { cityCode, cityName });
+        return { ok: false, skipped: true, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0 };
+      }
+
+      const fallbackModel = geminiClient.defaultModel || 'gemini-2.5-flash';
+      const targetModel = resolveGeminiModel(p.model || defaultModel, fallbackModel);
+      let apiRes = await geminiClient.generateJson({
+        prompt,
+        schema: getAliasSchema(),
+        model: targetModel,
+        timeoutMs: timeoutSec * 1000
+      });
+      if (!apiRes.ok && apiRes.invalidModel && targetModel !== fallbackModel) {
+        logger?.warn('agy-locations', 'reconcile_model_fallback', { model: targetModel, fallbackModel, cityCode });
+        apiRes = await geminiClient.generateJson({
+          prompt,
+          schema: getAliasSchema(),
+          model: fallbackModel,
+          timeoutMs: timeoutSec * 1000
+        });
+      }
+      if (!apiRes.ok) {
+        logger?.warn('agy-locations', 'reconcile_gemini_failed', { cityCode, cityName, error: apiRes.error });
+        return { ok: false, skipped: false, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0, error: apiRes.error };
+      }
+
+      const extracted = apiRes.data && Array.isArray(apiRes.data.matches)
+        ? apiRes.data
+        : extractAliasResultFromCliOutput(apiRes.rawText || '');
+      const normalized = normalizeAliasReconciliationResult(extracted, validIds, 0.75);
+      logger?.info('agy-locations', 'llm_aliases_reconciled', {
+        provider: 'gemini-api',
+        cityCode,
+        cityName,
+        unmatchedCount: unmatchedOverNames.length,
+        matchedCount: normalized.matches.length,
+        rejectedCount: normalized.rejectedCount
+      });
+
+      return {
+        ok: true,
+        skipped: false,
+        provider: 'gemini-api',
+        unmatchedCount: unmatchedOverNames.length,
+        matches: normalized.matches,
+        rejectedCount: normalized.rejectedCount
+      };
+    }
+
+    const binPath = resolveAgyBinary({ agyBin: opts.agyBin, fsImpl });
+    if (!binPath) {
+      logger?.debug?.('agy-locations', 'agy_unavailable_skip_reconcile', { cityCode, cityName });
+      return { ok: false, skipped: true, unmatchedCount: unmatchedOverNames.length, matches: [], rejectedCount: 0 };
+    }
 
     let cliRes = await invokeAgyOnce({ binPath, prompt, model, timeoutSec, omitModel: false });
     if (!cliRes.ok && cliRes.invalidModel) {

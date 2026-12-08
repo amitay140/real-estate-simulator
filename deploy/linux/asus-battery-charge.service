@@ -1,0 +1,10 @@
+[Unit]
+Description=Cap ASUS laptop battery charge at 60% for 24/7 AC server safety
+After=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for p in /sys/class/power_supply/BAT0/charge_control_end_threshold /sys/class/power_supply/BAT1/charge_control_end_threshold; do if [ -w "$p" ]; then echo 60 > "$p"; exit 0; fi; done; exit 0'
+
+[Install]
+WantedBy=multi-user.target

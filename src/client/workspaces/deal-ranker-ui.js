@@ -1590,13 +1590,40 @@ export function createDealRankerUI(deps = {}) {
     try {
       const st = await deps.onAgyStatus();
       rankerState.agyAvailable = Boolean(st?.available);
+      const isGeminiApi = st?.provider === 'gemini-api';
+      if (isGeminiApi && Array.isArray(st?.models) && st.models.length > 0) {
+        const modelSel = /** @type {HTMLSelectElement|null} */ (getEl('dr-agy-model'));
+        if (modelSel && doc) {
+          const prevVal = modelSel.value;
+          modelSel.textContent = '';
+          for (let i = 0; i < st.models.length; i++) {
+            const m = String(st.models[i] || '').trim();
+            if (!m) continue;
+            const opt = doc.createElement('option');
+            opt.value = m;
+            opt.textContent = m;
+            modelSel.appendChild(opt);
+          }
+          const nextModels = Array.from(modelSel.options || []).map((o) => o.value);
+          if (nextModels.includes(prevVal)) {
+            modelSel.value = prevVal;
+          } else if (st.defaultModel && nextModels.includes(st.defaultModel)) {
+            modelSel.value = st.defaultModel;
+          } else if (nextModels.length > 0) {
+            modelSel.value = nextModels[0];
+          }
+        }
+      }
       if (pill) {
-        if (st?.available) {
+        if (st?.available && isGeminiApi) {
+          pill.className = 'px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] text-emerald-300 tnum';
+          pill.textContent = `Gemini API זמין · ${st.defaultModel || 'gemini-2.5-flash'}`;
+        } else if (st?.available) {
           pill.className = 'px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-500/40 text-[10px] text-emerald-300 tnum';
           pill.textContent = `agy זמין · ${st.defaultConcurrency || 4} workers`;
         } else {
           pill.className = 'px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-[10px] text-amber-200 tnum';
-          pill.textContent = 'agy לא מותקן';
+          pill.textContent = isGeminiApi ? 'Gemini API לא מוגדר (.env)' : 'AI לא זמין (agy / Gemini API)';
         }
       }
       return st;
@@ -3327,10 +3354,10 @@ export function createDealRankerUI(deps = {}) {
         rankerState.compRadiusMeters = Number(rm.compRadiusMeters);
       }
       if (typeof rm.agyModel === 'string' && rm.agyModel && getEl('dr-agy-model')) {
-        const modelSel = getEl('dr-agy-model');
+        const modelSel = /** @type {HTMLSelectElement} */ (getEl('dr-agy-model'));
         const normalizedModel = normalizeUiAgyModel(rm.agyModel);
         const hasOpt = Array.from(modelSel.options || []).some((o) => o.value === normalizedModel);
-        modelSel.value = hasOpt ? normalizedModel : DEFAULT_UI_AGY_MODEL;
+        modelSel.value = hasOpt ? normalizedModel : (modelSel.options?.[0]?.value || DEFAULT_UI_AGY_MODEL);
       }
     }
     if (data.yad2Collector && typeof data.yad2Collector === 'object') {

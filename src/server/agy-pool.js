@@ -22,6 +22,13 @@ import {
   extractSingleResultFromCliOutput,
   normalizeLlmResult
 } from '../core/llm-ad-parser.js';
+import {
+  SUPPORTED_GEMINI_MODELS,
+  createGeminiClient,
+  resolveGeminiModel,
+  resolveLlmProviderConfig
+} from './gemini-client.js';
+import { SSE_HEADERS, attachSseHeartbeat } from './sse-utils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -150,10 +157,46 @@ export function createAgyPool(options = {}) {
   );
   const defaultConcurrency = Math.max(2, Math.min(4, Math.floor(cpuCount / 2)));
 
+  const providerCfg = resolveLlmProviderConfig(opts);
+  const provider = providerCfg.provider;
+  const geminiClient = opts.geminiClient || (provider === 'gemini-api'
+    ? createGeminiClient({
+        apiKey: providerCfg.apiKey,
+        backend: opts.geminiBackend,
+        defaultModel: opts.geminiModel,
+        rpm: opts.geminiRpm,
+        fetchImpl: opts.fetchImpl,
+        logger,
+        nowMsImpl: opts.nowMsImpl,
+        sleepImpl: opts.sleepImpl
+      })
+    : null);
+  const rawGeminiConcurrency = opts.geminiConcurrency !== undefined
+    ? Number(opts.geminiConcurrency)
+    : (process.env.GEMINI_API_CONCURRENCY !== undefined ? Number(process.env.GEMINI_API_CONCURRENCY) : 2);
+  const geminiConcurrency = Number.isFinite(rawGeminiConcurrency) && rawGeminiConcurrency >= 1
+    ? Math.min(4, Math.round(rawGeminiConcurrency))
+    : 2;
+
+  /** @type {any} */
+  let cachedAdSchema;
+  function getAdSchema() {
+    if (cachedAdSchema !== undefined) return cachedAdSchema;
+    try {
+      cachedAdSchema = JSON.parse(fsImpl.readFileSync(schemaPath, 'utf8'));
+    } catch (err) {
+      logger?.warn('agy-pool', 'schema_read_failed', { schemaPath, error: err?.message || String(err) });
+      cachedAdSchema = null;
+    }
+    return cachedAdSchema;
+  }
+
   /** @type {Map<string, any>} */
   const jobs = new Map();
   /** @type {Set<import('node:http').ServerResponse>} */
   const activeStreams = new Set();
+  /** @type {Set<() => void>} */
+  const activeHeartbeats = new Set();
   /** @type {Set<ReturnType<typeof setTimeout>>} */
   const pendingTimers = new Set();
   let closed = false;
@@ -177,6 +220,22 @@ export function createAgyPool(options = {}) {
   }
 
   function getStatus() {
+    if (provider === 'gemini-api') {
+      const available = Boolean(geminiClient && typeof geminiClient.isConfigured === 'function' && geminiClient.isConfigured());
+      return {
+        ok: true,
+        available,
+        provider: 'gemini-api',
+        backend: typeof geminiClient?.getBackend === 'function' ? geminiClient.getBackend() : 'auto',
+        binPath: null,
+        defaultModel: geminiClient?.defaultModel || 'gemini-2.5-flash',
+        models: SUPPORTED_GEMINI_MODELS.slice(),
+        defaultConcurrency: geminiConcurrency,
+        rpmLimit: geminiClient?.rpm ?? 10,
+        activeJobs: getActiveJobCount()
+      };
+    }
+
     const binPath = resolveAgyBinary({
       agyBin: opts.agyBin,
       fsImpl,
@@ -185,6 +244,7 @@ export function createAgyPool(options = {}) {
     return {
       ok: true,
       available: Boolean(binPath),
+      provider: 'agy-cli',
       binPath,
       defaultModel: DEFAULT_AGY_MODEL,
       models: SUPPORTED_AGY_MODELS.slice(),
@@ -260,6 +320,7 @@ export function createAgyPool(options = {}) {
     return {
       runId: job.id,
       type: 'agy-llm',
+      provider: job.provider,
       status,
       model: job.model,
       dryRun: job.dryRun,
@@ -339,6 +400,97 @@ export function createAgyPool(options = {}) {
     }, 1500);
     if (typeof killTimer.unref === 'function') killTimer.unref();
     pendingTimers.add(killTimer);
+  }
+
+  async function runSingleAdGemini(job, item) {
+    if (job.cancelRequested || closed || !geminiClient) {
+      return { status: 'cancelled' };
+    }
+
+    const controller = new AbortController();
+    job.activeControllers.add(controller);
+
+    try {
+      const prompt = buildSingleAdPrompt(item);
+      const schema = getAdSchema();
+      const fallbackModel = geminiClient.defaultModel || 'gemini-2.5-flash';
+      const targetModel = job.useDefaultModelFallback ? fallbackModel : job.model;
+
+      let res = await geminiClient.generateJson({
+        prompt,
+        schema,
+        model: targetModel,
+        timeoutMs: job.timeoutSec * 1000,
+        signal: controller.signal
+      });
+
+      if (!res.ok && !res.cancelled && res.invalidModel && !job.useDefaultModelFallback && targetModel !== fallbackModel) {
+        job.useDefaultModelFallback = true;
+        logger?.warn('agy-pool', 'invalid_model_fallback_default', {
+          jobId: job.id,
+          rejectedModel: targetModel,
+          fallbackModel
+        });
+        res = await geminiClient.generateJson({
+          prompt,
+          schema,
+          model: fallbackModel,
+          timeoutMs: job.timeoutSec * 1000,
+          signal: controller.signal
+        });
+      }
+
+      if (res.cancelled || job.cancelRequested || closed) {
+        return { status: 'cancelled' };
+      }
+
+      if (!res.ok) {
+        return {
+          status: 'error',
+          rateLimited: Boolean(res.rateLimited),
+          retryAfterMs: Number(res.retryAfterMs) || 0,
+          error: res.error || 'Gemini API request failed'
+        };
+      }
+
+      let parsed = null;
+      if (res.data && typeof res.data === 'object') {
+        const candidate = Array.isArray(res.data.results) ? res.data.results[0] : res.data;
+        if (candidate && typeof candidate === 'object') {
+          parsed = {
+            canonicalId: String(candidate.canonicalId || item.canonicalId || '').trim(),
+            ...normalizeLlmResult(candidate)
+          };
+        }
+      }
+      if (!parsed && res.rawText) {
+        parsed = extractSingleResultFromCliOutput(res.rawText, item.canonicalId);
+      }
+
+      if (!parsed) {
+        return {
+          status: 'error',
+          rateLimited: false,
+          error: 'Could not parse structured JSON output from Gemini API'
+        };
+      }
+
+      return {
+        status: 'ok',
+        result: parsed
+      };
+    } catch (err) {
+      if (job.cancelRequested || closed || err?.name === 'AbortError') {
+        return { status: 'cancelled' };
+      }
+      return {
+        status: 'error',
+        rateLimited: RATE_LIMIT_RE.test(err?.message || ''),
+        error: err?.message || String(err)
+      };
+    } finally {
+      job.activeControllers.delete(controller);
+    }
   }
 
   function runSingleAdCli(job, item, slot, { omitModel = false } = {}) {
@@ -564,6 +716,8 @@ export function createAgyPool(options = {}) {
                 if (job.dryRun) {
                   const mock = dryRunExtract([entry.listing])[0];
                   outcome = { status: 'ok', result: mock };
+                } else if (job.provider === 'gemini-api') {
+                  outcome = await runSingleAdGemini(job, entry.listing);
                 } else {
                   outcome = await runSingleAdCli(job, entry.listing, slot);
                 }
@@ -572,14 +726,18 @@ export function createAgyPool(options = {}) {
                   return;
                 }
 
-                if (outcome.status === 'error' && outcome.rateLimited && !entry.retried) {
+                const entryRetries = Number(entry.retries) || 0;
+                if (outcome.status === 'error' && outcome.rateLimited && entryRetries < job.maxRateLimitRetries) {
+                  entry.retries = entryRetries + 1;
                   entry.retried = true;
                   job.rateLimitRetries++;
                   job.rateLimitCap = job.rateLimitCap > 2 ? 2 : 1;
+                  const waitMs = Math.max(rateLimitBackoffMs, Number(outcome.retryAfterMs) || 0);
                   logger?.warn('agy-pool', 'rate_limit_step_down', {
                     jobId: job.id,
                     canonicalId: entry.listing.canonicalId,
-                    nextCap: job.rateLimitCap
+                    nextCap: job.rateLimitCap,
+                    waitMs
                   });
                   job.backoffCount++;
                   const retryTimer = setTimeout(() => {
@@ -591,7 +749,7 @@ export function createAgyPool(options = {}) {
                     } else {
                       checkDone();
                     }
-                  }, rateLimitBackoffMs);
+                  }, waitMs);
                   pendingTimers.add(retryTimer);
                   return;
                 }
@@ -688,14 +846,20 @@ export function createAgyPool(options = {}) {
     const statusInfo = getStatus();
     const dryRun = Boolean(rOpts.dryRun);
     if (!dryRun && !statusInfo.available) {
-      throw Object.assign(new Error('agy CLI binary not found on this machine'), { statusCode: 503 });
+      const msg = provider === 'gemini-api'
+        ? 'GEMINI_API_KEY is not configured on this server'
+        : 'agy CLI binary not found on this machine';
+      throw Object.assign(new Error(msg), { statusCode: 503 });
     }
 
-    const model = normalizeAgyModel(rOpts.model);
+    const model = provider === 'gemini-api'
+      ? resolveGeminiModel(rOpts.model, geminiClient?.defaultModel)
+      : normalizeAgyModel(rOpts.model);
     const force = Boolean(rOpts.force);
     const limit = Math.max(1, Math.min(50, Number(rOpts.limit) || 10));
     const timeoutSec = Math.max(10, Number(rOpts.timeoutSec) || defaultTimeoutSec);
-    const maxWorkers = Math.max(1, Math.min(defaultConcurrency, Number(rOpts.maxWorkers) || defaultConcurrency));
+    const baseConc = provider === 'gemini-api' ? geminiConcurrency : defaultConcurrency;
+    const maxWorkers = Math.max(1, Math.min(baseConc, Number(rOpts.maxWorkers) || baseConc));
 
     const allListings = Array.isArray(rOpts.listingsOverride)
       ? rOpts.listingsOverride
@@ -728,6 +892,7 @@ export function createAgyPool(options = {}) {
     const id = 'agy_' + Date.now().toString(36) + '_' + (++jobSeq);
     const job = {
       id,
+      provider,
       status: queue.length === 0 ? 'completed' : 'running',
       finalized: false,
       model,
@@ -736,6 +901,7 @@ export function createAgyPool(options = {}) {
       maxWorkers,
       rateLimitCap: maxWorkers,
       lastEffectiveCap: maxWorkers,
+      maxRateLimitRetries: provider === 'gemini-api' ? 2 : 1,
       timeoutSec,
       totalQueued: queue.length,
       cachedSkipped,
@@ -754,6 +920,7 @@ export function createAgyPool(options = {}) {
       scorecard: null,
       queue,
       activeChildren: new Set(),
+      activeControllers: new Set(),
       listeners: new Set(),
       history: []
     };
@@ -798,6 +965,7 @@ export function createAgyPool(options = {}) {
     return {
       ok: true,
       jobId: id,
+      provider: job.provider,
       status: job.status,
       model: job.model,
       totalQueued: job.totalQueued,
@@ -811,6 +979,7 @@ export function createAgyPool(options = {}) {
     if (!job) return null;
     return {
       jobId: job.id,
+      provider: job.provider,
       status: job.status,
       model: job.model,
       dryRun: job.dryRun,
@@ -841,8 +1010,15 @@ export function createAgyPool(options = {}) {
     for (const childEntry of job.activeChildren) {
       killChildGroup(childEntry.child, childEntry.pid);
     }
+    for (const controller of job.activeControllers) {
+      try {
+        controller.abort();
+      } catch (err) {
+        logger?.debug('agy-pool', 'controller_abort_failed', { jobId: job.id, error: err?.message || String(err) });
+      }
+    }
 
-    if (job.activeChildren.size === 0) {
+    if (job.activeChildren.size === 0 && job.activeControllers.size === 0) {
       finalizeCancelled(job);
     }
 
@@ -857,11 +1033,7 @@ export function createAgyPool(options = {}) {
     const job = jobs.get(jobId);
     if (!job || closed) return false;
 
-    res.writeHead(200, {
-      'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
-      Connection: 'keep-alive'
-    });
+    res.writeHead(200, SSE_HEADERS);
     if (typeof res.flushHeaders === 'function') {
       res.flushHeaders();
     }
@@ -880,19 +1052,23 @@ export function createAgyPool(options = {}) {
     }
 
     activeStreams.add(res);
+    const stopHeartbeat = attachSseHeartbeat(res, { logger, moduleName: 'agy-pool' });
+    activeHeartbeats.add(stopHeartbeat);
+    const cleanupStream = () => {
+      stopHeartbeat();
+      activeHeartbeats.delete(stopHeartbeat);
+      job.listeners.delete(writeChunk);
+      activeStreams.delete(res);
+    };
     const writeChunk = (chunk) => {
       if (!res.writableEnded) res.write(chunk);
       if (job.finalized) {
-        job.listeners.delete(writeChunk);
-        activeStreams.delete(res);
+        cleanupStream();
         if (!res.writableEnded) res.end();
       }
     };
     job.listeners.add(writeChunk);
-    res.on('close', () => {
-      job.listeners.delete(writeChunk);
-      activeStreams.delete(res);
-    });
+    res.on('close', cleanupStream);
     return true;
   }
 
@@ -902,6 +1078,10 @@ export function createAgyPool(options = {}) {
       clearTimeout(timer);
     }
     pendingTimers.clear();
+    for (const stopHeartbeat of activeHeartbeats) {
+      stopHeartbeat();
+    }
+    activeHeartbeats.clear();
     for (const [id, job] of jobs.entries()) {
       if (job.status === 'running') {
         cancelJob(id);
