@@ -1,0 +1,120 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "ManualSingleAdIntake",
+  "type": "object",
+  "required": [
+    "city",
+    "neighbourhood",
+    "street",
+    "houseNumber",
+    "price",
+    "sqm",
+    "rooms",
+    "floor",
+    "monthlyRentEstimate",
+    "sourceLabel",
+    "cleanDescription",
+    "pb_stage_claimed",
+    "claimed_extra_sqm",
+    "claimed_developer",
+    "condition",
+    "red_flags",
+    "summary_he",
+    "missing_fields",
+    "extraction_notes_he"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "city": {
+      "type": ["string", "null"],
+      "description": "Israeli city name in Hebrew if stated, else null"
+    },
+    "neighbourhood": {
+      "type": ["string", "null"],
+      "description": "Hebrew neighbourhood name if stated, else null"
+    },
+    "street": {
+      "type": ["string", "null"],
+      "description": "Hebrew street name without prefix or house number, else null"
+    },
+    "houseNumber": {
+      "type": ["string", "null"],
+      "description": "Digits-only house number ONLY if explicitly stated, else null"
+    },
+    "price": {
+      "type": ["number", "null"],
+      "description": "Asking price in integer ILS (e.g. 2180000), else null"
+    },
+    "sqm": {
+      "type": ["number", "null"],
+      "description": "Current interior built area in square meters, else null"
+    },
+    "rooms": {
+      "type": ["number", "null"],
+      "description": "Number of rooms (e.g. 2.5, 3, 3.5, 4), else null"
+    },
+    "floor": {
+      "type": ["integer", "null"],
+      "description": "Floor integer (0 for ground floor), else null"
+    },
+    "monthlyRentEstimate": {
+      "type": ["number", "null"],
+      "description": "Current or stated monthly rent in ILS if mentioned, else null"
+    },
+    "sourceLabel": {
+      "type": ["string", "null"],
+      "description": "Short Hebrew label for broker/agency/website source, else null"
+    },
+    "cleanDescription": {
+      "type": "string",
+      "description": "Cleaned concise Hebrew description of the apartment and claims"
+    },
+    "pb_stage_claimed": {
+      "type": "string",
+      "enum": [
+        "none",
+        "early_talk",
+        "signatures",
+        "developer_selected",
+        "deposited",
+        "approved",
+        "permit_soon"
+      ]
+    },
+    "claimed_extra_sqm": {
+      "type": ["number", "null"],
+      "description": "Claimed interior extra sqm in Pinui-Binui if explicitly stated, else null"
+    },
+    "claimed_developer": {
+      "type": ["string", "null"],
+      "description": "Named developer company if explicitly stated, else null"
+    },
+    "condition": {
+      "type": "string",
+      "enum": [
+        "renovated",
+        "livable",
+        "needs_renovation",
+        "unknown"
+      ]
+    },
+    "red_flags": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Concise Hebrew warning tags"
+    },
+    "summary_he": {
+      "type": "string",
+      "description": "One concise Hebrew sentence summarizing the ad and renewal claims"
+    },
+    "missing_fields": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Missing critical field keys among city, street, houseNumber, price, sqm, rooms"
+    },
+    "extraction_notes_he": {
+      "type": "string",
+      "description": "Short Hebrew note about missing info or ambiguities"
+    }
+  }
+}

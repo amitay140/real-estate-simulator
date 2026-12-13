@@ -1802,4 +1802,180 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     drUi.destroy();
   });
+
+  it('Workspace 3: Manual / broker single-ad intake extracts, highlights missing houseNumber & duplicates, commits into Inspector, filters, edits, and deletes', async () => {
+    const dom = new JSDOM(htmlTemplate, { url: 'http://127.0.0.1:8787/' });
+    const doc = dom.window.document;
+    const commitCalls = [];
+    const deleteCalls = [];
+
+    const drUi = createDealRankerUI({
+      dealRanker: DealRanker,
+      yad2Parser: Yad2PassiveParser,
+      llmAdParser: LlmAdParser,
+      marketEngine: MarketEngine,
+      simEngine: SimEngine,
+      document: doc,
+      window: dom.window,
+      skipConfirm: true,
+      onExtractManualIntake: async ({ text }) => ({
+        ok: true,
+        provider: 'gemini-api',
+        draft: {
+          city: 'רמת גן',
+          neighbourhood: 'מרום נווה',
+          street: 'הרא"ה',
+          houseNumber: '',
+          price: 2180000,
+          sqm: 74,
+          rooms: 3,
+          floor: 2,
+          sourceLabel: 'מתווך (רימקס)',
+          description: text,
+          llm: {
+            pb_stage_claimed: 'signatures',
+            claimed_developer: 'אזורים',
+            claimed_extra_sqm: 15,
+            condition: 'livable',
+            red_flags: ['ללא מעלית'],
+            summary_he: 'הצעת מתווך בחתימות לפ"ב עם אזורים.'
+          },
+          starred: true
+        },
+        duplicates: [
+          {
+            canonicalId: 'yad2:existing1',
+            displayAddress: 'הרא"ה 184, רמת גן',
+            sourceLabel: 'יד2',
+            price: 2100000,
+            priceDiffIls: 80000
+          }
+        ]
+      }),
+      onCommitManualIntake: async ({ draft }) => {
+        commitCalls.push(draft);
+        const cid = draft.canonicalId || 'manual:broker_184';
+        const saved = {
+          canonicalId: cid,
+          sourceId: cid,
+          sourceType: 'manual',
+          sourceLabel: draft.sourceLabel || 'מתווך (רימקס)',
+          feedBucket: 'manual',
+          city: draft.city,
+          neighbourhood: draft.neighbourhood,
+          street: draft.street,
+          houseNumber: draft.houseNumber,
+          displayAddress: `${draft.street} ${draft.houseNumber}, ${draft.neighbourhood}, ${draft.city}`,
+          hasExactAddress: Boolean(draft.houseNumber),
+          price: draft.price,
+          sqm: draft.sqm,
+          rooms: draft.rooms,
+          floor: draft.floor,
+          starred: draft.starred,
+          description: draft.description,
+          llm: draft.llm,
+          gov: {
+            status: 'verified',
+            parcelKey: '6123/45',
+            buildingYearMin: 1968,
+            ageClass: 'verified_old',
+            gisStatus: 'approved',
+            gisComplex: { name: 'מתחם הרא"ה' }
+          }
+        };
+        const others = drUi.getState().listings.filter((l) => l.canonicalId !== cid);
+        return {
+          ok: true,
+          canonicalId: cid,
+          listing: saved,
+          listings: [saved, ...others]
+        };
+      },
+      onDeleteListing: async (cid) => {
+        deleteCalls.push(cid);
+        return {
+          ok: true,
+          removedCount: 1,
+          listings: drUi.getState().listings.filter((l) => l.canonicalId !== cid)
+        };
+      }
+    });
+
+    drUi.init();
+    drUi.hydrate({
+      rankerMeta: {
+        searchCity: 'רמת גן',
+        searchCityCode: 8600,
+        searchNeighbourhoods: ['מרכז העיר א'],
+        cityBenchmarks: { 'רמת גן': 42000 }
+      },
+      listings: [
+        {
+          canonicalId: 'yad2:existing1',
+          sourceId: 'existing1',
+          sourceType: 'yad2',
+          sourceLabel: 'יד2',
+          city: 'רמת גן',
+          neighbourhood: 'מרכז העיר א',
+          street: 'ביאליק',
+          houseNumber: '12',
+          price: 2100000,
+          sqm: 72,
+          rooms: 3
+        }
+      ]
+    });
+
+    // 1. Open modal & paste broker text
+    drUi.openManualIntakeModal('');
+    expect(doc.getElementById('dr-intake-modal')?.classList.contains('hidden')).toBe(false);
+    /** @type {HTMLTextAreaElement} */ (doc.getElementById('dr-intake-text')).value = 'למכירה ברחוב הרא"ה רמת גן 3 חדרים 74 מ"ר 2.18 מיליון';
+    await drUi.extractManualIntakeDraft();
+
+    // Step 2 displays amber missing houseNumber alert & duplicate warning
+    expect(doc.getElementById('dr-intake-step-2')?.classList.contains('hidden')).toBe(false);
+    expect(doc.getElementById('dr-intake-missing-banner')?.textContent).toContain('מספר בית');
+    expect(doc.getElementById('dr-intake-duplicates-banner')?.textContent).toContain('הרא"ה 184');
+
+    // 2. User fills missing houseNumber -> missing alert disappears, then commits
+    const houseInp = /** @type {HTMLInputElement} */ (doc.getElementById('dr-intake-house-number'));
+    houseInp.value = '184';
+    houseInp.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    expect(doc.getElementById('dr-intake-missing-banner')?.classList.contains('hidden')).toBe(true);
+
+    await drUi.commitManualIntakeDraft();
+    expect(commitCalls).toHaveLength(1);
+    expect(commitCalls[0].houseNumber).toBe('184');
+    expect(doc.getElementById('dr-intake-modal')?.classList.contains('hidden')).toBe(true);
+
+    // 3. Auto-switches scope so the new מרום נווה manual listing is visible & selected in Inspector
+    expect(drUi.getState().selectedCanonicalId).toBe('manual:broker_184');
+    expect(doc.getElementById('dr-inspector-panel')?.textContent).toContain('מקור: מתווך (רימקס)');
+    expect(doc.getElementById('dr-inspector-panel')?.textContent).toContain('ערוך פרטים');
+    expect(doc.getElementById('dr-inspector-panel')?.textContent).toContain('מחק מודעה');
+    expect(doc.getElementById('dr-table-body')?.textContent).toContain('ידני');
+    expect(doc.getElementById('dr-flt-count-manual')?.textContent).toBe('1');
+
+    // 4. Filter by "ידניות" shows only the manual listing
+    drUi.setFilter('manual');
+    expect(doc.getElementById('dr-table-body')?.querySelectorAll('tr').length).toBe(1);
+    expect(doc.getElementById('dr-table-body')?.textContent).toContain('הרא"ה 184');
+
+    // 5. Re-edit opens Step 2 directly with existing canonicalId preserved
+    drUi.openManualIntakeModal('manual:broker_184');
+    expect(doc.getElementById('dr-intake-step-2')?.classList.contains('hidden')).toBe(false);
+    /** @type {HTMLInputElement} */ (doc.getElementById('dr-intake-price')).value = '2090000';
+    await drUi.commitManualIntakeDraft();
+    expect(commitCalls).toHaveLength(2);
+    expect(commitCalls[1].canonicalId).toBe('manual:broker_184');
+    expect(commitCalls[1].price).toBe(2090000);
+
+    // 6. Delete removes the manual listing cleanly
+    const deleted = await drUi.deleteSingleListing('manual:broker_184');
+    expect(deleted).toBe(true);
+    expect(deleteCalls).toEqual(['manual:broker_184']);
+    expect(drUi.getState().listings.some((l) => l.canonicalId === 'manual:broker_184')).toBe(false);
+
+    drUi.destroy();
+  });
 });

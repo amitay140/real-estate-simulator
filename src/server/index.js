@@ -18,6 +18,7 @@ import { createServerLogger } from './logger.js';
 import { createAppDb } from './db.js';
 import { createEnrichService } from './enrich-service.js';
 import { createAgyPool } from './agy-pool.js';
+import { createManualIntakeService } from './manual-intake-service.js';
 import { createYad2Collector } from './yad2-collector.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createAgyLocationReconciler } from './agy-location-reconciler.js';
@@ -378,6 +379,16 @@ export function createAppServer(options = {}) {
     rootDir,
     ...llmSharedOpts
   });
+  const manualIntakeService = opts.manualIntakeService || createManualIntakeService({
+    db,
+    enrichService,
+    logger,
+    rootDir,
+    ...(opts.intakeFetchImpl ? { fetchImpl: opts.intakeFetchImpl } : {}),
+    ...(opts.intakeLookupImpl ? { lookupImpl: opts.intakeLookupImpl } : {}),
+    ...(opts.allowPrivateIntakeUrls ? { allowPrivateUrls: true } : {}),
+    ...llmSharedOpts
+  });
   const gitInspector = opts.gitInspector || createGitInspector({ rootDir, logger });
   const locationStore = opts.locationStore || createYad2LocationStore({
     rootDir,
@@ -671,6 +682,53 @@ export function createAppServer(options = {}) {
           scoped: isScoped
         });
         sendJson(res, 200, { ok: true, removedCount: delRes.removedCount, searchMeta: delRes.searchMeta || {} });
+        return;
+      }
+
+      if (method === 'DELETE' && pathname.startsWith('/api/listings/') && pathname.indexOf('/', '/api/listings/'.length) === -1) {
+        const rawIdPart = pathname.slice('/api/listings/'.length);
+        let canonicalId = '';
+        try {
+          canonicalId = decodeURIComponent(rawIdPart);
+        } catch (decErr) {
+          logger.debug('server', 'invalid_delete_id_encoding', { pathname, error: decErr?.message || String(decErr) });
+          sendJson(res, 400, { ok: false, error: 'Invalid listing ID encoding' });
+          return;
+        }
+        if (!canonicalId) {
+          sendJson(res, 400, { ok: false, error: 'Missing listing ID' });
+          return;
+        }
+        const delRes = typeof db.deleteListing === 'function'
+          ? db.deleteListing(canonicalId)
+          : db.clearListings({ canonicalIds: [canonicalId] });
+        if (!delRes || Number(delRes.removedCount || 0) === 0) {
+          sendJson(res, 404, { ok: false, error: 'Listing not found' });
+          return;
+        }
+        logger.info('server', 'listing_deleted', { canonicalId });
+        sendJson(res, 200, { ok: true, canonicalId, removedCount: delRes.removedCount, listings: db.getListings() });
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/listings/intake/fetch-url') {
+        const body = await readJsonBody(req);
+        const resFetch = await manualIntakeService.fetchUrlReadableText(body?.url || '');
+        sendJson(res, resFetch.ok ? 200 : 422, resFetch);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/listings/intake/extract') {
+        const body = await readJsonBody(req);
+        const resExt = await manualIntakeService.extractDraft(body || {});
+        sendJson(res, resExt.ok ? 200 : 422, resExt);
+        return;
+      }
+
+      if (method === 'POST' && pathname === '/api/listings/intake/commit') {
+        const body = await readJsonBody(req);
+        const resCommit = await manualIntakeService.commitDraft(body || {});
+        sendJson(res, resCommit.ok ? 200 : 400, resCommit);
         return;
       }
 

@@ -272,6 +272,11 @@ export function createAppDb(options = {}) {
       if (llm) base.llm = llm;
     }
     if (!base.canonicalId) base.canonicalId = row.canonical_id;
+    const isManual = base.sourceType === 'manual' || String(base.canonicalId || '').startsWith('manual:') || base.feedBucket === 'manual';
+    base.sourceType = isManual ? 'manual' : 'yad2';
+    if (!base.sourceLabel) {
+      base.sourceLabel = isManual ? 'מתווך / ידני' : 'יד2';
+    }
     return base;
   }
 
@@ -508,6 +513,7 @@ export function createAppDb(options = {}) {
         const cid = String(row.canonical_id || '');
         if (!cid) continue;
         const rawObj = safeJsonParse(row.raw_json, {}) || {};
+        if (cid.startsWith('manual:') || rawObj.sourceType === 'manual') continue;
         if (rawObj.listingStatus === 'delisted') continue;
         const keys = Array.isArray(rawObj.sourceSearchKeys) ? rawObj.sourceSearchKeys : [];
         if (!keys.includes(key)) continue;
@@ -525,6 +531,19 @@ export function createAppDb(options = {}) {
         stmtUpdateListingRaw.run(JSON.stringify(rawObj), ts, cid);
       }
       return { missedCount, delistedIds };
+    });
+  }
+
+  /**
+   * Deletes a single listing by canonicalId.
+   * @param {string} canonicalId
+   */
+  function deleteListing(canonicalId) {
+    const id = String(canonicalId || '').trim();
+    if (!id) return { ok: false, removedCount: 0 };
+    return runTransaction(() => {
+      const res = stmtDeleteListingById.run(id);
+      return { ok: Number(res.changes || 0) > 0, removedCount: Number(res.changes || 0) };
     });
   }
 
@@ -730,6 +749,7 @@ export function createAppDb(options = {}) {
     setListingStarred,
     markListingDelisted,
     applyFullSweepAbsence,
+    deleteListing,
     clearListings,
     parcelCacheAdapter,
     gisCacheAdapter,

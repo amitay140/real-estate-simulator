@@ -320,10 +320,16 @@ export function normalizeListing(raw, options = {}) {
   ].filter(Boolean).join(', ');
 
   const askingPpsqm = price > 0 && sqm > 0 ? price / sqm : 0;
+  const rawSourceType = trimStr(raw.sourceType).toLowerCase();
+  const inferredManual = rawSourceType === 'manual' || canonicalId.startsWith('manual:') || trimStr(raw.feedBucket) === 'manual';
+  const sourceType = inferredManual ? 'manual' : 'yad2';
+  const sourceLabel = trimStr(raw.sourceLabel) || (sourceType === 'manual' ? 'מתווך / ידני' : 'יד2');
 
   return {
     canonicalId,
     sourceId,
+    sourceType,
+    sourceLabel,
     url,
     city,
     neighbourhood,
@@ -408,6 +414,8 @@ function computeSnapshotMetrics(record) {
     missedFullSweeps: Math.max(0, Math.round(Number(record.missedFullSweeps) || 0)),
     sourceSearchKeys: normalizeSourceSearchKeys(record.sourceSearchKeys),
     starred: Boolean(record.starred),
+    sourceType: record.sourceType === 'manual' || String(record.canonicalId || '').startsWith('manual:') ? 'manual' : 'yad2',
+    sourceLabel: trimStr(record.sourceLabel) || (record.sourceType === 'manual' || String(record.canonicalId || '').startsWith('manual:') ? 'מתווך / ידני' : 'יד2'),
     feedBucket: record.feedBucket || 'unknown',
     isBoosted: Boolean(record.isBoosted),
     yad2UpdatedAt: record.yad2UpdatedAt || ''
@@ -494,14 +502,37 @@ export function mergeListingSnapshots(existingListings, incomingRawListings, opt
 
       existing.description = effectiveDesc;
       existing.descriptionHash = effectiveDesc ? computeDescriptionHash(effectiveDesc) : (existing.descriptionHash || '');
-      if (norm.url) existing.url = norm.url;
-      if (norm.street && norm.houseNumber) {
-        existing.street = norm.street;
-        existing.houseNumber = norm.houseNumber;
-        existing.hasExactAddress = norm.hasExactAddress;
-        existing.displayAddress = norm.displayAddress;
+      const isManualEdit = norm.sourceType === 'manual' || existing.sourceType === 'manual';
+      if (isManualEdit) {
+        existing.sourceType = 'manual';
+        if (norm.sourceLabel) existing.sourceLabel = norm.sourceLabel;
+        if (rawIn && Object.prototype.hasOwnProperty.call(rawIn, 'url')) existing.url = norm.url;
+        if (norm.city) existing.city = norm.city;
+        if (rawIn && Object.prototype.hasOwnProperty.call(rawIn, 'street')) existing.street = norm.street;
+        if (rawIn && Object.prototype.hasOwnProperty.call(rawIn, 'houseNumber')) existing.houseNumber = norm.houseNumber;
+        if (rawIn && Object.prototype.hasOwnProperty.call(rawIn, 'neighbourhood')) existing.neighbourhood = norm.neighbourhood;
+        if (rawIn && Object.prototype.hasOwnProperty.call(rawIn, 'floor')) existing.floor = norm.floor;
+        if (rawIn && (Object.prototype.hasOwnProperty.call(rawIn, 'monthlyRent') || Object.prototype.hasOwnProperty.call(rawIn, 'monthlyRentEstimate'))) {
+          existing.monthlyRentEstimate = norm.monthlyRentEstimate;
+        }
+        existing.hasExactAddress = Boolean(existing.city && existing.street && existing.houseNumber);
+        existing.displayAddress = [
+          (existing.street + (existing.houseNumber ? ' ' + existing.houseNumber : '')).trim(),
+          existing.neighbourhood,
+          existing.city
+        ].filter(Boolean).join(', ') || norm.displayAddress;
+      } else {
+        if (!existing.sourceType) existing.sourceType = norm.sourceType || 'yad2';
+        if (!existing.sourceLabel) existing.sourceLabel = norm.sourceLabel || 'יד2';
+        if (norm.url) existing.url = norm.url;
+        if (norm.street && norm.houseNumber) {
+          existing.street = norm.street;
+          existing.houseNumber = norm.houseNumber;
+          existing.hasExactAddress = norm.hasExactAddress;
+          existing.displayAddress = norm.displayAddress;
+        }
+        if (norm.neighbourhood && !existing.neighbourhood) existing.neighbourhood = norm.neighbourhood;
       }
-      if (norm.neighbourhood && !existing.neighbourhood) existing.neighbourhood = norm.neighbourhood;
       if (norm.llm) existing.llm = norm.llm;
       if (norm.gov && !existing.gov) existing.gov = norm.gov;
 

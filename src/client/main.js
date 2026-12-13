@@ -366,6 +366,24 @@ export function bootstrapClientApp(options = {}) {
     onToggleListingStar: apiClient
       ? (canonicalId, starred) => apiClient.toggleListingStar(canonicalId, starred)
       : undefined,
+    onFetchManualIntakeUrl: apiClient
+      ? (url) => apiClient.fetchManualIntakeUrl(url)
+      : undefined,
+    onExtractManualIntake: apiClient
+      ? (payload) => apiClient.extractManualIntake(payload)
+      : undefined,
+    onCommitManualIntake: apiClient
+      ? (payload) => {
+          listingsMutationSeq++;
+          return apiClient.commitManualIntake(payload);
+        }
+      : undefined,
+    onDeleteListing: apiClient
+      ? (canonicalId) => {
+          listingsMutationSeq++;
+          return apiClient.deleteListing(canonicalId);
+        }
+      : undefined,
     onRefreshYad2Watchlist: apiClient
       ? (wlOpts) => apiClient.runYad2WatchlistRefresh(wlOpts)
       : undefined
@@ -473,6 +491,10 @@ export function bootstrapClientApp(options = {}) {
 
       if (target && target.id === 'dr-explain-modal') {
         dealRankerUI.closeListingExplain();
+        return;
+      }
+      if (target && target.id === 'dr-intake-modal') {
+        dealRankerUI.closeManualIntakeModal();
         return;
       }
       if (target && target.id === 'dr-human-gate-modal') {
@@ -704,6 +726,33 @@ export function bootstrapClientApp(options = {}) {
         case 'ranker-toggle-star':
           void dealRankerUI.toggleListingStar(actionEl.dataset.canonicalId || '');
           break;
+        case 'ranker-open-intake':
+          dealRankerUI.openManualIntakeModal('');
+          break;
+        case 'ranker-close-intake':
+          dealRankerUI.closeManualIntakeModal();
+          break;
+        case 'ranker-intake-fetch-url':
+          void dealRankerUI.fetchManualIntakeUrl();
+          break;
+        case 'ranker-intake-extract':
+          void dealRankerUI.extractManualIntakeDraft();
+          break;
+        case 'ranker-intake-manual-form':
+          dealRankerUI.openManualIntakeDirectForm();
+          break;
+        case 'ranker-intake-back':
+          dealRankerUI.goBackManualIntakeStep1();
+          break;
+        case 'ranker-intake-commit':
+          void dealRankerUI.commitManualIntakeDraft();
+          break;
+        case 'ranker-edit-manual':
+          dealRankerUI.openManualIntakeModal(actionEl.dataset.canonicalId || '');
+          break;
+        case 'ranker-delete-listing':
+          void dealRankerUI.deleteSingleListing(actionEl.dataset.canonicalId || '');
+          break;
         case 'complexes-load':
           void complexExplorerUI.loadComplexes();
           break;
@@ -874,6 +923,10 @@ export function bootstrapClientApp(options = {}) {
     const explainModal = doc?.getElementById('dr-explain-modal');
     if (explainModal && !explainModal.classList.contains('hidden')) {
       dealRankerUI.closeListingExplain();
+    }
+    const intakeModal = doc?.getElementById('dr-intake-modal');
+    if (intakeModal && !intakeModal.classList.contains('hidden')) {
+      dealRankerUI.closeManualIntakeModal();
     }
     if (dealRankerUI.isHumanGateModalOpen?.() && !dealRankerUI.isHumanGateCanvasFocused?.()) {
       dealRankerUI.minimizeHumanGateModal();

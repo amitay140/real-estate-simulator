@@ -861,6 +861,9 @@
         <button id="dr-btn-collect-yad2" type="button" data-action="ranker-start-collect" class="px-3.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition whitespace-nowrap">
           הפעל סורק יד2
         </button>
+        <button id="dr-btn-open-intake" type="button" data-action="ranker-open-intake" class="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/45 text-cyan-200 font-semibold transition whitespace-nowrap" title="הדבק הודעת מתווך או קישור לאימות GIS וחיתום על דירה בודדת">
+          + קלוט מודעה
+        </button>
         <button id="dr-btn-stop-collect" type="button" data-action="ranker-stop-collect" class="hidden px-3 py-1.5 rounded-lg bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-200 font-semibold transition whitespace-nowrap">
           עצור סורק
         </button>
@@ -1245,6 +1248,9 @@
           <button id="dr-flt-watchlist" type="button" data-action="ranker-set-filter" data-filter="watchlist" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">
             במעקב <span id="dr-flt-count-watchlist" class="mr-1 text-[10.5px] text-indigo-300 font-bold">0</span>
           </button>
+          <button id="dr-flt-manual" type="button" data-action="ranker-set-filter" data-filter="manual" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">
+            ידניות <span id="dr-flt-count-manual" class="mr-1 text-[10.5px] text-cyan-300 font-bold">0</span>
+          </button>
           <button id="dr-flt-old" type="button" data-action="ranker-set-filter" data-filter="old" class="px-2.5 py-1 rounded-md text-xs font-medium text-slate-400 hover:text-white transition">
             ישנות <span id="dr-flt-count-old" class="mr-1 text-[10.5px] text-slate-500 font-bold">0</span>
           </button>
@@ -1441,6 +1447,205 @@
       </div>
     </div>
   </section>
+
+  <div id="dr-intake-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+    <div class="terminal-card rounded-2xl border border-[#2b3040] bg-[#0d0e12] w-full max-w-3xl max-h-[92vh] flex flex-col overflow-hidden shadow-2xl text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 border-b border-[#22252f] bg-[#13151c]">
+        <div class="flex flex-wrap items-center gap-2">
+          <div id="dr-intake-modal-title" class="text-sm font-bold text-white">קליטת מודעה ידנית / מתווך</div>
+          <span id="dr-intake-step-badge" class="px-2 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[10.5px] font-semibold">שלב 1 מתוך 2 · הזנת טקסט או קישור</span>
+        </div>
+        <button id="dr-btn-close-intake" type="button" data-action="ranker-close-intake" class="px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white text-[11px] font-medium transition">
+          סגור (Esc)
+        </button>
+      </div>
+
+      <div class="p-5 overflow-y-auto space-y-3.5">
+        <div id="dr-intake-feedback" class="hidden rounded-lg px-3 py-2 text-[11.5px] border"></div>
+
+        <!-- Step 1: Paste Broker Text or URL -->
+        <div id="dr-intake-step-1" class="space-y-3.5">
+          <div>
+            <label for="dr-intake-url" class="block text-slate-400 mb-1 text-[11px]">קישור למודעה (אופציונלי — אתר תיווך / משרד / יד2)</label>
+            <div class="flex flex-wrap sm:flex-nowrap gap-2">
+              <input id="dr-intake-url" type="url" dir="ltr" placeholder="https://www.remax-israel.com/..."
+                class="flex-1 bg-[#0a0b0f] border border-[#262a36] focus:border-indigo-500 rounded-lg px-3 py-2 text-xs text-slate-100 placeholder-slate-500 outline-none transition" />
+              <button id="dr-btn-intake-fetch-url" type="button" data-action="ranker-intake-fetch-url"
+                class="px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-200 font-semibold text-xs whitespace-nowrap transition">
+                שלוף טקסט מהקישור
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <label for="dr-intake-text" class="block text-slate-400 mb-1 text-[11px]">טקסט המודעה / הודעת המתווך (אפשר להדביק מוואטסאפ או מאתר, ולהוסיף הערות שלך)</label>
+            <textarea id="dr-intake-text" rows="6" placeholder="לדוגמה: למכירה ברחוב הרא&quot;ה 184 רמת גן, 3 חדרים 74 מ&quot;ר קומה 2 ללא מעלית, מושכרת ב-5,600 ש&quot;ח, בניין בחתימות לפינוי בינוי עם אזורים (+15 מ&quot;ר). מחיר מבוקש 2.18 מיליון..."
+              class="w-full bg-[#0a0b0f] border border-[#262a36] focus:border-indigo-500 rounded-lg px-3 py-2.5 text-xs text-slate-100 placeholder-slate-500 outline-none leading-relaxed transition"></textarea>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#22252f]">
+            <span class="text-[11px] text-slate-500">חילוץ שדות + זיהוי טענות פ"ב ודגלים אדומים בקריאת LLM אחת, ואז עריכה בעיניים לפני אימות GIS.</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="dr-btn-intake-manual-form" type="button" data-action="ranker-intake-manual-form"
+                class="px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white font-semibold transition">
+                מלא ידנית ללא LLM
+              </button>
+              <button id="dr-btn-intake-extract" type="button" data-action="ranker-intake-extract"
+                class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
+                חלץ פרטים לבדיקה
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Step 2: Human Eyeball Validation & Edit -->
+        <div id="dr-intake-step-2" class="hidden space-y-3.5">
+          <div id="dr-intake-missing-banner" class="hidden rounded-lg bg-amber-500/10 border border-amber-500/40 px-3 py-2 text-[11.5px] text-amber-200 leading-snug"></div>
+          <div id="dr-intake-duplicates-banner" class="hidden rounded-lg bg-indigo-500/10 border border-indigo-500/40 px-3 py-2 text-[11.5px] text-indigo-200 leading-snug"></div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+            <div>
+              <label for="dr-intake-city" class="block text-slate-400 mb-1 text-[11px]">עיר *</label>
+              <input id="dr-intake-city" list="dr-search-cities-datalist" type="text" placeholder="רמת גן"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-street" class="block text-slate-400 mb-1 text-[11px]">רחוב *</label>
+              <input id="dr-intake-street" type="text" placeholder="הרא&quot;ה"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-house-number" class="block text-slate-400 mb-1 text-[11px]">מספר בית (נדרש ל-GIS)</label>
+              <input id="dr-intake-house-number" type="text" placeholder="184"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-neighbourhood" class="block text-slate-400 mb-1 text-[11px]">שכונה</label>
+              <input id="dr-intake-neighbourhood" type="text" placeholder="אופציונלי"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium outline-none" />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-2.5">
+            <div>
+              <label for="dr-intake-price" class="block text-slate-400 mb-1 text-[11px]">מחיר מבוקש (₪) *</label>
+              <input id="dr-intake-price" type="number" min="0" step="10000" placeholder="2180000"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-sqm" class="block text-slate-400 mb-1 text-[11px]">שטח בנוי (מ"ר) *</label>
+              <input id="dr-intake-sqm" type="number" min="15" max="600" step="1" placeholder="74"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-rooms" class="block text-slate-400 mb-1 text-[11px]">חדרים *</label>
+              <input id="dr-intake-rooms" type="number" min="1" max="12" step="0.5" placeholder="3"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-floor" class="block text-slate-400 mb-1 text-[11px]">קומה</label>
+              <input id="dr-intake-floor" type="number" min="-1" max="60" step="1" placeholder="2"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+          </div>
+
+          <div id="dr-intake-live-preview" class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#0a0b0f] border border-[#22252f] px-3 py-1.5 text-[11px] tnum"></div>
+
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+            <div>
+              <label for="dr-intake-source-label" class="block text-slate-400 mb-1 text-[11px]">מקור / שם מתווך</label>
+              <input id="dr-intake-source-label" type="text" placeholder="מתווך / רימקס"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-medium outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-rent" class="block text-slate-400 mb-1 text-[11px]">שכירות חודשית (₪, אופציונלי)</label>
+              <input id="dr-intake-rent" type="number" min="0" step="100" placeholder="5600"
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-white font-semibold tnum outline-none" />
+            </div>
+            <div>
+              <label for="dr-intake-edit-url" class="block text-slate-400 mb-1 text-[11px]">קישור מקור (אופציונלי)</label>
+              <input id="dr-intake-edit-url" type="url" dir="ltr" placeholder="https://..."
+                class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-slate-200 outline-none" />
+            </div>
+          </div>
+
+          <div>
+            <label for="dr-intake-description" class="block text-slate-400 mb-1 text-[11px]">תיאור נקי לשמירה</label>
+            <textarea id="dr-intake-description" rows="2" class="w-full bg-[#0a0b0f] border border-[#262a36] rounded-lg px-2.5 py-1.5 text-slate-200 outline-none leading-snug"></textarea>
+          </div>
+
+          <div id="dr-intake-llm-box" class="rounded-xl bg-[#0a0b0f] border border-indigo-500/30 p-3 space-y-2.5">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <span class="font-semibold text-indigo-300 text-[11.5px]">טענות המודעה וניתוח LLM (ניתן לעדכון לפני אימות)</span>
+              <span id="dr-intake-provider-pill" class="text-[10.5px] text-slate-400 tnum"></span>
+            </div>
+            <div class="grid grid-cols-2 md:grid-cols-4 gap-2">
+              <div>
+                <label for="dr-intake-pb-stage" class="block text-slate-500 mb-0.5 text-[10.5px]">שלב פ"ב נטען</label>
+                <select id="dr-intake-pb-stage" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-slate-200 outline-none">
+                  <option value="none">ללא אזכור פ"ב</option>
+                  <option value="early_talk">דיבורים ראשוניים</option>
+                  <option value="signatures">איסוף חתימות</option>
+                  <option value="developer_selected">יזם נבחר</option>
+                  <option value="deposited">תב"ע בהפקדה</option>
+                  <option value="approved">טוען: מאושר</option>
+                  <option value="permit_soon">טוען: לקראת היתר</option>
+                </select>
+              </div>
+              <div>
+                <label for="dr-intake-extra-sqm" class="block text-slate-500 mb-0.5 text-[10.5px]">תוספת מ"ר נטענת</label>
+                <input id="dr-intake-extra-sqm" type="number" min="0" max="80" step="1" placeholder="—"
+                  class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-white tnum outline-none" />
+              </div>
+              <div>
+                <label for="dr-intake-developer" class="block text-slate-500 mb-0.5 text-[10.5px]">יזם נטען</label>
+                <input id="dr-intake-developer" type="text" placeholder="—"
+                  class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-white outline-none" />
+              </div>
+              <div>
+                <label for="dr-intake-condition" class="block text-slate-500 mb-0.5 text-[10.5px]">מצב הנכס</label>
+                <select id="dr-intake-condition" class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-slate-200 outline-none">
+                  <option value="unknown">לא צוין</option>
+                  <option value="renovated">משופצת</option>
+                  <option value="livable">שמורה / למגורים</option>
+                  <option value="needs_renovation">לשיפוץ</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 gap-2">
+              <div>
+                <label for="dr-intake-red-flags" class="block text-slate-500 mb-0.5 text-[10.5px]">דגלים אדומים (מופרדים בפסיק)</label>
+                <input id="dr-intake-red-flags" type="text" placeholder="ללא מעלית, תיווך..."
+                  class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-rose-200 outline-none" />
+              </div>
+              <div>
+                <label for="dr-intake-summary" class="block text-slate-500 mb-0.5 text-[10.5px]">תקציר שורה אחת</label>
+                <input id="dr-intake-summary" type="text" placeholder="תקציר המודעה..."
+                  class="w-full bg-[#13151c] border border-[#262a36] rounded-md px-2 py-1 text-[11px] text-slate-200 outline-none" />
+              </div>
+            </div>
+          </div>
+
+          <div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#22252f]">
+            <label class="inline-flex items-center gap-1.5 text-slate-300 cursor-pointer select-none">
+              <input id="dr-intake-starred" type="checkbox" checked class="rounded bg-[#0a0b0f] border-[#2e3344] text-indigo-500" />
+              <span>סמן אוטומטית ב"במעקב" (Watchlist)</span>
+            </label>
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="dr-btn-intake-back" type="button" data-action="ranker-intake-back"
+                class="px-3 py-2 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-[#272b38] text-slate-300 hover:text-white font-semibold transition">
+                חזור לטקסט
+              </button>
+              <button id="dr-btn-intake-commit" type="button" data-action="ranker-intake-commit"
+                class="px-4 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold transition">
+                אמת GIS ודרג דירה
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
 
   <div id="dr-explain-modal" class="hidden fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
     <div class="terminal-card rounded-2xl border border-[#2b3040] bg-[#0d0e12] w-full max-w-4xl max-h-[90vh] flex flex-col overflow-hidden shadow-2xl">

@@ -1428,7 +1428,8 @@ export function createYad2Collector(options = {}) {
       let precomputedWatchlistTargets = null;
       if (job.jobType === 'watchlist_refresh') {
         const uwCfg = buildCollectorUnderwritingConfig();
-        const storedForWl = canAccessDb() ? db.getListings() : [];
+        const storedForWl = (canAccessDb() ? db.getListings() : [])
+          .filter((item) => item && item.sourceType !== 'manual' && !String(item.canonicalId || '').startsWith('manual:'));
         const scoredForWl = scoreAndRankListings(storedForWl, uwCfg);
         const explicitIds = Array.isArray(job.watchlistTarget?.canonicalIds) && job.watchlistTarget.canonicalIds.length > 0
           ? new Set(job.watchlistTarget.canonicalIds.map((x) => String(x || '').trim()).filter(Boolean))

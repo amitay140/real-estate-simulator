@@ -34,10 +34,10 @@ export function createApiClient(options = {}) {
       return null;
     });
     if (!resp.ok || !data || data.ok === false) {
-      const msg = (data && data.error) || `HTTP ${resp.status} on ${method} ${route}`;
+      const msg = (data && (data.error || data.messageHe)) || `HTTP ${resp.status} on ${method} ${route}`;
       throw Object.assign(new Error(msg), {
         status: resp.status,
-        code: data?.code || null,
+        code: data?.code || data?.blockedReason || null,
         data
       });
     }
@@ -216,6 +216,22 @@ export function createApiClient(options = {}) {
       listings: streamRes.listings,
       scorecard: streamRes.scorecard
     };
+  }
+
+  function deleteListing(canonicalId) {
+    return requestJson('DELETE', `/api/listings/${encodeURIComponent(String(canonicalId || ''))}`);
+  }
+
+  function fetchManualIntakeUrl(url) {
+    return requestJson('POST', '/api/listings/intake/fetch-url', { url });
+  }
+
+  function extractManualIntake(payload = {}) {
+    return requestJson('POST', '/api/listings/intake/extract', payload);
+  }
+
+  function commitManualIntake(payload = {}) {
+    return requestJson('POST', '/api/listings/intake/commit', payload);
   }
 
   function getAgyStatus() {
@@ -519,6 +535,10 @@ export function createApiClient(options = {}) {
     saveState,
     saveRankerMeta,
     upsertListings,
+    deleteListing,
+    fetchManualIntakeUrl,
+    extractManualIntake,
+    commitManualIntake,
     clearListings,
     clearCaches,
     verifyListings,

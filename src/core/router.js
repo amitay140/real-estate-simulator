@@ -13,7 +13,7 @@
 
 export const VALID_WORKSPACES = ['simulator', 'market', 'ranker', 'complexes', 'guide'];
 export const VALID_MARKET_MODES = ['live', 'csv', 'inspector'];
-export const VALID_RANKER_FILTERS = ['all', 'watchlist', 'old', 'gis', 'winners', 'drops'];
+export const VALID_RANKER_FILTERS = ['all', 'watchlist', 'manual', 'old', 'gis', 'winners', 'drops'];
 export const VALID_RANKER_DRAWERS = ['collector', 'underwriting', 'llm'];
 export const VALID_SIM_DRAWERS = ['capital', 'advanced'];
 export const VALID_GUIDE_SECTIONS = ['overview', 'pb-israel', 'ws3-ranker', 'ws4-complexes'];

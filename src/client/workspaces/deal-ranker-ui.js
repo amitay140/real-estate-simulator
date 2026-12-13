@@ -8,6 +8,12 @@
 import { createLiveStatusBanner, setButtonBusy } from '../status-progress.js';
 import { createHumanGateModal } from '../human-gate-modal.js';
 import { getCitySyncStatus, getCityUnmappedOverNames } from '../../core/yad2-locations.js';
+import {
+  buildListingFromManualDraft,
+  dryRunManualExtract,
+  findPotentialDuplicates,
+  normalizeManualIntakeDraft
+} from '../../core/manual-ad-intake.js';
 
 const DEFAULT_SEARCH_URL = 'https://www.yad2.co.il/realestate/forsale?property=1&multiNeighborhood=1477&priceOnly=1';
 
@@ -1097,7 +1103,7 @@ export function createDealRankerUI(deps = {}) {
    */
   function setFilter(filterKey, opts = {}) {
     rankerState.filter = filterKey || 'all';
-    const keys = ['all', 'watchlist', 'old', 'gis', 'winners', 'drops'];
+    const keys = ['all', 'watchlist', 'manual', 'old', 'gis', 'winners', 'drops'];
     keys.forEach((k) => {
       const btn = getEl(`dr-flt-${k}`);
       if (!btn) return;
@@ -2288,6 +2294,10 @@ export function createDealRankerUI(deps = {}) {
     const gradeLabel = s.dealGrade === 'Disqualified' ? 'פסול' : (s.dealGrade || '—');
     const gradeCls = gradeStyles[s.dealGrade] || gradeStyles.D;
 
+    const isManualSource = item.sourceType === 'manual' || String(item.canonicalId || '').startsWith('manual:');
+    const sourceBadge = isManualSource
+      ? `<span class="px-1.5 py-0.5 rounded bg-cyan-500/15 border border-cyan-500/40 text-cyan-200 text-[10px] font-semibold">מקור: ${escHtml(item.sourceLabel || 'מתווך / ידני')}</span>`
+      : `<span class="px-1.5 py-0.5 rounded bg-[#181b24] border border-[#272b38] text-slate-400 text-[10px] font-medium">מקור: ${escHtml(item.sourceLabel || 'יד2')}</span>`;
     const rankBadge = topRank
       ? `<span class="px-1.5 py-0.5 rounded border text-[10px] font-bold tnum ${topRank <= 2 ? 'bg-emerald-500/20 border-emerald-500/45 text-emerald-300' : 'bg-indigo-500/20 border-indigo-500/45 text-indigo-200'}">#${topRank}</span>`
       : '';
@@ -2402,8 +2412,9 @@ export function createDealRankerUI(deps = {}) {
       : (!item.disqualified ? '<div class="text-[11px] text-emerald-300">ללא דגלי סיכון מיוחדים</div>' : '');
 
     const nextStepText = topPick?.nextStepHe || buildFallbackNextStep(item);
+    const sourceLinkLabel = item.url && /(?:^|\.)yad2\.co\.il/i.test(String(item.url)) ? 'יד2 ↗' : 'קישור מקור ↗';
     const links = [
-      item.url ? `<a href="${escHtml(item.url)}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:text-white underline">יד2 ↗</a>` : '',
+      item.url ? `<a href="${escHtml(item.url)}" target="_blank" rel="noopener noreferrer" class="text-slate-300 hover:text-white underline">${sourceLinkLabel}</a>` : '',
       g.govMapUrl ? `<a href="${escHtml(g.govMapUrl)}" target="_blank" rel="noopener noreferrer" class="text-indigo-300 hover:underline">GovMap ↗</a>` : '',
       g.gisComplex?.mavatUrl ? `<a href="${escHtml(g.gisComplex.mavatUrl)}" target="_blank" rel="noopener noreferrer" class="text-emerald-300 hover:underline">מבא"ת ↗</a>` : ''
     ].filter(Boolean).join(' · ');
@@ -2418,6 +2429,7 @@ export function createDealRankerUI(deps = {}) {
           <div class="flex flex-wrap items-center gap-1">
             ${rankBadge}
             <span class="inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-bold ${gradeCls}">ציון ${escHtml(gradeLabel)}</span>
+            ${sourceBadge}
             ${silentAlphaBadge}
             ${watchBadge}
             ${delistedBadge}
@@ -2484,6 +2496,16 @@ export function createDealRankerUI(deps = {}) {
             ${item.starred ? 'במעקב' : 'סמן למעקב'}
           </button>
         </div>
+        ${isManualSource ? `<div class="flex gap-1.5">
+          <button type="button" data-action="ranker-edit-manual" data-canonical-id="${escHtml(item.canonicalId)}"
+            class="flex-1 px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-[#222633] border border-cyan-500/35 text-cyan-200 font-medium text-[11px] transition">
+            ערוך פרטים
+          </button>
+          <button type="button" data-action="ranker-delete-listing" data-canonical-id="${escHtml(item.canonicalId)}"
+            class="flex-1 px-2.5 py-1 rounded-lg bg-[#181b24] hover:bg-rose-500/15 border border-rose-500/35 text-rose-300 font-medium text-[11px] transition">
+            מחק מודעה
+          </button>
+        </div>` : ''}
         ${links ? `<div class="text-center text-[11px] pt-0.5">${links}</div>` : ''}
       </div>
     `;
@@ -2515,6 +2537,7 @@ export function createDealRankerUI(deps = {}) {
 
     const total = scored.length;
     const watchlistCount = scored.filter((l) => Boolean(l.starred)).length;
+    const manualCount = scored.filter((l) => l.sourceType === 'manual' || String(l.canonicalId || '').startsWith('manual:')).length;
     const oldCount = scored.filter((l) => !l.disqualified && l.gov?.ageClass === 'verified_old').length;
     const gisCount = scored.filter((l) => !l.disqualified && l.score?.isGisBacked).length;
     const winnersCount = scored.filter((l) => !l.disqualified && l.score?.irrSpreadPct !== null && l.score.irrSpreadPct >= 0).length;
@@ -2522,6 +2545,7 @@ export function createDealRankerUI(deps = {}) {
 
     setText('dr-flt-count-all', String(total));
     setText('dr-flt-count-watchlist', String(watchlistCount));
+    setText('dr-flt-count-manual', String(manualCount));
     setText('dr-flt-count-old', String(oldCount));
     setText('dr-flt-count-gis', String(gisCount));
     setText('dr-flt-count-winners', String(winnersCount));
@@ -2540,6 +2564,8 @@ export function createDealRankerUI(deps = {}) {
     let filtered = scored;
     if (rankerState.filter === 'watchlist') {
       filtered = scored.filter((l) => Boolean(l.starred));
+    } else if (rankerState.filter === 'manual') {
+      filtered = scored.filter((l) => l.sourceType === 'manual' || String(l.canonicalId || '').startsWith('manual:'));
     } else if (rankerState.filter === 'old') {
       filtered = scored.filter((l) => !l.disqualified && l.gov?.ageClass === 'verified_old');
     } else if (rankerState.filter === 'gis') {
@@ -2559,6 +2585,7 @@ export function createDealRankerUI(deps = {}) {
           item.houseNumber,
           item.neighbourhood,
           item.city,
+          item.sourceLabel,
           item.gov?.parcelKey,
           item.gov?.gisComplex?.name,
           item.gov?.gisComplex?.planName
@@ -2633,6 +2660,13 @@ export function createDealRankerUI(deps = {}) {
         + (Array.isArray(item.dataQualityWarnings) ? item.dataQualityWarnings.length : 0);
 
       const metaBadges = [];
+      const isRowManual = item.sourceType === 'manual' || String(item.canonicalId || '').startsWith('manual:');
+      if (isRowManual) {
+        const lbl = item.sourceLabel && item.sourceLabel !== 'ידני' && item.sourceLabel !== 'מתווך / ידני'
+          ? `ידני · ${escHtml(item.sourceLabel)}`
+          : 'ידני';
+        metaBadges.push(`<span class="text-cyan-300 font-semibold">${lbl}</span>`);
+      }
       if (item.isSilentGisAlpha) metaBadges.push('<span class="text-emerald-300 font-semibold">אלפא שקטה</span>');
       if (item.starred) metaBadges.push('<span class="text-indigo-300 font-semibold">במעקב</span>');
       if (item.listingStatus === 'delisted') metaBadges.push('<span class="text-rose-300 font-semibold">הוסרה</span>');
@@ -3450,6 +3484,474 @@ export function createDealRankerUI(deps = {}) {
     }
   }
 
+  // ---- Manual / Broker Single-Ad Intake Controller ----
+  const intakeState = {
+    isOpen: false,
+    step: 1,
+    editingCanonicalId: '',
+    provider: '',
+    busy: false
+  };
+
+  function setIntakeFeedback(tone, htmlMsg) {
+    const box = getEl('dr-intake-feedback');
+    if (!box) return;
+    if (!htmlMsg) {
+      box.classList.add('hidden');
+      box.innerHTML = '';
+      return;
+    }
+    const clsMap = {
+      info: 'bg-indigo-500/10 border-indigo-500/40 text-indigo-200',
+      warn: 'bg-amber-500/10 border-amber-500/40 text-amber-200',
+      error: 'bg-rose-500/10 border-rose-500/40 text-rose-200',
+      success: 'bg-emerald-500/10 border-emerald-500/40 text-emerald-200'
+    };
+    box.className = `rounded-lg px-3 py-2 text-[11.5px] border leading-snug ${clsMap[tone] || clsMap.info}`;
+    box.innerHTML = htmlMsg;
+  }
+
+  function setIntakeStep(step) {
+    intakeState.step = step === 2 ? 2 : 1;
+    getEl('dr-intake-step-1')?.classList.toggle('hidden', intakeState.step !== 1);
+    getEl('dr-intake-step-2')?.classList.toggle('hidden', intakeState.step !== 2);
+    const badge = getEl('dr-intake-step-badge');
+    if (badge) {
+      badge.textContent = intakeState.editingCanonicalId
+        ? 'עריכת מודעה ידנית · עדכון פרטים ואימות מחדש'
+        : (intakeState.step === 2
+          ? 'שלב 2 מתוך 2 · אימות ועריכה בעיניים לפני GIS'
+          : 'שלב 1 מתוך 2 · הזנת טקסט או קישור');
+    }
+    const backBtn = getEl('dr-btn-intake-back');
+    if (backBtn) {
+      backBtn.classList.toggle('hidden', Boolean(intakeState.editingCanonicalId));
+    }
+  }
+
+  function readIntakeDraftFromForm() {
+    const val = (id) => String(getEl(id)?.value ?? '').trim();
+    const rawFlags = val('dr-intake-red-flags');
+    const redFlags = rawFlags
+      ? rawFlags.split(',').map((s) => s.trim()).filter(Boolean)
+      : [];
+    const extraSqmVal = val('dr-intake-extra-sqm');
+    const floorVal = val('dr-intake-floor');
+    const rentVal = val('dr-intake-rent');
+    return normalizeManualIntakeDraft({
+      canonicalId: intakeState.editingCanonicalId || '',
+      url: val('dr-intake-edit-url') || val('dr-intake-url'),
+      city: val('dr-intake-city'),
+      street: val('dr-intake-street'),
+      houseNumber: val('dr-intake-house-number'),
+      neighbourhood: val('dr-intake-neighbourhood'),
+      price: val('dr-intake-price'),
+      sqm: val('dr-intake-sqm'),
+      rooms: val('dr-intake-rooms'),
+      floor: floorVal !== '' ? Number(floorVal) : null,
+      monthlyRentEstimate: rentVal !== '' ? Number(rentVal) : null,
+      sourceLabel: val('dr-intake-source-label'),
+      description: val('dr-intake-description'),
+      starred: Boolean(getEl('dr-intake-starred')?.checked ?? true),
+      llm: {
+        pb_stage_claimed: val('dr-intake-pb-stage') || 'none',
+        claimed_extra_sqm: extraSqmVal !== '' ? Number(extraSqmVal) : null,
+        claimed_developer: val('dr-intake-developer') || null,
+        condition: val('dr-intake-condition') || 'unknown',
+        red_flags: redFlags,
+        summary_he: val('dr-intake-summary'),
+        provider: intakeState.provider || 'manual-intake'
+      }
+    });
+  }
+
+  function updateIntakeLivePreview(explicitDuplicates = null) {
+    const draft = readIntakeDraftFromForm();
+    const ppsqm = draft.price > 0 && draft.sqm > 0 ? Math.round(draft.price / draft.sqm) : 0;
+
+    const previewEl = getEl('dr-intake-live-preview');
+    if (previewEl) {
+      const ppsqmTxt = ppsqm > 0
+        ? `<span class="text-white font-semibold">${fmtILS(ppsqm)}/מ"ר</span>`
+        : '<span class="text-slate-500">מחיר/מ"ר: —</span>';
+      const addrPill = draft.hasExactAddress
+        ? '<span class="text-emerald-300 font-semibold">כתובת מדויקת — מוכן לשליפת גוש/חלקה ו-GIS</span>'
+        : '<span class="text-amber-300 font-semibold">חסר מספר בית — אימות GIS מוגבל לרמת שכונה</span>';
+      previewEl.innerHTML = `<span>${ppsqmTxt}</span><span>${addrPill}</span>`;
+    }
+
+    const houseEl = getEl('dr-intake-house-number');
+    if (houseEl) {
+      houseEl.classList.toggle('border-amber-500/70', Boolean(draft.street && !draft.houseNumber));
+    }
+
+    const missingEl = getEl('dr-intake-missing-banner');
+    if (missingEl) {
+      const missingLabels = {
+        city: 'עיר',
+        street: 'רחוב',
+        houseNumber: 'מספר בית (נדרש ל-GIS)',
+        price: 'מחיר',
+        sqm: 'שטח (מ"ר)',
+        rooms: 'חדרים'
+      };
+      const names = (draft.missingFields || []).map((k) => missingLabels[k] || k);
+      if (names.length > 0) {
+        missingEl.classList.remove('hidden');
+        missingEl.innerHTML = `<strong class="text-amber-300">שדות להשלמה בעיניים:</strong> ${escHtml(names.join(' · '))}${!draft.houseNumber && draft.street ? '<div class="mt-0.5 text-amber-200/85">מתווכים לעיתים מסתירים מספר בית — אם ידוע לך המספר, הזן אותו כדי לבדוק גוש/חלקה ופוליגון GIS מדויק.</div>' : ''}`;
+      } else {
+        missingEl.classList.add('hidden');
+        missingEl.innerHTML = '';
+      }
+    }
+
+    const dupEl = getEl('dr-intake-duplicates-banner');
+    if (dupEl) {
+      const dups = Array.isArray(explicitDuplicates)
+        ? explicitDuplicates
+        : findPotentialDuplicates(draft, rankerState.listings);
+      if (dups.length > 0) {
+        const itemsHtml = dups.map((d) => {
+          const diffTxt = typeof d.priceDiffIls === 'number' && d.priceDiffIls !== 0
+            ? (d.priceDiffIls > 0
+              ? ` <span class="text-rose-300">(יקר ב-${fmtILS(d.priceDiffIls)})</span>`
+              : ` <span class="text-emerald-300">(זול ב-${fmtILS(Math.abs(d.priceDiffIls))})</span>`)
+            : '';
+          return `<div>${escHtml(d.displayAddress || d.canonicalId)} · ${escHtml(d.sourceLabel || 'יד2')} · ${fmtILS(d.price)}${diffTxt}</div>`;
+        }).join('');
+        dupEl.classList.remove('hidden');
+        dupEl.innerHTML = `<strong class="text-indigo-300">נמצאה כתובת דומה קיימת בטבלה (אפשר להשוות או לשמור בכל זאת):</strong><div class="mt-1 space-y-0.5 tnum">${itemsHtml}</div>`;
+      } else {
+        dupEl.classList.add('hidden');
+        dupEl.innerHTML = '';
+      }
+    }
+  }
+
+  function populateIntakeStep2Form(draft, { provider = '', duplicates = null } = {}) {
+    const d = normalizeManualIntakeDraft(draft);
+    intakeState.provider = provider || draft?.llm?.provider || '';
+    const setVal = (id, v) => {
+      const el = getEl(id);
+      if (el) el.value = v === null || v === undefined ? '' : String(v);
+    };
+    setVal('dr-intake-city', d.city || rankerState.searchCity || '');
+    setVal('dr-intake-street', d.street || '');
+    setVal('dr-intake-house-number', d.houseNumber || '');
+    setVal('dr-intake-neighbourhood', d.neighbourhood || '');
+    setVal('dr-intake-price', d.price > 0 ? d.price : '');
+    setVal('dr-intake-sqm', d.sqm > 0 ? d.sqm : '');
+    setVal('dr-intake-rooms', d.rooms > 0 ? d.rooms : '');
+    setVal('dr-intake-floor', d.floor !== null && d.floor !== undefined ? d.floor : '');
+    setVal('dr-intake-rent', d.monthlyRentEstimate || '');
+    setVal('dr-intake-source-label', d.sourceLabel || 'מתווך / ידני');
+    setVal('dr-intake-edit-url', d.url || '');
+    setVal('dr-intake-description', d.description || '');
+
+    /** @type {any} */
+    const llm = d.llm || {};
+    setVal('dr-intake-pb-stage', llm.pb_stage_claimed || 'none');
+    setVal('dr-intake-extra-sqm', llm.claimed_extra_sqm || '');
+    setVal('dr-intake-developer', llm.claimed_developer || '');
+    setVal('dr-intake-condition', llm.condition || 'unknown');
+    setVal('dr-intake-red-flags', Array.isArray(llm.red_flags) ? llm.red_flags.join(', ') : '');
+    setVal('dr-intake-summary', llm.summary_he || '');
+
+    const starEl = getEl('dr-intake-starred');
+    if (starEl) starEl.checked = d.starred !== false;
+
+    const provEl = getEl('dr-intake-provider-pill');
+    if (provEl) {
+      const mapLbl = {
+        'gemini-api': 'חולץ ע"י Gemini API',
+        'agy-cli': 'חולץ ע"י agy CLI',
+        'heuristic-fallback': 'חילוץ מקומי בסיסי',
+        'dry-run': 'חילוץ מקומי',
+        'manual-direct': 'הזנה ידנית'
+      };
+      provEl.textContent = mapLbl[intakeState.provider] || (intakeState.provider ? `מקור חילוץ: ${intakeState.provider}` : '');
+    }
+
+    setIntakeStep(2);
+    updateIntakeLivePreview(duplicates);
+  }
+
+  function openManualIntakeModal(editCanonicalId = '') {
+    const modal = getEl('dr-intake-modal');
+    if (!modal) return;
+    intakeState.isOpen = true;
+    intakeState.editingCanonicalId = String(editCanonicalId || '').trim();
+    intakeState.provider = '';
+    setIntakeFeedback('', '');
+
+    const titleEl = getEl('dr-intake-modal-title');
+    if (intakeState.editingCanonicalId) {
+      const existing = rankerState.listings.find((l) => l && l.canonicalId === intakeState.editingCanonicalId);
+      if (existing) {
+        if (titleEl) titleEl.textContent = 'עריכת מודעה ידנית / מתווך';
+        populateIntakeStep2Form({
+          canonicalId: existing.canonicalId,
+          url: existing.url,
+          city: existing.city,
+          street: existing.street,
+          houseNumber: existing.houseNumber,
+          neighbourhood: existing.neighbourhood,
+          price: existing.price,
+          sqm: existing.sqm,
+          rooms: existing.rooms,
+          floor: existing.floor,
+          monthlyRentEstimate: existing.monthlyRentEstimate,
+          sourceLabel: existing.sourceLabel || 'מתווך / ידני',
+          description: existing.description,
+          starred: existing.starred,
+          llm: existing.llm
+        }, { provider: existing.llm?.provider || 'manual-direct' });
+        modal.classList.remove('hidden');
+        return;
+      }
+      intakeState.editingCanonicalId = '';
+    }
+
+    if (titleEl) titleEl.textContent = 'קליטת מודעה ידנית / מתווך';
+    const urlEl = getEl('dr-intake-url');
+    const txtEl = getEl('dr-intake-text');
+    if (urlEl) urlEl.value = '';
+    if (txtEl) txtEl.value = '';
+    setIntakeStep(1);
+    modal.classList.remove('hidden');
+    if (txtEl && typeof txtEl.focus === 'function') txtEl.focus();
+  }
+
+  function closeManualIntakeModal() {
+    intakeState.isOpen = false;
+    intakeState.editingCanonicalId = '';
+    getEl('dr-intake-modal')?.classList.add('hidden');
+  }
+
+  function goBackManualIntakeStep1() {
+    setIntakeFeedback('', '');
+    setIntakeStep(1);
+  }
+
+  function openManualIntakeDirectForm() {
+    const url = String(getEl('dr-intake-url')?.value || '').trim();
+    const rawText = String(getEl('dr-intake-text')?.value || '').trim();
+    const draft = rawText
+      ? dryRunManualExtract(rawText, { url, defaultCity: rankerState.searchCity || 'רמת גן' })
+      : normalizeManualIntakeDraft({ city: rankerState.searchCity || 'רמת גן', url, starred: true });
+    setIntakeFeedback('', '');
+    populateIntakeStep2Form(draft, { provider: 'manual-direct' });
+  }
+
+  async function fetchManualIntakeUrl() {
+    if (intakeState.busy) return null;
+    const url = String(getEl('dr-intake-url')?.value || '').trim();
+    if (!url) {
+      setIntakeFeedback('warn', 'נא להדביק קישור (URL) בשדה העליון לפני השליפה.');
+      return null;
+    }
+    if (typeof deps.onFetchManualIntakeUrl !== 'function') {
+      setIntakeFeedback('warn', 'שליפת קישור זמינה רק דרך השרת המקומי — העתק והדבק את הטקסט בתיבה.');
+      return null;
+    }
+
+    intakeState.busy = true;
+    const btn = getEl('dr-btn-intake-fetch-url');
+    setButtonBusy(btn, true, 'שולף עמוד...');
+    setIntakeFeedback('info', 'שולף ומנקה את טקסט העמוד מהקישור...');
+
+    try {
+      const res = await deps.onFetchManualIntakeUrl(url);
+      if (res?.ok && res.text) {
+        const txtEl = getEl('dr-intake-text');
+        if (txtEl) {
+          const existing = txtEl.value.trim();
+          txtEl.value = existing ? `${existing}\n\n${res.text}` : res.text;
+        }
+        setIntakeFeedback('success', `נשלפו ${Number(res.charCount || res.text.length)} תווים מ-${escHtml(res.sourceLabel || 'האתר')}. ניתן להוסיף הערות וללחוץ "חלץ פרטים לבדיקה".`);
+        return res;
+      }
+      setIntakeFeedback('warn', escHtml(res?.messageHe || 'לא ניתן לשלוף טקסט מהקישור — הדבק את הטקסט ידנית.'));
+      return res;
+    } catch (err) {
+      setIntakeFeedback('warn', escHtml(err?.message || 'לא ניתן לשלוף טקסט מהקישור — הדבק את הטקסט ידנית.'));
+      return null;
+    } finally {
+      intakeState.busy = false;
+      setButtonBusy(btn, false);
+    }
+  }
+
+  async function extractManualIntakeDraft() {
+    if (intakeState.busy) return null;
+    const url = String(getEl('dr-intake-url')?.value || '').trim();
+    const text = String(getEl('dr-intake-text')?.value || '').trim();
+    if (!url && !text) {
+      setIntakeFeedback('warn', 'נא להדביק הודעת מתווך / טקסט מודעה או קישור תקין.');
+      return null;
+    }
+
+    intakeState.busy = true;
+    const btn = getEl('dr-btn-intake-extract');
+    setButtonBusy(btn, true, 'מחלץ פרטים...');
+    setIntakeFeedback('info', 'מחלץ שדות דירה, טענות פינוי-בינוי ודגלים אדומים...');
+
+    try {
+      let res;
+      if (typeof deps.onExtractManualIntake === 'function') {
+        res = await deps.onExtractManualIntake({
+          text,
+          url,
+          defaultCity: rankerState.searchCity || 'רמת גן',
+          model: getEl('dr-agy-model')?.value || undefined
+        });
+      } else {
+        const draft = dryRunManualExtract(text, { url, defaultCity: rankerState.searchCity || 'רמת גן' });
+        res = {
+          ok: true,
+          provider: 'dry-run',
+          draft,
+          duplicates: findPotentialDuplicates(draft, rankerState.listings)
+        };
+      }
+
+      if (res?.ok && res.draft) {
+        if (res.warningHe) {
+          setIntakeFeedback('warn', escHtml(res.warningHe));
+        } else {
+          setIntakeFeedback('', '');
+        }
+        populateIntakeStep2Form(res.draft, {
+          provider: res.provider || '',
+          duplicates: Array.isArray(res.duplicates) ? res.duplicates : null
+        });
+        return res;
+      }
+
+      setIntakeFeedback('warn', escHtml(res?.error || 'החילוץ נכשל — ניתן למלא ידנית.'));
+      return res;
+    } catch (err) {
+      setIntakeFeedback('warn', escHtml(err?.message || 'החילוץ נכשל — ניתן להדביק טקסט או למלא ידנית.'));
+      return null;
+    } finally {
+      intakeState.busy = false;
+      setButtonBusy(btn, false);
+    }
+  }
+
+  async function commitManualIntakeDraft() {
+    if (intakeState.busy) return null;
+    const draft = readIntakeDraftFromForm();
+    if (!draft.city && !draft.street && !(draft.price > 0)) {
+      setIntakeFeedback('error', 'נא למלא לפחות עיר, רחוב או מחיר מבוקש לפני אימות.');
+      return null;
+    }
+
+    intakeState.busy = true;
+    const btn = getEl('dr-btn-intake-commit');
+    setButtonBusy(btn, true, 'מאמת GIS ומדרג...');
+    setIntakeFeedback('info', 'שומר ומריץ אימות רשות המסים, פוליגון GIS וסביבת השוואה...');
+
+    try {
+      let savedId = '';
+      let savedListing = null;
+
+      if (typeof deps.onCommitManualIntake === 'function') {
+        const res = await deps.onCommitManualIntake({ draft });
+        if (!res?.ok) {
+          setIntakeFeedback('error', escHtml(res?.error || 'שמירה ואימות נכשלו.'));
+          return null;
+        }
+        savedId = res.canonicalId || res.listing?.canonicalId || '';
+        savedListing = res.listing || null;
+        if (Array.isArray(res.listings)) {
+          rankerState.listings = res.listings;
+        } else if (savedListing) {
+          const exists = rankerState.listings.some((l) => l.canonicalId === savedId);
+          rankerState.listings = exists
+            ? rankerState.listings.map((l) => (l.canonicalId === savedId ? savedListing : l))
+            : [savedListing, ...rankerState.listings];
+        }
+      } else {
+        const payload = buildListingFromManualDraft(draft);
+        const mergeRes = dealRanker.mergeListingSnapshots(rankerState.listings, [payload]);
+        rankerState.listings = mergeRes.listings;
+        savedId = payload.canonicalId;
+        savedListing = rankerState.listings.find((l) => l.canonicalId === savedId) || payload;
+      }
+
+      rescoreAndRender();
+
+      // Ensure the newly added/edited manual listing is visible (never hidden by active scope or restrictive filter)
+      if (savedId) {
+        const visibleInScope = getScopedScored().some((l) => l.canonicalId === savedId);
+        if (!visibleInScope) {
+          const savedCity = canonicalCityName(savedListing?.city || draft.city || '');
+          setViewScope(savedCity ? `city:${savedCity}` : 'all', { skipHistory: true });
+        }
+        if (rankerState.filter !== 'all' && rankerState.filter !== 'manual' && !(rankerState.filter === 'watchlist' && savedListing?.starred)) {
+          setFilter('all', { skipHistory: true });
+        }
+        rankerState.selectedCanonicalId = savedId;
+        renderTable();
+      }
+
+      closeManualIntakeModal();
+      const scoredSaved = rankerState.scored.find((l) => l.canonicalId === savedId) || savedListing;
+      const gStatus = scoredSaved?.gov?.gisStatus;
+      const gisHe = gStatus === 'approved'
+        ? 'GIS מאושר'
+        : (gStatus === 'declared_in_progress'
+          ? 'GIS בהליך'
+          : (scoredSaved?.gov?.status === 'verified' ? 'אומת מול רשות המסים' : 'נשמרה (אימות חלקי)'));
+      const irrHe = (!scoredSaved?.disqualified && scoredSaved?.score?.pbIrrPct !== null && scoredSaved?.score?.pbIrrPct !== undefined)
+        ? ` · IRR 0%: ${scoredSaved.score.pbIrrPct.toFixed(1)}%`
+        : '';
+      setStatus('info', `המודעה "${escHtml(scoredSaved?.displayAddress || draft.street || draft.city)}" נוספה ואומתה (${gisHe}${irrHe}).`);
+      return { ok: true, canonicalId: savedId, listing: scoredSaved };
+    } catch (err) {
+      setIntakeFeedback('error', `שגיאה בשמירה ואימות: ${escHtml(err?.message || String(err))}`);
+      return null;
+    } finally {
+      intakeState.busy = false;
+      setButtonBusy(btn, false);
+    }
+  }
+
+  async function deleteSingleListing(canonicalId) {
+    const id = String(canonicalId || '').trim();
+    if (!id) return false;
+    const target = rankerState.listings.find((l) => l && l.canonicalId === id);
+    if (!target) return false;
+    const winObj = doc?.defaultView || (typeof window !== 'undefined' ? window : null);
+    if (winObj && typeof winObj.confirm === 'function' && !deps.skipConfirm) {
+      const ok = winObj.confirm(`למחוק את המודעה "${target.displayAddress || id}" מהרשימה?`);
+      if (!ok) return false;
+    }
+
+    try {
+      if (typeof deps.onDeleteListing === 'function') {
+        const res = await deps.onDeleteListing(id);
+        if (Array.isArray(res?.listings)) {
+          rankerState.listings = res.listings;
+        } else {
+          rankerState.listings = rankerState.listings.filter((l) => l && l.canonicalId !== id);
+        }
+      } else {
+        rankerState.listings = rankerState.listings.filter((l) => l && l.canonicalId !== id);
+      }
+      if (rankerState.selectedCanonicalId === id) {
+        rankerState.selectedCanonicalId = null;
+      }
+      rescoreAndRender();
+      setStatus('info', `המודעה "${escHtml(target.displayAddress || id)}" נמחקה.`);
+      return true;
+    } catch (err) {
+      setStatus('error', `שגיאה במחיקת המודעה: ${escHtml(err?.message || String(err))}`);
+      return false;
+    }
+  }
+
   async function syncCityLocations(syncOpts = {}) {
     if (rankerState.isCollecting) return null;
     if (typeof deps.onSyncYad2Locations !== 'function') {
@@ -3758,6 +4260,16 @@ export function createDealRankerUI(deps = {}) {
     void loadNeighbourhoodsForCity(rankerState.searchCity);
     void refreshNeighbourhoodCatalog();
 
+    ['dr-intake-city', 'dr-intake-street', 'dr-intake-house-number', 'dr-intake-neighbourhood', 'dr-intake-price', 'dr-intake-sqm', 'dr-intake-rooms', 'dr-intake-edit-url'].forEach((id) => {
+      const el = getEl(id);
+      if (!el) return;
+      el.addEventListener('input', () => {
+        if (intakeState.isOpen && intakeState.step === 2) {
+          updateIntakeLivePreview();
+        }
+      });
+    });
+
     ['dr-ub-condition', 'dr-ub-sort', 'dr-ub-max-price', 'dr-ub-min-rooms', 'dr-ub-max-rooms', 'dr-ub-min-sqm', 'dr-ub-max-sqm', 'dr-ub-max-floor'].forEach((id) => {
       const el = getEl(id);
       if (!el) return;
@@ -3909,6 +4421,15 @@ export function createDealRankerUI(deps = {}) {
     startYad2Collection,
     refreshWatchlist,
     toggleListingStar,
+    openManualIntakeModal,
+    closeManualIntakeModal,
+    goBackManualIntakeStep1,
+    openManualIntakeDirectForm,
+    fetchManualIntakeUrl,
+    extractManualIntakeDraft,
+    commitManualIntakeDraft,
+    deleteSingleListing,
+    isManualIntakeOpen: () => intakeState.isOpen,
     stopYad2Collection,
     confirmHumanGate,
     skipHumanGate,
