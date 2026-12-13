@@ -610,9 +610,12 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     const storedItem = app.dealRankerUI.getState().listings[0];
     expect(storedItem.llm?.claimed_developer).toBe('אזורים');
     const tblHtml = document.getElementById('dr-table-body').innerHTML;
-    expect(tblHtml).toContain('אזורים');
-    expect(tblHtml).toContain('ללא מעלית');
-    expect(tblHtml).toContain('סתירה');
+    expect(tblHtml).toContain('סתירת GIS');
+    expect(tblHtml).toContain('דגל 1');
+    const inspectorHtml = document.getElementById('dr-inspector-panel').innerHTML;
+    expect(inspectorHtml).toContain('אזורים');
+    expect(inspectorHtml).toContain('ללא מעלית');
+    expect(inspectorHtml).toContain('סתירה');
 
     // 5. loadListingIntoSimulator preserves noPb=true & 0% appreciation & monthlyRent via SimulatorBridge
     app.dealRankerUI.loadListingIntoSimulator('yad2:ad_mid');
@@ -780,13 +783,17 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     drUi.clearAllListings();
     expect(clearedServer).toBe(1);
     expect(drUi.getState().listings).toHaveLength(0);
-    expect(document.getElementById('dr-verdict-card').classList.contains('hidden')).toBe(true);
+    expect(document.getElementById('dr-flt-count-all')?.textContent).toBe('0');
+    expect(document.getElementById('dr-verdict-card')).toBeNull();
 
     drUi.destroy();
   });
 
-  it('Workspace 3 Phase N4: Renders live #dr-verdict-card with KPIs, Top-3 picks, risks, next step, links, and 1-click ranker-load-sim', () => {
+  it('Workspace 3 Redesign (Option C): Promotes Top-3 rows in place, powers Side Inspector, Watchlist filter, search, column sort & smart-collapse builder', () => {
     const { document, store, app } = createDomTestRig();
+
+    // Initially empty -> search builder drawer is open
+    expect(document.getElementById('dr-search-builder-drawer')?.classList.contains('hidden')).toBe(false);
 
     app.dealRankerUI.hydrate({
       listings: [
@@ -797,11 +804,13 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
           street: 'המבדיל',
           houseNumber: '22',
           city: 'רמת גן',
+          neighbourhood: 'מרכז העיר א',
           displayAddress: 'המבדיל 22, רמת גן',
           price: 1800000,
           rooms: 3,
           sqm: 68,
           askingPpsqm: 26470,
+          starred: true,
           description: 'דירה שקטה ושמורה ללא דייר מוגן.',
           gov: {
             status: 'verified',
@@ -816,31 +825,70 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
         {
           canonicalId: 'yad2:trap1',
           sourceId: 'trap1',
+          url: 'https://www.yad2.co.il/realestate/item/trap1',
           street: 'ביאליק',
           houseNumber: '5',
           city: 'רמת גן',
+          neighbourhood: 'מרכז העיר א',
           displayAddress: 'ביאליק 5, רמת גן',
           price: 1500000,
           rooms: 3,
           sqm: 65,
           askingPpsqm: 23076,
+          starred: false,
           description: 'דייר מוגן לכל החיים',
           gov: { status: 'verified', ageClass: 'verified_old', gisStatus: 'approved' }
         }
       ]
     });
 
-    const card = document.getElementById('dr-verdict-card');
-    expect(card.classList.contains('hidden')).toBe(false);
-    expect(card.innerHTML).toContain('Top-3 Executive Verdict');
-    expect(card.innerHTML).toContain('המבדיל 22, רמת גן');
-    expect(card.innerHTML).toContain('אלפא שקטה GIS');
-    expect(card.innerHTML).toContain('506-222');
-    expect(card.innerHTML).toContain('https://www.govmap.gov.il/?q=6204/410');
-    expect(card.innerHTML).toContain('https://mavat.example/506-222');
-    expect(card.innerHTML).not.toContain('ביאליק 5, רמת גן'); // Demoted severe red flag excluded from Top-3!
+    // Smart collapse hides the 12-field search builder once listings exist, and toggle re-opens it
+    expect(document.getElementById('dr-search-builder-drawer')?.classList.contains('hidden')).toBe(true);
+    document.getElementById('dr-btn-toggle-search-builder')?.click();
+    expect(document.getElementById('dr-search-builder-drawer')?.classList.contains('hidden')).toBe(false);
 
-    const loadBtn = /** @type {HTMLElement|null} */ (card.querySelector('[data-action="ranker-load-sim"][data-canonical-id="yad2:top1"]'));
+    // Top-3 clean pick is promoted directly in the table; severe red flag is NOT promoted
+    const top1Row = document.querySelector('#dr-table-body tr[data-canonical-id="yad2:top1"]');
+    const trapRow = document.querySelector('#dr-table-body tr[data-canonical-id="yad2:trap1"]');
+    expect(top1Row?.getAttribute('data-top-pick')).toBe('1');
+    expect(trapRow?.getAttribute('data-top-pick')).toBeNull();
+    expect(top1Row?.textContent).toContain('#1');
+
+    // Side Inspector auto-selects Top-1 with full GIS/Mavat/GovMap/LLM/NextStep & 1-click sim load
+    const inspector = document.getElementById('dr-inspector-panel');
+    expect(inspector?.innerHTML).toContain('המבדיל 22, רמת גן');
+    expect(inspector?.innerHTML).toContain('אלפא שקטה GIS');
+    expect(inspector?.innerHTML).toContain('506-222');
+    expect(inspector?.innerHTML).toContain('https://www.govmap.gov.il/?q=6204/410');
+    expect(inspector?.innerHTML).toContain('https://mavat.example/506-222');
+    expect(inspector?.innerHTML).toContain('דירה שקטה.');
+
+    // Sorting by price puts cheaper trap1 first, while top1 keeps its #1 highlight in place!
+    document.getElementById('dr-sort-price')?.click();
+    const orderedIds = [...document.querySelectorAll('#dr-table-body tr[data-canonical-id]')].map((tr) => tr.getAttribute('data-canonical-id'));
+    expect(orderedIds).toEqual(['yad2:trap1', 'yad2:top1']);
+    expect(document.querySelector('#dr-table-body tr[data-canonical-id="yad2:top1"]')?.getAttribute('data-top-pick')).toBe('1');
+
+    // Clicking a row updates the Side Inspector immediately
+    /** @type {HTMLElement|null} */ (document.querySelector('#dr-table-body tr[data-canonical-id="yad2:trap1"]'))?.click();
+    expect(document.getElementById('dr-inspector-panel')?.innerHTML).toContain('ביאליק 5, רמת גן');
+
+    // Watchlist filter shows only starred listings & inline counts match
+    expect(document.getElementById('dr-flt-count-all')?.textContent).toBe('2');
+    expect(document.getElementById('dr-flt-count-watchlist')?.textContent).toBe('1');
+    document.getElementById('dr-flt-watchlist')?.click();
+    expect(document.querySelectorAll('#dr-table-body tr[data-canonical-id]')).toHaveLength(1);
+    expect(document.querySelector('#dr-table-body tr[data-canonical-id="yad2:top1"]')).not.toBeNull();
+
+    // Quick street search narrows table
+    document.getElementById('dr-flt-all')?.click();
+    app.dealRankerUI.setTableSearchQuery('המבדיל');
+    expect(document.querySelectorAll('#dr-table-body tr[data-canonical-id]')).toHaveLength(1);
+    app.dealRankerUI.setTableSearchQuery('');
+
+    // 1-click load into simulator from Side Inspector works
+    /** @type {HTMLElement|null} */ (document.querySelector('#dr-table-body tr[data-canonical-id="yad2:top1"]'))?.click();
+    const loadBtn = /** @type {HTMLElement|null} */ (document.querySelector('#dr-inspector-panel [data-action="ranker-load-sim"][data-canonical-id="yad2:top1"]'));
     expect(loadBtn).not.toBeNull();
     loadBtn?.click();
     expect(store.getState().propertyPrice).toBe(1800000);
@@ -1168,7 +1216,7 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
     await verifyPromise;
 
     expect(enrichBtn.disabled).toBe(false);
-    expect(enrichBtn.textContent?.trim()).toBe('אמת מול רשות המסים ו-GIS ודרג');
+    expect(enrichBtn.textContent?.trim()).toBe('אמת GIS ודרג');
     expect(banner.textContent).toContain('אימות הושלם: 1/1 מאומתות');
 
     // Collector immediate feedback + launching_browser + pacing countdown
@@ -1227,20 +1275,20 @@ describe('Phase N1 Modular Client Workspaces (JSDOM)', () => {
 
     const doc = dom.window.document;
     // Default active scope: Ramat Gan + מרכז העיר א -> only rg1
-    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('1');
+    expect(doc.getElementById('dr-flt-count-all')?.textContent).toBe('1');
     expect(doc.getElementById('dr-table-body')?.textContent).toContain('ביאליק');
     expect(doc.getElementById('dr-table-body')?.textContent).not.toContain('הרצל');
 
     // Switch to Rehovot pill -> 2 Rehovot ads + dynamic clear button label
     drUi.setViewScope('city:רחובות');
-    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('2');
+    expect(doc.getElementById('dr-flt-count-all')?.textContent).toBe('2');
     expect(doc.getElementById('dr-table-body')?.textContent).toContain('הרצל');
     expect(doc.getElementById('dr-table-body')?.textContent).not.toContain('ביאליק');
     expect(doc.getElementById('dr-btn-clear-listings')?.textContent).toContain('רחובות (2)');
 
     // Switch to All -> all 4 ads across both cities
     drUi.setViewScope('all');
-    expect(doc.getElementById('dr-kpi-total')?.textContent).toBe('4');
+    expect(doc.getElementById('dr-flt-count-all')?.textContent).toBe('4');
 
     // Scoped clear on Rehovot deletes ONLY rh1 & rh2, keeping Ramat Gan untouched
     drUi.setViewScope('city:רחובות');

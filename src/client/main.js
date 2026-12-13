@@ -565,6 +565,22 @@ export function bootstrapClientApp(options = {}) {
         case 'market-inject-parcel-price':
           marketUI.injectParcelPrice();
           break;
+        case 'ranker-toggle-settings-menu':
+          dealRankerUI.toggleSettingsMenu(
+            actionEl.dataset.open === 'false' ? false : (actionEl.dataset.open === 'true' ? true : undefined)
+          );
+          break;
+        case 'ranker-toggle-search-builder':
+          dealRankerUI.toggleSearchBuilder(
+            actionEl.dataset.open === 'false' ? false : (actionEl.dataset.open === 'true' ? true : undefined)
+          );
+          break;
+        case 'ranker-sort-column':
+          dealRankerUI.setSortColumn(actionEl.dataset.sortCol || 'score');
+          break;
+        case 'ranker-select-row':
+          dealRankerUI.selectListingRow(actionEl.dataset.canonicalId || '');
+          break;
         case 'ranker-toggle-underwriting':
           dealRankerUI.toggleUnderwritingDrawer(
             actionEl.dataset.open === 'false' ? false : (actionEl.dataset.open === 'true' ? true : undefined)
@@ -846,6 +862,10 @@ export function bootstrapClientApp(options = {}) {
     const presetsMenu = doc?.getElementById('presets-menu');
     if (presetsMenu && !presetsMenu.classList.contains('hidden')) {
       simulatorUI.togglePresetsMenu(false);
+    }
+    const rankerSettingsMenu = doc?.getElementById('dr-settings-menu');
+    if (rankerSettingsMenu && !rankerSettingsMenu.classList.contains('hidden')) {
+      dealRankerUI.toggleSettingsMenu(false);
     }
     const dbgPanel = doc?.getElementById('debug-drawer-panel');
     if (dbgPanel && !dbgPanel.classList.contains('hidden')) {
