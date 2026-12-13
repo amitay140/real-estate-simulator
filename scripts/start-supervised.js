@@ -2,15 +2,16 @@
 /**
  * scripts/start-supervised.js
  * Lightweight single-process supervisor for `src/server/index.js`.
- * When the server shuts down cleanly with `RESTART_EXIT_CODE` (75),
- * it automatically respawns a fresh Node process (forcing `dist/` rebuild unless skipped).
+ * - Exit code `RESTART_EXIT_CODE` (75): respawns a fresh Node process (forcing `dist/` rebuild unless skipped).
+ * - Exit code `RESTART_INSTALL_EXIT_CODE` (76): runs `npm ci` first (after child exits so Windows holds zero
+ *   file locks on `node_modules`), then respawns a fresh Node process with forced `dist/` rebuild.
  */
 
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { loadDotEnv } from '../src/server/env-loader.js';
-import { RESTART_EXIT_CODE } from '../src/server/git-version.js';
+import { RESTART_EXIT_CODE, RESTART_INSTALL_EXIT_CODE } from '../src/server/git-version.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,6 +24,44 @@ let shuttingDown = false;
 let currentChild = null;
 /** @type {ReturnType<typeof setTimeout> | null} */
 let respawnTimer = null;
+
+/**
+ * Runs `npm ci` cleanly after the server child exits (before respawning).
+ * @returns {Promise<boolean>}
+ */
+function runDependencyInstall() {
+  return new Promise((resolve) => {
+    if (shuttingDown || process.env.RE_SIM_SKIP_RESTART_INSTALL === '1') {
+      resolve(true);
+      return;
+    }
+    const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+    console.log('[RE / EQUITY] Dependencies changed — running `npm ci` before respawning server...');
+    const installer = spawn(npmBin, ['ci', '--no-audit', '--no-fund'], {
+      cwd: process.cwd(),
+      stdio: 'inherit',
+      shell: process.platform === 'win32',
+      env: process.env
+    });
+    currentChild = installer;
+
+    installer.on('error', (err) => {
+      console.error(`[RE / EQUITY] npm ci failed to start: ${err?.message || String(err)}`);
+      if (currentChild === installer) currentChild = null;
+      resolve(false);
+    });
+
+    installer.on('exit', (code) => {
+      if (currentChild === installer) currentChild = null;
+      if (code !== 0) {
+        console.error(`[RE / EQUITY] npm ci exited with code ${code}; attempting server respawn anyway.`);
+        resolve(false);
+        return;
+      }
+      resolve(true);
+    });
+  });
+}
 
 /**
  * @param {boolean} forceRebuildOnRestart
@@ -52,11 +91,23 @@ function spawnServer(forceRebuildOnRestart) {
   child.on('exit', (code, signal) => {
     if (currentChild === child) currentChild = null;
 
-    if (!shuttingDown && code === RESTART_EXIT_CODE) {
-      console.log('[RE / EQUITY] Hot restart triggered — rebuilding if needed and respawning server...');
+    if (!shuttingDown && (code === RESTART_EXIT_CODE || code === RESTART_INSTALL_EXIT_CODE)) {
+      const needsInstall = code === RESTART_INSTALL_EXIT_CODE;
+      console.log(
+        needsInstall
+          ? '[RE / EQUITY] Hot restart triggered with dependency update — installing packages and respawning server...'
+          : '[RE / EQUITY] Hot restart triggered — rebuilding if needed and respawning server...'
+      );
       respawnTimer = setTimeout(() => {
         respawnTimer = null;
-        spawnServer(true);
+        void (async () => {
+          if (needsInstall) {
+            await runDependencyInstall();
+          }
+          if (!shuttingDown) {
+            spawnServer(true);
+          }
+        })();
       }, 80);
       return;
     }

@@ -21,7 +21,7 @@ import { createAgyPool } from './agy-pool.js';
 import { createYad2Collector } from './yad2-collector.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createAgyLocationReconciler } from './agy-location-reconciler.js';
-import { createGitInspector, RESTART_EXIT_CODE } from './git-version.js';
+import { createGitInspector, RESTART_EXIT_CODE, RESTART_INSTALL_EXIT_CODE } from './git-version.js';
 import { DEFAULT_BASE_URL as OVER_UPSTREAM_BASE, parseRetryAfterMs } from '../core/over-api.js';
 import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
 import { buildListingExplanation, renderStandaloneExplainHtml, scoreAndRankListings } from '../core/deal-ranker.js';
@@ -457,6 +457,7 @@ export function createAppServer(options = {}) {
       }
 
       if (method === 'GET' && pathname === '/api/health') {
+        gitInspector.maybeBackgroundFetch?.();
         const gitStatus = gitInspector.getStatus();
         const activeJobs = getActiveJobsSummary();
         sendJson(res, 200, {
@@ -478,9 +479,39 @@ export function createAppServer(options = {}) {
         return;
       }
 
+      if (method === 'POST' && pathname === '/api/system/check-update') {
+        const fetchRes = typeof gitInspector.fetchRemote === 'function'
+          ? await gitInspector.fetchRemote({ force: true })
+          : { ok: true, fetched: false, skipped: true, reason: 'unsupported', status: gitInspector.getStatus() };
+        const gitStatus = fetchRes?.status || gitInspector.getStatus();
+        if (fetchRes && !fetchRes.ok && !fetchRes.skipped) {
+          sendJson(res, 502, {
+            ok: false,
+            code: 'GIT_FETCH_FAILED',
+            error: `בדיקת עדכונים מ-Git נכשלה: ${fetchRes.error || 'שגיאת רשת'}`,
+            details: fetchRes.error || null,
+            bootId,
+            git: gitStatus,
+            updateAvailable: Boolean(gitStatus.updateAvailable)
+          });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          fetched: Boolean(fetchRes?.fetched),
+          skipped: Boolean(fetchRes?.skipped),
+          reason: fetchRes?.reason || null,
+          bootId,
+          git: gitStatus,
+          updateAvailable: Boolean(gitStatus.updateAvailable)
+        });
+        return;
+      }
+
       if (method === 'POST' && pathname === '/api/system/restart') {
         const body = await readJsonBody(req);
         const force = Boolean(body && body.force);
+        const pull = Boolean(body && body.pull);
         const activeJobs = getActiveJobsSummary();
         if (activeJobs.any && !force) {
           sendJson(res, 409, {
@@ -491,12 +522,52 @@ export function createAppServer(options = {}) {
           });
           return;
         }
+        if (pull && gitInspector.isPulling?.()) {
+          sendJson(res, 409, {
+            ok: false,
+            code: 'PULL_IN_PROGRESS',
+            error: 'משיכת עדכונים מ-Git כבר מתבצעת כעת.'
+          });
+          return;
+        }
+
+        /** @type {any} */
+        let pullResult = null;
+        if (pull && !restartScheduled) {
+          if (typeof gitInspector.pullFastForward !== 'function') {
+            sendJson(res, 501, {
+              ok: false,
+              code: 'PULL_UNSUPPORTED',
+              error: 'משיכת עדכונים מ-Git אינה נתמכת בתצורה זו.'
+            });
+            return;
+          }
+          pullResult = await gitInspector.pullFastForward();
+          if (!pullResult || !pullResult.ok) {
+            const code = pullResult?.code || 'pull_failed';
+            const statusCode = (code === 'network_error' || code === 'fetch_failed') ? 502 : 409;
+            sendJson(res, statusCode, {
+              ok: false,
+              code,
+              error: pullResult?.error || 'משיכת עדכונים מ-Git נכשלה.',
+              details: pullResult?.stderr || null,
+              git: pullResult?.status || gitInspector.getStatus()
+            });
+            return;
+          }
+        }
+
         const supervised = process.env.RE_SIM_SUPERVISED === '1';
+        const pulled = Boolean(pullResult?.pulled);
+        const depsChanged = Boolean(pullResult?.depsChanged);
         if (!restartScheduled) {
           restartScheduled = true;
           logger.info('server', 'hot_restart_requested', {
             bootId,
             force,
+            pull,
+            pulled,
+            depsChanged,
             supervised,
             git: gitInspector.getStatus()
           });
@@ -505,7 +576,15 @@ export function createAppServer(options = {}) {
             if (triggered) return;
             triggered = true;
             if (typeof opts.onRestartRequested === 'function') {
-              Promise.resolve(opts.onRestartRequested({ bootId, force, supervised, activeJobs })).catch((err) => {
+              Promise.resolve(opts.onRestartRequested({
+                bootId,
+                force,
+                pull,
+                pulled,
+                depsChanged,
+                supervised,
+                activeJobs
+              })).catch((err) => {
                 logger.error('server', 'restart_callback_failed', { error: err?.message || String(err) });
               });
             }
@@ -522,7 +601,10 @@ export function createAppServer(options = {}) {
           ok: true,
           restarting: true,
           previousBootId: bootId,
-          supervised
+          supervised,
+          pulled,
+          depsChanged,
+          git: gitInspector.getStatus()
         });
         return;
       }
@@ -1185,12 +1267,13 @@ if (isDirect) {
   const isDev = process.argv.includes('--dev');
   const app = createAppServer({
     dev: isDev,
-    onRestartRequested: async () => {
+    onRestartRequested: async (meta) => {
       const supervised = process.env.RE_SIM_SUPERVISED === '1';
-      app.logger.info('server', 'server_restarting_now', { supervised });
+      const depsChanged = Boolean(meta?.depsChanged);
+      app.logger.info('server', 'server_restarting_now', { supervised, depsChanged });
       await app.close();
       if (supervised) {
-        process.exit(RESTART_EXIT_CODE);
+        process.exit(depsChanged ? RESTART_INSTALL_EXIT_CODE : RESTART_EXIT_CODE);
       }
       const childEnv = {
         ...process.env,

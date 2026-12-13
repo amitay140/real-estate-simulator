@@ -48,8 +48,15 @@ export function createApiClient(options = {}) {
     return requestJson('GET', '/api/health');
   }
 
-  function restartServer({ force = false } = {}) {
-    return requestJson('POST', '/api/system/restart', { force: Boolean(force) });
+  function checkForUpdates() {
+    return requestJson('POST', '/api/system/check-update', {});
+  }
+
+  function restartServer({ force = false, pull = false } = {}) {
+    /** @type {{ force: boolean, pull?: boolean }} */
+    const payload = { force: Boolean(force) };
+    if (pull) payload.pull = true;
+    return requestJson('POST', '/api/system/restart', payload);
   }
 
   function bootstrap() {
@@ -506,6 +513,7 @@ export function createApiClient(options = {}) {
 
   return {
     getHealth,
+    checkForUpdates,
     restartServer,
     bootstrap,
     saveState,

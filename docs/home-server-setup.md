@@ -135,5 +135,5 @@ Ubuntu Server removes Windows Update reboots, keeps idle RAM near ~300 MB, lets 
 
 1. **Test before leaving Israel:** Turn off Wi-Fi on your phone (use cellular), enable Tailscale, select the FX504G as your **Exit Node**, and open `https://<machine>.<tailnet>.ts.net` + check `https://ifconfig.me` (confirm your Israeli ISP IP).
 2. **Use the in-app human-gate modal:** When Yad2 triggers a challenge, solve it directly inside the app's remote viewport modal from your phone or travel laptop—no desktop GUI on the FX504G needed.
-3. **Update code remotely:** SSH into the FX504G over Tailscale (`ssh <user>@<machine>`), run `git pull && npm run build`, and click the in-app Hot Restart pill.
+3. **Update code remotely (zero SSH required):** Push commits from your laptop to `origin/main`. Within ~60 seconds (or immediately after clicking the header **עדכונים** button), the in-app Hot Restart pill appears; click **משוך והפעל מחדש** to run `git pull --ff-only`, auto-install dependencies if `package-lock.json` changed, rebuild `dist/`, and restart cleanly. *(SSH fallback: `ssh <user>@<machine>`, `git pull && npm run build`.)*
 4. **Sync backups off-box (optional):** Point `rclone` / OneDrive / Google Drive at `data/backups/` (`npm run backup:db`) so snapshots survive even a dead laptop SSD.

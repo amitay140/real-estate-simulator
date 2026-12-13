@@ -720,6 +720,9 @@ export function bootstrapClientApp(options = {}) {
         case 'debug-refresh-server-logs':
           void debugUI.refreshServerLogs();
           break;
+        case 'system-check-update':
+          void systemUpdater?.checkForUpdates();
+          break;
         case 'system-hot-restart':
           void systemUpdater?.triggerHotRestart();
           break;
@@ -908,7 +911,7 @@ export function bootstrapClientApp(options = {}) {
     flushStateSave: () => flushStateSave(false),
     pollIntervalMs: options.healthPollIntervalMs ?? 15000,
     restartPollMs: options.restartPollMs ?? 350,
-    restartTimeoutMs: options.restartTimeoutMs ?? 30000,
+    restartTimeoutMs: options.restartTimeoutMs ?? 90000,
     reloadPage: options.reloadPage
   });
 
