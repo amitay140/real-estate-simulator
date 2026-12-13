@@ -20,6 +20,7 @@ import { createEnrichService } from './enrich-service.js';
 import { createAgyPool } from './agy-pool.js';
 import { createManualIntakeService } from './manual-intake-service.js';
 import { createYad2Collector } from './yad2-collector.js';
+import { rejectWebSocketUpgrade } from './ws-lite.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createAgyLocationReconciler } from './agy-location-reconciler.js';
 import { createGitInspector, RESTART_EXIT_CODE, RESTART_INSTALL_EXIT_CODE } from './git-version.js';
@@ -1184,6 +1185,32 @@ export function createAppServer(options = {}) {
       } else {
         res.end();
       }
+    }
+  });
+
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch (err) {
+      logger.debug('server', 'ws_upgrade_url_parse_failed', { error: err?.message || String(err) });
+      return;
+    }
+    const parts = pathname.split('/').filter(Boolean);
+    if (
+      parts.length === 6 &&
+      parts[0] === 'api' &&
+      parts[1] === 'yad2' &&
+      parts[2] === 'jobs' &&
+      parts[4] === 'viewport' &&
+      parts[5] === 'ws'
+    ) {
+      const jobId = decodeURIComponent(parts[3]);
+      if (typeof yad2Collector.subscribeHumanViewportWebSocket !== 'function') {
+        rejectWebSocketUpgrade(socket, 501, 'Human gate viewport WebSocket not supported by collector', logger);
+        return;
+      }
+      yad2Collector.subscribeHumanViewportWebSocket(jobId, req, /** @type {any} */ (socket), head);
     }
   });
 

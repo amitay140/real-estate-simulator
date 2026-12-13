@@ -4,6 +4,7 @@
  */
 
 import { createClient as createOverClient } from '../core/over-api.js';
+import { decodeViewportFrameBinary } from '../core/viewport-stream-policy.js';
 
 /**
  * @param {object} [options]
@@ -337,51 +338,244 @@ export function createApiClient(options = {}) {
     return requestJson('POST', `/api/yad2/jobs/${encodeURIComponent(jobId)}/confirm`, { action });
   }
 
-  function subscribeYad2Viewport(jobId, handlers = {}) {
-    const ES = opts.EventSourceImpl || win?.EventSource;
-    if (typeof ES !== 'function' || !jobId) return null;
-    const streamUrl = `${baseUrl}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/stream`;
-    const es = new ES(streamUrl);
-    let closed = false;
+  function buildViewportWsUrl(jobId) {
+    const pathSuffix = `/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/ws`;
+    if (baseUrl && /^https?:\/\//i.test(baseUrl)) {
+      return `${baseUrl.replace(/^http/i, 'ws').replace(/\/+$/, '')}${pathSuffix}`;
+    }
+    const loc = win?.location;
+    if (loc && loc.host) {
+      const wsProto = loc.protocol === 'https:' ? 'wss:' : 'ws:';
+      const prefix = baseUrl ? baseUrl.replace(/\/+$/, '') : '';
+      return `${wsProto}//${loc.host}${prefix}${pathSuffix}`;
+    }
+    return null;
+  }
 
-    const parseJson = (ev, eventName) => {
+  function subscribeYad2Viewport(jobId, handlers = {}) {
+    if (!jobId) return null;
+    const ES = opts.EventSourceImpl !== undefined ? opts.EventSourceImpl : win?.EventSource;
+    const WS = opts.WebSocketImpl !== undefined ? opts.WebSocketImpl : win?.WebSocket;
+    const wsUrl = typeof WS === 'function' ? buildViewportWsUrl(jobId) : null;
+
+    let closed = false;
+    let fellBackToSse = false;
+    let wsEverOpened = false;
+    /** @type {any} */
+    let activeWs = null;
+    /** @type {any} */
+    let activeEs = null;
+    /** @type {ReturnType<typeof setTimeout> | null} */
+    let reconnectTimer = null;
+
+    const parseJson = (raw, eventName) => {
       try {
-        return ev && ev.data ? JSON.parse(ev.data) : null;
+        return raw ? JSON.parse(raw) : null;
       } catch (err) {
         logger?.warn('api-client', `viewport_${eventName}_parse_error`, { error: err?.message || String(err) });
         return null;
       }
     };
 
-    es.addEventListener('meta', (ev) => {
-      const payload = parseJson(ev, 'meta');
-      if (payload) handlers.onMeta?.(payload);
-    });
-    es.addEventListener('frame', (ev) => {
-      const payload = parseJson(ev, 'frame');
-      if (payload) handlers.onFrame?.(payload);
-    });
-    es.addEventListener('url', (ev) => {
-      const payload = parseJson(ev, 'url');
-      if (payload) handlers.onUrl?.(payload);
-    });
-    es.addEventListener('closed', (ev) => {
-      if (closed) return;
-      closed = true;
-      es.close();
-      const payload = parseJson(ev, 'closed');
-      handlers.onClosed?.(payload || { reason: 'closed' });
-    });
-    es.addEventListener('error', (ev) => {
-      if (closed) return;
-      handlers.onError?.(ev);
-    });
+    const sendAck = (frameId) => {
+      if (closed || !activeWs || activeWs.readyState !== 1) return false;
+      try {
+        activeWs.send(JSON.stringify({ type: 'ack', frameId }));
+        return true;
+      } catch (err) {
+        logger?.debug('api-client', 'viewport_ws_ack_failed', { error: err?.message || String(err) });
+        return false;
+      }
+    };
 
-    return {
-      close: () => {
+    const sendInput = (events) => {
+      if (closed || !activeWs || activeWs.readyState !== 1) return false;
+      try {
+        activeWs.send(JSON.stringify({
+          type: 'input',
+          events: Array.isArray(events) ? events : [events]
+        }));
+        return true;
+      } catch (err) {
+        logger?.debug('api-client', 'viewport_ws_input_failed', { error: err?.message || String(err) });
+        return false;
+      }
+    };
+
+    const openSseFallback = () => {
+      if (closed || activeEs) return false;
+      if (typeof ES !== 'function') return false;
+      fellBackToSse = true;
+      const streamUrl = `${baseUrl}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/stream`;
+      const es = new ES(streamUrl);
+      activeEs = es;
+
+      es.addEventListener('meta', (ev) => {
+        const payload = parseJson(ev?.data, 'meta');
+        if (payload) handlers.onMeta?.({ transport: 'sse', ...payload });
+      });
+      es.addEventListener('frame', (ev) => {
+        const payload = parseJson(ev?.data, 'frame');
+        if (payload) handlers.onFrame?.(payload);
+      });
+      es.addEventListener('url', (ev) => {
+        const payload = parseJson(ev?.data, 'url');
+        if (payload) handlers.onUrl?.(payload);
+      });
+      es.addEventListener('closed', (ev) => {
         if (closed) return;
         closed = true;
         es.close();
+        const payload = parseJson(ev?.data, 'closed');
+        handlers.onClosed?.(payload || { reason: 'closed' });
+      });
+      es.addEventListener('error', (ev) => {
+        if (closed) return;
+        handlers.onError?.(ev);
+      });
+      return true;
+    };
+
+    const handleBinaryFrame = (rawBuf) => {
+      if (closed) return;
+      const decoded = decodeViewportFrameBinary(rawBuf);
+      if (!decoded) return;
+      handlers.onFrame?.({
+        ...decoded,
+        isBinary: true,
+        ack: () => sendAck(decoded.frameId)
+      });
+    };
+
+    const connectWs = () => {
+      if (closed || fellBackToSse || !wsUrl) return;
+      let ws;
+      try {
+        ws = new WS(wsUrl);
+      } catch (err) {
+        logger?.warn('api-client', 'viewport_ws_construct_failed', { error: err?.message || String(err) });
+        if (!openSseFallback()) handlers.onError?.(err);
+        return;
+      }
+      ws.binaryType = 'arraybuffer';
+      activeWs = ws;
+      let thisWsOpened = false;
+
+      ws.addEventListener('open', () => {
+        if (closed) {
+          ws.close();
+          return;
+        }
+        thisWsOpened = true;
+        wsEverOpened = true;
+      });
+
+      ws.addEventListener('message', (ev) => {
+        if (closed) return;
+        const data = ev?.data;
+        if (typeof data === 'string') {
+          const msg = parseJson(data, 'ws_control');
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'meta') {
+            handlers.onMeta?.({ transport: 'ws', ...msg });
+          } else if (msg.type === 'url') {
+            handlers.onUrl?.(msg);
+          } else if (msg.type === 'stats') {
+            handlers.onStats?.(msg);
+          } else if (msg.type === 'closed') {
+            closed = true;
+            try {
+              ws.close();
+            } catch (closeErr) {
+              logger?.debug('api-client', 'viewport_ws_close_failed', { error: closeErr?.message || String(closeErr) });
+            }
+            handlers.onClosed?.(msg);
+          }
+          return;
+        }
+        if (data instanceof ArrayBuffer || ArrayBuffer.isView(data)) {
+          handleBinaryFrame(data);
+        } else if (data && typeof data.arrayBuffer === 'function') {
+          data.arrayBuffer().then(handleBinaryFrame).catch((err) => {
+            logger?.debug('api-client', 'viewport_ws_blob_decode_failed', { error: err?.message || String(err) });
+          });
+        }
+      });
+
+      ws.addEventListener('error', (ev) => {
+        if (closed || fellBackToSse) return;
+        if (!wsEverOpened && !thisWsOpened) {
+          logger?.debug('api-client', 'viewport_ws_fallback_to_sse', { jobId });
+          try {
+            ws.close();
+          } catch (closeErr) {
+            logger?.debug('api-client', 'viewport_ws_fallback_close_err', { error: closeErr?.message || String(closeErr) });
+          }
+          activeWs = null;
+          if (!openSseFallback()) {
+            handlers.onError?.(ev);
+          }
+          return;
+        }
+        handlers.onError?.(ev);
+      });
+
+      ws.addEventListener('close', (ev) => {
+        if (activeWs === ws) activeWs = null;
+        if (closed || fellBackToSse) return;
+        if (!wsEverOpened && !thisWsOpened) {
+          if (!openSseFallback()) {
+            handlers.onError?.(ev);
+          }
+          return;
+        }
+        handlers.onError?.(ev);
+        if (!reconnectTimer) {
+          reconnectTimer = setTimeout(() => {
+            reconnectTimer = null;
+            connectWs();
+          }, 1000);
+        }
+      });
+    };
+
+    if (wsUrl) {
+      connectWs();
+    } else if (!openSseFallback()) {
+      return null;
+    }
+
+    return {
+      sendInput,
+      sendAck,
+      getTransport: () => {
+        if (activeWs && activeWs.readyState === 1) return 'ws';
+        if (fellBackToSse && activeEs) return 'sse';
+        return 'connecting';
+      },
+      close: () => {
+        if (closed) return;
+        closed = true;
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (activeWs) {
+          try {
+            activeWs.close();
+          } catch (err) {
+            logger?.debug('api-client', 'viewport_ws_close_on_dispose_failed', { error: err?.message || String(err) });
+          }
+          activeWs = null;
+        }
+        if (activeEs) {
+          try {
+            activeEs.close();
+          } catch (err) {
+            logger?.debug('api-client', 'viewport_sse_close_on_dispose_failed', { error: err?.message || String(err) });
+          }
+          activeEs = null;
+        }
       }
     };
   }

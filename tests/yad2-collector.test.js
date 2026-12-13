@@ -720,6 +720,26 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
       const vpSsePromise = fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/stream`).then((r) => r.text());
       await new Promise((r) => setTimeout(r, 30));
 
+      // Verify full-stack server WebSocket upgrade for binary viewport stream + input
+      const wsBase = base.replace(/^http/, 'ws');
+      const wsEvents = [];
+      const wsBinaryFrames = [];
+      const wsClient = new WebSocket(`${wsBase}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/ws`);
+      wsClient.binaryType = 'arraybuffer';
+      wsClient.addEventListener('message', (ev) => {
+        if (typeof ev.data === 'string') {
+          wsEvents.push(JSON.parse(ev.data));
+        } else if (ev.data instanceof ArrayBuffer) {
+          wsBinaryFrames.push(ev.data.byteLength);
+          wsClient.send(JSON.stringify({ type: 'ack', frameId: 1 }));
+        }
+      });
+      await new Promise((r) => setTimeout(r, 80));
+      expect(wsEvents.some((e) => e.type === 'meta' && e.transport === 'ws')).toBe(true);
+      expect(wsBinaryFrames.length).toBeGreaterThanOrEqual(1);
+      wsClient.send(JSON.stringify({ type: 'input', events: [{ type: 'move', x: 30, y: 40 }] }));
+      await new Promise((r) => setTimeout(r, 30));
+
       const vpInputRes = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/input`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -755,6 +775,8 @@ describe('Yad2 Headed Playwright Collector & Human-in-the-Loop Gate', () => {
       expect(vpSseBody).toContain('event: meta');
       expect(vpSseBody).toContain('event: frame');
       expect(vpSseBody).toContain('event: closed');
+      expect(wsEvents.some((e) => e.type === 'closed')).toBe(true);
+      wsClient.close();
 
       // Viewport input rejected with 409 once no longer paused_human
       const postCompleteVpInput = await fetch(`${base}/api/yad2/jobs/${encodeURIComponent(jobId)}/viewport/input`, {

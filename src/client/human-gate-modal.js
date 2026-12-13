@@ -1,9 +1,13 @@
 /**
  * src/client/human-gate-modal.js
  * In-App Interactive Browser Modal for Yad2 Human Gate Resolution.
- * Renders streamed JPEG frames onto `<canvas id="dr-human-canvas">` and relays
- * normalized pointer/wheel/keyboard/paste events back via ordered POST batches.
+ * Renders ACK-paced binary JPEG frames (WebSocket primary, SSE fallback) onto
+ * `<canvas id="dr-human-canvas">` using off-main-thread `createImageBitmap` when
+ * available, and relays smart-throttled pointer/wheel/keyboard/paste events back
+ * over the active WebSocket (or ordered POST batches in SSE fallback mode).
  */
+
+import { shouldEmitPointerMove } from '../core/viewport-stream-policy.js';
 
 /**
  * @param {number} button
@@ -22,12 +26,13 @@ export function createHumanGateModal(deps = {}) {
   const doc = deps.document || globalThis.document;
   const win = deps.window || globalThis;
   const logger = deps.logger || null;
+  const nowMsFn = typeof deps.nowMsFn === 'function' ? deps.nowMsFn : () => Date.now();
 
   let activeJobId = null;
   let activePauseInfo = null;
   let modalOpen = false;
   let listenersBound = false;
-  /** @type {{ close: () => void } | null} */
+  /** @type {{ close: () => void, sendInput?: (events: any[]) => boolean, sendAck?: (frameId: number) => boolean, getTransport?: () => string } | null} */
   let streamHandle = null;
   let logicalWidth = 1280;
   let logicalHeight = 800;
@@ -42,7 +47,15 @@ export function createHumanGateModal(deps = {}) {
   let flushTimer = null;
   let inFlightPost = false;
   let activePointerId = null;
+  let isPointerDown = false;
   let inputStoppedByServer = false;
+  /** @type {{ x: number, y: number, atMs: number } | null} */
+  let lastMoveSent = null;
+  /** @type {'ws'|'sse'|''} */
+  let activeTransport = '';
+  let latestRttMs = 0;
+  /** @type {number | null} */
+  let latestQuality = null;
 
   /** @param {string} id */
   function getEl(id) {
@@ -62,6 +75,27 @@ export function createHumanGateModal(deps = {}) {
     }
   }
 
+  function formatLivePillText() {
+    const dims = `${logicalWidth}x${logicalHeight}`;
+    if (activeTransport === 'ws') {
+      const extras = [];
+      if (latestRttMs > 0) extras.push(`${latestRttMs}ms`);
+      if (latestQuality !== null) extras.push(`Q${latestQuality}`);
+      return extras.length > 0
+        ? `שידור חי WS (${dims} | ${extras.join(' | ')})`
+        : `שידור חי WS (${dims})`;
+    }
+    if (activeTransport === 'sse') {
+      return `שידור חי SSE (${dims})`;
+    }
+    return `שידור חי פעיל (${dims})`;
+  }
+
+  function refreshLivePill() {
+    if (!hasFirstFrame) return;
+    setStreamPill('live', formatLivePillText());
+  }
+
   function updateCanvasAspect() {
     const canvas = getEl('dr-human-canvas');
     if (!canvas) return;
@@ -75,7 +109,7 @@ export function createHumanGateModal(deps = {}) {
     hasFirstFrame = true;
     const overlay = getEl('dr-human-canvas-overlay');
     if (overlay) overlay.classList.add('hidden');
-    setStreamPill('live', `שידור חי פעיל (${logicalWidth}x${logicalHeight})`);
+    setStreamPill('live', formatLivePillText());
   }
 
   function updateUrlState(urlStr, isYad2Ready) {
@@ -94,8 +128,21 @@ export function createHumanGateModal(deps = {}) {
     }
   }
 
+  function ackFrame(frame) {
+    if (!frame || frame._acked || typeof frame.ack !== 'function') return;
+    frame._acked = true;
+    try {
+      frame.ack();
+    } catch (err) {
+      logger?.debug('human-gate-modal', 'frame_ack_failed', { error: err?.message || String(err) });
+    }
+  }
+
   function cancelPendingDraw() {
-    pendingFrameData = null;
+    if (pendingFrameData) {
+      ackFrame(pendingFrameData);
+      pendingFrameData = null;
+    }
     if (rafHandle !== null) {
       if (rafIsTimeout) {
         clearTimeout(rafHandle);
@@ -104,6 +151,25 @@ export function createHumanGateModal(deps = {}) {
       }
       rafHandle = null;
     }
+  }
+
+  function finishDecode(frame) {
+    decodeInProgress = false;
+    ackFrame(frame);
+    if (pendingFrameData && modalOpen) {
+      scheduleDraw();
+    }
+  }
+
+  function paintSourceToCanvas(canvas, ctx, src, nw, nh) {
+    const w = Number(nw) || logicalWidth;
+    const h = Number(nh) || logicalHeight;
+    if (w > 0 && h > 0 && (canvas.width !== w || canvas.height !== h)) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.drawImage(src, 0, 0, canvas.width, canvas.height);
+    markFirstFrame();
   }
 
   function drawFrameNow() {
@@ -120,30 +186,94 @@ export function createHumanGateModal(deps = {}) {
 
     const canvas = getEl('dr-human-canvas');
     const ctx = canvas && typeof canvas.getContext === 'function' ? canvas.getContext('2d') : null;
-    const ImgCtor = win?.Image || globalThis.Image;
-    if (!canvas || !ctx || typeof ImgCtor !== 'function') {
+    if (!canvas || !ctx) {
       markFirstFrame();
+      ackFrame(frame);
+      if (pendingFrameData && modalOpen) scheduleDraw();
+      return;
+    }
+
+    // Binary WebSocket frame path: off-main-thread GPU decode via createImageBitmap
+    if (frame.isBinary && frame.jpegBytes) {
+      const BlobCtor = win?.Blob || globalThis.Blob;
+      const createBitmap = win?.createImageBitmap || globalThis.createImageBitmap;
+      if (typeof BlobCtor === 'function' && typeof createBitmap === 'function') {
+        decodeInProgress = true;
+        const blob = new BlobCtor([frame.jpegBytes], { type: 'image/jpeg' });
+        createBitmap(blob).then((bitmap) => {
+          try {
+            if (modalOpen) {
+              paintSourceToCanvas(canvas, ctx, bitmap, bitmap.width, bitmap.height);
+            }
+          } finally {
+            if (typeof bitmap?.close === 'function') {
+              bitmap.close();
+            }
+            finishDecode(frame);
+          }
+        }).catch((err) => {
+          logger?.debug('human-gate-modal', 'bitmap_decode_failed', { error: err?.message || String(err) });
+          finishDecode(frame);
+        });
+        return;
+      }
+
+      const UrlApi = win?.URL || globalThis.URL;
+      const ImgCtor = win?.Image || globalThis.Image;
+      if (
+        typeof BlobCtor === 'function' &&
+        typeof UrlApi?.createObjectURL === 'function' &&
+        typeof ImgCtor === 'function'
+      ) {
+        decodeInProgress = true;
+        const blob = new BlobCtor([frame.jpegBytes], { type: 'image/jpeg' });
+        const objectUrl = UrlApi.createObjectURL(blob);
+        const img = new ImgCtor();
+        const revoke = () => {
+          try {
+            UrlApi.revokeObjectURL?.(objectUrl);
+          } catch (err) {
+            logger?.debug('human-gate-modal', 'object_url_revoke_failed', { error: err?.message || String(err) });
+          }
+        };
+        img.onload = () => {
+          revoke();
+          if (modalOpen) {
+            paintSourceToCanvas(canvas, ctx, img, img.naturalWidth, img.naturalHeight);
+          }
+          finishDecode(frame);
+        };
+        img.onerror = () => {
+          revoke();
+          finishDecode(frame);
+        };
+        img.src = objectUrl;
+        return;
+      }
+
+      markFirstFrame();
+      ackFrame(frame);
+      return;
+    }
+
+    // Base64 SSE fallback path
+    const ImgCtor = win?.Image || globalThis.Image;
+    if (typeof ImgCtor !== 'function' || !frame.data) {
+      markFirstFrame();
+      ackFrame(frame);
       return;
     }
 
     decodeInProgress = true;
     const img = new ImgCtor();
     img.onload = () => {
-      decodeInProgress = false;
-      if (!modalOpen) return;
-      const nw = Number(img.naturalWidth) || logicalWidth;
-      const nh = Number(img.naturalHeight) || logicalHeight;
-      if (nw > 0 && nh > 0 && (canvas.width !== nw || canvas.height !== nh)) {
-        canvas.width = nw;
-        canvas.height = nh;
+      if (modalOpen) {
+        paintSourceToCanvas(canvas, ctx, img, img.naturalWidth, img.naturalHeight);
       }
-      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-      markFirstFrame();
-      if (pendingFrameData) scheduleDraw();
+      finishDecode(frame);
     };
     img.onerror = () => {
-      decodeInProgress = false;
-      if (pendingFrameData && modalOpen) scheduleDraw();
+      finishDecode(frame);
     };
     img.src = `data:image/jpeg;base64,${frame.data}`;
   }
@@ -186,14 +316,34 @@ export function createHumanGateModal(deps = {}) {
     }
   }
 
+  function canDispatchInput() {
+    return Boolean(
+      modalOpen &&
+      activeJobId &&
+      !inputStoppedByServer &&
+      (typeof streamHandle?.sendInput === 'function' || typeof deps.onSendInput === 'function')
+    );
+  }
+
   async function flushInputQueue() {
-    if (
-      inFlightPost ||
-      pendingInputEvents.length === 0 ||
-      !activeJobId ||
-      inputStoppedByServer ||
-      typeof deps.onSendInput !== 'function'
-    ) {
+    if (pendingInputEvents.length === 0 || !canDispatchInput()) {
+      return;
+    }
+
+    // Fast path: send directly over open WebSocket without waiting on HTTP POST RTT
+    if (typeof streamHandle?.sendInput === 'function') {
+      const batch = pendingInputEvents.slice(0, 50);
+      if (streamHandle.sendInput(batch)) {
+        pendingInputEvents.splice(0, batch.length);
+        if (pendingInputEvents.length > 0 && modalOpen && !inputStoppedByServer) {
+          void flushInputQueue();
+        }
+        return;
+      }
+    }
+
+    // Fallback path: ordered HTTP POST batches (used during SSE fallback or unit mocks)
+    if (inFlightPost || typeof deps.onSendInput !== 'function') {
       return;
     }
     const jobId = activeJobId;
@@ -220,7 +370,7 @@ export function createHumanGateModal(deps = {}) {
   }
 
   function enqueueInput(ev, immediate = false) {
-    if (!modalOpen || !activeJobId || inputStoppedByServer || typeof deps.onSendInput !== 'function') return;
+    if (!canDispatchInput()) return;
     const lastIdx = pendingInputEvents.length - 1;
     if (ev.type === 'move' && lastIdx >= 0 && pendingInputEvents[lastIdx].type === 'move') {
       pendingInputEvents[lastIdx] = ev;
@@ -235,10 +385,11 @@ export function createHumanGateModal(deps = {}) {
       }
       void flushInputQueue();
     } else if (!flushTimer) {
+      const delayMs = activeTransport === 'ws' ? 16 : 25;
       flushTimer = setTimeout(() => {
         flushTimer = null;
         void flushInputQueue();
-      }, 20);
+      }, delayMs);
     }
   }
 
@@ -252,6 +403,7 @@ export function createHumanGateModal(deps = {}) {
       if (!modalOpen) return;
       ev.preventDefault?.();
       canvas.focus?.();
+      isPointerDown = true;
       if (typeof canvas.setPointerCapture === 'function' && ev.pointerId !== undefined) {
         try {
           canvas.setPointerCapture(ev.pointerId);
@@ -261,6 +413,7 @@ export function createHumanGateModal(deps = {}) {
         }
       }
       const pt = mapPointerToLogical(ev);
+      lastMoveSent = { x: pt.x, y: pt.y, atMs: nowMsFn() };
       enqueueInput({
         type: 'down',
         x: pt.x,
@@ -273,11 +426,25 @@ export function createHumanGateModal(deps = {}) {
     canvas.addEventListener('pointermove', (ev) => {
       if (!modalOpen) return;
       const pt = mapPointerToLogical(ev);
+      const nowMs = nowMsFn();
+      const isDragging = isPointerDown || activePointerId !== null || (Number(ev.buttons) || 0) > 0;
+      if (!shouldEmitPointerMove({
+        x: pt.x,
+        y: pt.y,
+        nowMs,
+        isDragging,
+        rttMs: latestRttMs,
+        lastSent: lastMoveSent
+      })) {
+        return;
+      }
+      lastMoveSent = { x: pt.x, y: pt.y, atMs: nowMs };
       enqueueInput({ type: 'move', x: pt.x, y: pt.y }, false);
     });
 
     const handlePointerUp = (ev) => {
       if (!modalOpen) return;
+      isPointerDown = false;
       if (activePointerId !== null && typeof canvas.releasePointerCapture === 'function') {
         try {
           canvas.releasePointerCapture(activePointerId);
@@ -287,6 +454,7 @@ export function createHumanGateModal(deps = {}) {
         activePointerId = null;
       }
       const pt = mapPointerToLogical(ev);
+      lastMoveSent = { x: pt.x, y: pt.y, atMs: nowMsFn() };
       enqueueInput({
         type: 'up',
         x: pt.x,
@@ -397,6 +565,9 @@ export function createHumanGateModal(deps = {}) {
   function connectStream(jobId) {
     if (!jobId || typeof deps.onSubscribeViewport !== 'function') return;
     disconnectStream();
+    activeTransport = '';
+    latestRttMs = 0;
+    latestQuality = null;
     setStreamPill('connecting', 'מתחבר לשידור חי...');
     streamHandle = deps.onSubscribeViewport(jobId, {
       onMeta: (meta) => {
@@ -406,13 +577,42 @@ export function createHumanGateModal(deps = {}) {
           logicalHeight = Math.round(Number(meta.height));
           updateCanvasAspect();
         }
-        updateUrlState(meta?.url || '', Boolean(meta?.isYad2Ready));
-        if (hasFirstFrame) {
-          setStreamPill('live', `שידור חי פעיל (${logicalWidth}x${logicalHeight})`);
+        if (meta?.transport === 'ws' || meta?.transport === 'sse') {
+          activeTransport = meta.transport;
         }
+        if (Number(meta?.quality) > 0) {
+          latestQuality = Math.round(Number(meta.quality));
+        }
+        updateUrlState(meta?.url || '', Boolean(meta?.isYad2Ready));
+        refreshLivePill();
+      },
+      onStats: (stats) => {
+        if (!modalOpen || activeJobId !== jobId || !stats) return;
+        if (Number.isFinite(Number(stats.emaRttMs)) && Number(stats.emaRttMs) >= 0) {
+          latestRttMs = Math.round(Number(stats.emaRttMs));
+        } else if (Number.isFinite(Number(stats.rttMs)) && Number(stats.rttMs) >= 0) {
+          latestRttMs = Math.round(Number(stats.rttMs));
+        }
+        if (Number(stats.quality) > 0) {
+          latestQuality = Math.round(Number(stats.quality));
+        }
+        refreshLivePill();
       },
       onFrame: (frame) => {
-        if (!modalOpen || activeJobId !== jobId || !frame?.data) return;
+        if (!modalOpen || activeJobId !== jobId) {
+          ackFrame(frame);
+          return;
+        }
+        if (!frame || (!frame.data && !frame.jpegBytes)) {
+          ackFrame(frame);
+          return;
+        }
+        if (frame.isBinary && !activeTransport) {
+          activeTransport = 'ws';
+        }
+        if (pendingFrameData && pendingFrameData !== frame) {
+          ackFrame(pendingFrameData);
+        }
         pendingFrameData = frame;
         scheduleDraw();
       },
@@ -470,6 +670,8 @@ export function createHumanGateModal(deps = {}) {
     cancelPendingDraw();
     clearInputQueue();
     activePointerId = null;
+    isPointerDown = false;
+    lastMoveSent = null;
     const modal = getEl('dr-human-gate-modal');
     if (modal) modal.classList.add('hidden');
   }
@@ -480,10 +682,15 @@ export function createHumanGateModal(deps = {}) {
     cancelPendingDraw();
     clearInputQueue();
     activePointerId = null;
+    isPointerDown = false;
+    lastMoveSent = null;
     activeJobId = null;
     activePauseInfo = null;
     hasFirstFrame = false;
     inputStoppedByServer = false;
+    activeTransport = '';
+    latestRttMs = 0;
+    latestQuality = null;
     const overlay = getEl('dr-human-canvas-overlay');
     if (overlay) overlay.classList.remove('hidden');
     const modal = getEl('dr-human-gate-modal');
@@ -521,6 +728,9 @@ export function createHumanGateModal(deps = {}) {
       hasFirstFrame,
       logicalWidth,
       logicalHeight,
+      activeTransport,
+      latestRttMs,
+      latestQuality,
       activePauseInfo
     })
   };

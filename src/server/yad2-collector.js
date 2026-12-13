@@ -45,6 +45,7 @@ import {
 import { calcIsraeliPurchaseTax, runSimulation } from '../core/sim-engine.js';
 import { createYad2LocationStore } from './yad2-location-store.js';
 import { createHumanGateViewport } from './human-gate-viewport.js';
+import { acceptWebSocketUpgrade, rejectWebSocketUpgrade } from './ws-lite.js';
 import { SSE_HEADERS, attachSseHeartbeat } from './sse-utils.js';
 
 export const DEFAULT_COLLECTOR_CONFIG = {
@@ -1186,6 +1187,7 @@ export function createYad2Collector(options = {}) {
           canEscalateLocalChrome: Boolean(sessionIsHeadless && currentViewportMode === 'in_app' && canLaunchLocalVisible()),
           viewport: vpMeta ? { width: vpMeta.width, height: vpMeta.height } : null,
           viewportStreamUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/stream` : null,
+          viewportWsUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/ws` : null,
           viewportInputUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/input` : null,
           viewportReloadUrl: currentViewportMode === 'in_app' ? `/api/yad2/jobs/${encodeURIComponent(job.id)}/viewport/reload` : null
         };
@@ -2882,6 +2884,37 @@ export function createYad2Collector(options = {}) {
   }
 
   /**
+   * Upgrades an HTTP socket to a binary WebSocket for ACK-paced viewport streaming
+   * and bidirectional input dispatch on a paused job.
+   * @param {string} jobId
+   * @param {import('node:http').IncomingMessage} req
+   * @param {import('node:net').Socket} socket
+   * @param {Buffer} [head]
+   */
+  function subscribeHumanViewportWebSocket(jobId, req, socket, head) {
+    const job = jobs.get(jobId);
+    if (!job || closed) {
+      rejectWebSocketUpgrade(socket, 404, 'Unknown yad2 job ID', logger);
+      return { ok: false, statusCode: 404, error: 'Unknown yad2 job ID' };
+    }
+    if (job.status !== 'paused_human' || !job.humanViewport || typeof job.humanViewport.subscribeWebSocket !== 'function') {
+      const errMsg = 'תצוגת האימות החיה זמינה רק כשהסורק ממתין לאימות ידני.';
+      rejectWebSocketUpgrade(socket, 409, errMsg, logger);
+      return { ok: false, statusCode: 409, error: errMsg };
+    }
+    const ws = acceptWebSocketUpgrade(req, socket, head, { logger });
+    if (!ws) {
+      return { ok: false, statusCode: 400, error: 'Invalid WebSocket upgrade' };
+    }
+    const ok = job.humanViewport.subscribeWebSocket(ws);
+    if (!ok) {
+      ws.close(1001, 'viewport_closed');
+      return { ok: false, statusCode: 409, error: 'שידור האימות נסגר.' };
+    }
+    return { ok: true };
+  }
+
+  /**
    * Dispatches pointer/keyboard events to a paused job's live viewport.
    * @param {string} jobId
    * @param {any} payload
@@ -3056,6 +3089,7 @@ export function createYad2Collector(options = {}) {
     startWatchlistRefresh,
     confirmHuman,
     subscribeHumanViewport,
+    subscribeHumanViewportWebSocket,
     sendHumanViewportInput,
     reloadHumanViewport,
     cancelJob,
